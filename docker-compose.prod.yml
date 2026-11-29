@@ -1,0 +1,91 @@
+# Production on Contabo — docs/runbook.md (first deploy, deploys, rollback, backups, restore).
+# Always run with the server's env file so ${IMAGE_PREFIX}/${TAG}/${MIGRATE_DATABASE_URL} interpolate:
+#   docker compose --env-file .env.production -f docker-compose.prod.yml <command>
+# The database is never published on a host port; only nginx listens on 80/443.
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
+
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./deploy/nginx/trust.conf:/etc/nginx/conf.d/default.conf:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - /var/www/certbot:/var/www/certbot:ro
+      - /srv/trust/data/media:/data/media:ro
+    depends_on: { web: { condition: service_healthy } }
+    logging: *logging
+    restart: unless-stopped
+
+  # one-shot: `--profile deploy run --rm migrate` before `up -d`; connects as the table owner, not the app role
+  migrate:
+    image: ${IMAGE_PREFIX:?set IMAGE_PREFIX in .env.production}/trust-platform-migrate:${TAG:-latest}
+    env_file: .env.production
+    environment: { DATABASE_URL: "${MIGRATE_DATABASE_URL:?set MIGRATE_DATABASE_URL in .env.production}" }
+    depends_on: { db: { condition: service_healthy } }
+    logging: *logging
+    restart: "no"
+    profiles: ["deploy"]
+
+  web:
+    image: ${IMAGE_PREFIX}/trust-platform:${TAG:-latest}
+    env_file: .env.production
+    environment: { MEDIA_ROOT: /data/media, NODE_ENV: production }
+    volumes: [/srv/trust/data/media:/data/media]
+    depends_on: { db: { condition: service_healthy } }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+    mem_limit: 1g
+    logging: *logging
+    restart: unless-stopped
+
+  worker:
+    image: ${IMAGE_PREFIX}/trust-platform-worker:${TAG:-latest}
+    env_file: .env.production
+    environment:
+      MEDIA_ROOT: /data/media
+      NODE_ENV: production
+      # long jobs (payroll compute, catalog import, pg-boss upgrades) get 10 min instead of the role's 15 s
+      DATABASE_URL: "${DATABASE_URL}&options=-c%20statement_timeout%3D600s"
+    volumes: [/srv/trust/data/media:/data/media]
+    depends_on: { db: { condition: service_healthy } }
+    healthcheck:
+      test: ["CMD-SHELL", "find /tmp/trust-worker-alive -mmin -3 | grep -q ."]
+      interval: 60s
+      timeout: 5s
+      start_period: 120s
+    # lets running jobs (PDFs, payroll compute) finish: pg-boss stops gracefully within 20 s
+    stop_grace_period: 30s
+    mem_limit: 1536m
+    shm_size: 256m # Chromium
+    logging: *logging
+    restart: unless-stopped
+
+  db:
+    image: postgres:17
+    env_file: .env.production # POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB (the owner role)
+    command: ["postgres", "-c", "shared_buffers=512MB", "-c", "max_connections=100", "-c", "log_min_duration_statement=1000"]
+    volumes: [/srv/trust/data/pg:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+    shm_size: 256m
+    stop_grace_period: 60s
+    logging: *logging
+    restart: unless-stopped
+
+  backup:
+    build: ./deploy/backup
+    env_file: .env.production # RESTIC_REPOSITORY, RESTIC_PASSWORD, AWS_* keys, POSTGRES_* (owner)
+    volumes:
+      - /srv/trust/data/media:/data/media:ro
+      - /srv/trust/backups:/backups
+    depends_on: { db: { condition: service_healthy } }
+    logging: *logging
+    restart: unless-stopped

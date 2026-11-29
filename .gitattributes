@@ -1,0 +1,13 @@
+# Keep LF everywhere (shell scripts run in Linux containers; prettier and eslint expect LF).
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.ttf binary
+*.woff binary
+*.woff2 binary
+*.pdf binary
+*.xlsx binary

@@ -1,0 +1,37 @@
+# Phase 6 plan — tasks, daily reports, media
+
+Spec: `docs/modules/07-tasks-daily-reports.md`, `docs/modules/10-chat-media.md` (Media). Planned with the `spec-planner` agent; applied defaults are recorded as "owner to confirm" in `docs/00-requirements.md` §5.
+
+## Order (as built)
+
+1. Migration `20261129190000_phase6_tasks_reports_media` — Task (template, client visibility, self-added, startedAt, FKs, partial unique per template/assignee/day, CHECKs, freeze trigger), TaskTemplate (project, assignee, recurrence CHECK, period), DailyReport (author/reviewer FKs, flags, late, client note, state machine + review CHECKs, payroll lock), ContractorWorkLog (task unique, line FK, insert-only), MediaAsset (publication, purgedAt, client-approved CHECK, freeze + same-project link trigger), MediaPublication (+ chat message link, insert-only).
+2. Pure rules (`src/modules/tasks/rules.ts`): transitions, recurrence, report flags; money helpers `qtyAboveExpected`, `itemProgressPct`.
+3. Services: tasks (assign, bulk, edit, cancel, field start/complete/block/reopen with photos, self-added, templates, recurring), reports (submit/edit, review, bulk accept, MISSING job, payroll reader, check-out hook), media gallery (publish/unpublish/hide/suggest, watermarked client copy, ZIP), selfie retention, portal lock helper.
+4. Field API: `/api/v1/field/tasks/today`, `/tasks` (self-add), `/tasks/:id` (ops), `/reports`, `/reports/draft`; `/api/media/zip`.
+5. UI: field التاسكات / تقرير اليوم / صور الموقع; staff `/tasks`, `/reports`, `/reports/[id]`, `/reports/month`, project tabs التاسكات / التقارير / الصور; portal `/portal/gallery` with "النهارده حصل إيه".
+6. Worker: `reports.mark-missing` 02:00, `tasks.generate-recurring` 00:30, `media.selfie-retention` 03:45.
+7. Seed `prisma/seed-tasks.ts`; tests (unit rules, integration tasks/reports 8 + gallery 7, e2e 4); reviews.
+
+## Defaults (Q1–Q17)
+
+| #   | Topic                | Default applied                                                                                                                                                                                                                                            |
+| --- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Q1  | Who assigns          | Owner and manager only (the "area engineer" is not a role yet)                                                                                                                                                                                             |
+| Q2  | Storekeepers         | Can receive and finish tasks; write no daily report and never get MISSING                                                                                                                                                                                  |
+| Q3  | Engineer's own tasks | A site engineer/storekeeper may add a task for themselves at a site they are checked in today; marked "أضافها المهندس", hidden from the client, flags the report                                                                                           |
+| Q4  | Task gate            | Field changes need a session of the user at the task's site on the task's day; changes stop once the day's report is reviewed                                                                                                                              |
+| Q5  | Estimate lines       | One estimate line per task (from the project's accepted version); item progress = Σ doneQty of DONE tasks in ACCEPTED reports ÷ line quantity, capped at 100 % (`money.itemProgressPct`)                                                                   |
+| Q6  | Contractor work log  | Written when the report is ACCEPTED (one row per task), never on completion                                                                                                                                                                                |
+| Q7  | Flagged report       | incomplete · blocked task · written late · attendance flag (flagged session or open exception that day) · doneQty > expected × 1.2 · near-duplicate photo (hamming ≤ 6, 30 days) · photo taken outside the day's sessions (± 30 min) · engineer-added task |
+| Q8  | MISSING              | 02:00 Cairo, for each (site engineer, site, day) with a session and no report; catches up over 3 days; skips days in LOCKED/PAID payroll runs                                                                                                              |
+| Q9  | Late writing         | The author can turn MISSING into SUBMITTED/INCOMPLETE within `reports.lateSubmitDays` = 2 (marked late); a reviewer can accept a MISSING report only with a written excuse; ACCEPTED/REJECTED are final                                                    |
+| Q10 | Client wording       | Tasks have `clientVisible` (default true) and `clientLabel`; the feed shows clientVisible DONE tasks of ACCEPTED reports plus the reviewer's optional client line; everything else stays internal                                                          |
+| Q11 | Watermark            | TRUST mark + "TRUST · yyyy-mm-dd" (Cairo capture date, Latin digits) on full-size client copies, generated once and cached; client thumbnails are small and EXIF-free, no watermark                                                                        |
+| Q12 | What a client sees   | Only PHOTO in CLIENT_APPROVED of their own project (DB CHECK requires a publication); never selfies, receipts, signatures, documents, hidden or suggested photos                                                                                           |
+| Q13 | Visibility           | PENDING_CLIENT = suggested by the engineer; HIDDEN = removed by the manager (file kept); unpublish returns to INTERNAL; publishing is direct by owner/manager (no approval step)                                                                           |
+| Q14 | ZIP                  | Streamed, up to `media.zipMaxFiles` = 200 photos; staff get the stored 2560 px WebP, clients the watermarked copies. Worker-built large ZIPs are a follow-up                                                                                               |
+| Q15 | Uploads              | Each camera photo is its own outbox item (multipart, ≤ 12 MB, deduplicated by clientMutationId) queued before the write that references it; chunked/resumable byte uploads are a follow-up                                                                 |
+| Q16 | Selfie retention     | After 12 months the file is deleted and `purgedAt` set; the row stays as evidence; the media route answers 410                                                                                                                                             |
+| Q17 | Portal lock          | Media, ZIP, gallery and feed answer 423 while the project has an unreleased lock (phase 7 adds the layout guard)                                                                                                                                           |
+
+Check-out (phase 6): `attendance.checkoutRequiresReport` defaults to true — a site engineer writes the day's report (complete or "مالحقتش") before checking out; a session of an earlier day just closes.

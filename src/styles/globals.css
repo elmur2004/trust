@@ -1,0 +1,39 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "./tokens.css";
+
+@theme inline {
+  --color-ink-950: var(--ink-950); --color-ink-900: var(--ink-900); --color-ink-700: var(--ink-700);
+  --color-ink-500: var(--ink-500); --color-ink-400: var(--ink-400); --color-ink-300: var(--ink-300);
+  --color-ink-200: var(--ink-200); --color-ink-100: var(--ink-100);
+  --color-canvas: var(--canvas); --color-surface: var(--surface); --color-surface-2: var(--surface-2);
+  --color-gold-50: var(--gold-50); --color-gold-100: var(--gold-100); --color-gold-200: var(--gold-200);
+  --color-gold-300: var(--gold-300); --color-gold-400: var(--gold-400); --color-gold-500: var(--gold-500);
+  --color-gold-600: var(--gold-600); --color-gold-700: var(--gold-700); --color-cream: var(--cream);
+  --color-success-600: var(--success-600); --color-success-50: var(--success-50);
+  --color-warning-700: var(--warning-700); --color-warning-600: var(--warning-600); --color-warning-50: var(--warning-50);
+  --color-danger-600: var(--danger-600); --color-danger-50: var(--danger-50);
+  --color-info-600: var(--info-600); --color-info-50: var(--info-50);
+  --radius-card: var(--radius-card); --radius-panel: var(--radius-panel); --radius-control: var(--radius-control);
+  --shadow-card: var(--shadow-card); --shadow-pop: var(--shadow-pop);
+  --font-display: var(--font-alexandria), system-ui, sans-serif;
+  --font-sans: var(--font-plex-arabic), system-ui, sans-serif;
+}
+
+/* Base styles live in @layer base so Tailwind utilities (text-cream, bg-ink-950, …) always win over them. */
+@layer base {
+  html { background: var(--canvas); color: var(--ink-700); }
+  body { font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+  h1, h2, h3 { font-family: var(--font-display); color: var(--ink-900); }
+  :focus-visible { outline: 2px solid var(--gold-500); outline-offset: 2px; }
+}
+
+@utility tabular { font-variant-numeric: tabular-nums; }
+@utility bg-gold-gradient { background: var(--gold-gradient); }
+@utility bg-plan-stripes { background: var(--plan-stripes); }
+
+
+/* Leaflet geofence circle (SVG presentation attributes cannot use var(); style the class instead). */
+.geofence-circle { stroke: var(--gold-500); fill: var(--gold-500); }
+.evidence-point { stroke: var(--ink-950); fill: var(--ink-950); }
+.evidence-accuracy { stroke: var(--ink-700); fill: var(--ink-700); }

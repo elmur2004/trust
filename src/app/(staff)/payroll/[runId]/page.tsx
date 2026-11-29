@@ -1,0 +1,113 @@
+import { Download, FileSpreadsheet } from "lucide-react";
+import { getTranslations } from "next-intl/server";
+import { MoneyText } from "@/components/trust/money-text";
+import { PageHeader } from "@/components/trust/page-header";
+import { StatusChip } from "@/components/trust/status-chip";
+import { Card } from "@/components/ui/skeleton";
+import { can } from "@/lib/auth/permissions";
+import { requirePermission } from "@/lib/auth/session";
+import { cairoDmy, cairoHm } from "@/lib/time";
+import { Comments, Disputes, PayslipList, RUN_TONE, RunActions, RunSteps } from "@/modules/payroll/components/run";
+import { runDetail } from "@/modules/payroll/repo";
+
+export default async function PayrollRunPage({ params }: { params: Promise<{ runId: string }> }) {
+  const ctx = await requirePermission("payroll.view");
+  const { runId } = await params;
+  const d = await runDetail(ctx, runId);
+  const t = await getTranslations("payroll");
+  const r = d.run;
+  const frozen = ["OWNER_APPROVED", "DISPUTE_WINDOW", "LOCKED", "PAID"].includes(r.status);
+  const locked = r.status === "LOCKED" || r.status === "PAID";
+  const exportable = frozen;
+  const canComment =
+    !locked && (can(ctx, "payroll.prepare") || can(ctx, "payroll.reviewManager") || can(ctx, "payroll.approveOwner"));
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={t("runTitle", { month: r.month, year: r.year })}
+        subtitle={
+          <>
+            {t("employees", { n: d.payslips.length })} · {t("policyVersion", { n: r.policyVersion })}
+            {r.revision ? ` · ${t("revision", { n: r.revision })}` : ""}
+          </>
+        }
+        actions={<StatusChip tone={RUN_TONE[r.status] ?? "neutral"}>{t(`statuses.${r.status}`)}</StatusChip>}
+      />
+      <RunSteps status={r.status} />
+      <div className="grid gap-4 sm:grid-cols-3">
+        {(
+          [
+            ["earnings", r.earnings],
+            ["deductions", r.deductions],
+            ["net", r.net],
+          ] as const
+        ).map(([k, v]) => (
+          <Card key={k} className={k === "net" ? "bg-ink-950 text-cream" : ""}>
+            <p className={`text-sm ${k === "net" ? "text-gold-200" : "text-ink-500"}`}>{t(k)}</p>
+            <p className="font-display text-2xl">
+              <MoneyText value={v} />
+            </p>
+          </Card>
+        ))}
+      </div>
+      {r.status === "DISPUTE_WINDOW" && r.windowEndsAt ? (
+        <p className="rounded-card bg-gold-50 p-4 text-sm text-ink-900" role="status">
+          {new Date(r.windowEndsAt) > new Date()
+            ? t.rich("windowEnds", {
+                date: `${cairoDmy(r.windowEndsAt)} ${cairoHm(r.windowEndsAt)}`,
+                b: (c) => <bdi dir="ltr">{c}</bdi>,
+              })
+            : t("windowOver")}{" "}
+          · {t("frozenNote")}
+        </p>
+      ) : null}
+      <RunActions
+        run={r}
+        can={{
+          prepare: can(ctx, "payroll.prepare"),
+          manager: can(ctx, "payroll.reviewManager"),
+          owner: can(ctx, "payroll.approveOwner"),
+        }}
+      />
+      <PayslipList runId={r.id} payslips={d.payslips} />
+      {frozen || d.disputes.length ? (
+        <Disputes disputes={d.disputes} canResolve={can(ctx, "payroll.prepare")} locked={locked} />
+      ) : null}
+      <Comments
+        runId={r.id}
+        comments={d.comments}
+        canComment={canComment}
+        canResolve={can(ctx, "payroll.prepare") && !locked}
+      />
+      {exportable ? (
+        <section className="space-y-2" aria-labelledby="exp-h">
+          <h2 id="exp-h" className="font-display text-lg text-ink-900">
+            {t("exports")}
+          </h2>
+          <div className="flex flex-wrap gap-2">
+            {(
+              [
+                ["bank", t("exportBank")],
+                ["cash", t("exportCash")],
+                ["journal", t("exportJournal")],
+              ] as const
+            ).map(([k, label]) => (
+              <a
+                key={k}
+                href={`/api/payroll/${r.id}/export/${k}`}
+                className="inline-flex min-h-11 items-center gap-2 rounded-control border border-ink-200 bg-surface px-4 text-sm text-ink-900 hover:bg-ink-100"
+              >
+                {k === "journal" ? (
+                  <FileSpreadsheet aria-hidden className="size-4" />
+                ) : (
+                  <Download aria-hidden className="size-4" />
+                )}
+                {label}
+              </a>
+            ))}
+          </div>
+        </section>
+      ) : null}
+    </div>
+  );
+}

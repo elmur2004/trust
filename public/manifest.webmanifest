@@ -1,0 +1,17 @@
+{
+  "name": "TRUST",
+  "short_name": "TRUST",
+  "description": "TRUST — المواقع والمتابعة",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "/field",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f6f3ed",
+  "theme_color": "#0a0908",
+  "icons": [
+    { "src": "/brand/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/brand/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/brand/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

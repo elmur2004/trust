@@ -1,0 +1,2686 @@
+// TRUST platform — Prisma 7 schema
+// Conventions (see docs/01-architecture.md):
+// - Money totals Decimal(14,2); unit prices/rates Decimal(14,4); quantities Decimal(14,3).
+// - All timestamps are timestamptz (UTC). `workDate` columns are DATE computed in Africa/Cairo.
+// - Actor references (createdById, decidedById, ...) are soft references to User.id (validated in services)
+//   to keep the User model readable. Ownership relations (assignee, member, employee) are real relations.
+// - Immutable rows: sent EstimateVersion (+sections/lines/components/payment terms), posted StockMovement,
+//   issued Invoice (+lines), locked PayrollRun (+payslips/lines), PolicyVersion. Corrections are new rows.
+//   Frozen documents use onDelete: Restrict on their children (no cascade-delete of history).
+// - Foreign keys are indexed explicitly (@@index); Postgres does not index FK columns by itself.
+// - Raw SQL that Prisma cannot express lives in the migrations and is catalogued in
+//   prisma/sql/constraints.sql:
+//   · CHECK constraints: non-negative stock/totals, positive qty/amounts, percents 0–100, date ranges,
+//     Invoice issued ⇒ number/issueDate/bill-to snapshot, StockMovement REVERSAL ⇔ reversesMovementId,
+//     TRANSFER_IN ⇔ counterpartMovementId, POSTED ⇔ postedAt, Store SITE ⇔ projectId, "user"
+//     role/phone/username formats, HH:MM schedule times.
+//   · Partial unique indexes: one PENDING ApprovalRequest per subject, one open AttendanceSession per user,
+//     one active PortalLock per project, one ACCEPTED EstimateVersion per estimate.
+//   · Immutability triggers: locked PayrollRun/Payslip/PayslipLine, sent EstimateVersion (header + children;
+//     children cannot move between parents), posted/rejected StockMovement (+ REVERSAL/transfer-pair link
+//     checks; a TRANSFER_OUT is never both received and reversed), PolicyVersion, issued Invoice/InvoiceLine,
+//     PaymentAllocation (insert-only; open invoice of the payment's client; Σ ≤ payment amount),
+//     ClientPayment (void only), CustodyTransaction (never deleted; PENDING editable/cancellable; decided
+//     frozen; corrections keep type/amount/account of an APPROVED original).
+//   · Insert guards: Invoice, EstimateVersion and PayrollRun are inserted as DRAFT; ClientPayment not voided.
+//     PayrollRun reaches LOCKED only from DISPUTE_WINDOW and PAID only from LOCKED.
+//   · More CHECKs: Invoice status ⇔ paidAmount, VOID ⇒ voidReason; ClientPayment voidedAt ⇔ voidReason;
+//     EstimateVersion sentAt ⇒ post-send status and contentHash, discount > 0 ⇒ discountReason; EstimateLine
+//     override ⇒ reason + overrideById; PayrollRun LOCKED/PAID ⇒ lockedAt ≥ disputeWindowEndsAt, inputsHash,
+//     computedAt; PAID ⇒ payoutDate; CustodyTransaction REJECTED ⇒ rejectReason; no self-referencing
+//     reversal/counterpart links.
+//   · pg_notify trigger on Message for chat SSE.
+//   See .claude/skills/prisma-migration.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────────── Enums ─────────────────────────────
+
+enum Role {
+  OWNER
+  MANAGER
+  ACCOUNTANT
+  SITE_ENGINEER
+  STOREKEEPER
+  DESIGNER
+  CLIENT
+}
+
+enum ClientStage {
+  LEAD
+  VISIT
+  QUOTATION
+  ESTIMATE
+  CONTRACT
+  EXECUTION
+  HANDOVER
+  LOST
+}
+
+enum PricingMode {
+  BOM_PLUS_LABOR
+  FIXED
+}
+
+enum ServiceBasis {
+  FIXED
+  PER_M2
+  PER_VISIT
+}
+
+enum QuotationStatus {
+  DRAFT
+  SENT
+  ACCEPTED
+  REJECTED
+  EXPIRED
+  INVOICED
+}
+
+enum EstimateKind {
+  ESTIMATE
+  TEMPLATE
+}
+
+enum EstimateStatus {
+  DRAFT
+  IN_REVIEW
+  APPROVED_INTERNAL
+  SENT
+  ACCEPTED
+  REJECTED
+  SUPERSEDED
+  EXPIRED
+}
+
+enum VisitStatus {
+  SCHEDULED
+  DONE
+  CANCELLED
+}
+
+enum LostReason {
+  PRICE
+  NO_REPLY
+  COMPETITOR
+  POSTPONED
+  OTHER
+}
+
+enum StageChangeSource {
+  AUTO // an event (visit, quotation, estimate, project)
+  MANUAL // drag on the Kanban / reopen
+}
+
+enum EstimateDecisionChannel {
+  STAFF_RECORDED // office recorded the client's decision (phone, signed paper, meeting)
+  PORTAL // the client decided in the portal (phase 7)
+}
+
+enum ProjectStatus {
+  PLANNED
+  ACTIVE
+  ON_HOLD
+  HANDED_OVER
+  CLOSED
+}
+
+enum ProjectMemberRole {
+  MANAGER
+  SITE_ENGINEER
+  STOREKEEPER
+  CLIENT
+  ACCOUNTANT
+}
+
+enum ChangeOrderStatus {
+  DRAFT
+  PENDING_CLIENT
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum StoreKind {
+  SITE
+  CENTRAL
+}
+
+enum MovementType {
+  RECEIPT
+  ISSUE
+  RETURN_FROM_WORKER
+  RETURN_TO_SUPPLIER
+  TRANSFER_OUT
+  TRANSFER_IN
+  WRITE_OFF
+  ADJUST_IN
+  ADJUST_OUT
+  REVERSAL
+}
+
+enum MovementStatus {
+  PENDING_APPROVAL
+  POSTED
+  REJECTED
+}
+
+enum RequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum PlanSource {
+  INITIAL // accepted version roll-up (sourceId = version id)
+  CHANGE_ORDER // approved change order (sourceId = change order id)
+  VARIANCE // approved over-plan receipt (sourceId = variance request id)
+}
+
+enum CostSource {
+  STOCK
+  CUSTODY
+  LABOR
+  PURCHASE_INVOICE
+  OTHER
+}
+
+enum GeofenceEventKind {
+  CHECK_IN
+  CHECK_OUT
+  PING
+}
+
+enum CheckResult {
+  PASSED
+  REJECTED
+  FLAGGED
+}
+
+enum PingStatus {
+  SCHEDULED
+  SENT
+  OK
+  LATE
+  MISSED
+  FAILED
+  SKIPPED
+  CANCELLED // the session closed before the ping time
+}
+
+enum ExceptionResolution {
+  DISMISS
+  LEAVE
+  MISSION
+  CONFIRM
+  AUTO_CLEARED // the source disappeared (e.g. a late check-in fixed by a leave record)
+}
+
+enum MorningStatusKind {
+  RUNNING
+  MATERIALS_ON_THE_WAY
+  NO_WORK_TODAY
+}
+
+enum AttendanceDayStatus {
+  PRESENT
+  LATE
+  ABSENT
+  LEAVE
+  MISSION
+  WEEKEND
+  HOLIDAY
+  INCOMPLETE
+}
+
+enum AttendanceSource {
+  FIELD
+  FINGERPRINT
+  MANUAL
+}
+
+enum ExceptionKind {
+  OUTSIDE_FENCE_ATTEMPT
+  POOR_ACCURACY
+  JITTER_SUSPECT
+  SPEED_SUSPECT
+  NEW_DEVICE
+  DUPLICATE_PHOTO
+  FOREIGN_IP
+  PING_LATE
+  PING_MISSED
+  PUSH_DISABLED
+  NO_CHECKOUT
+  MISSING_IN
+  MISSING_OUT
+  OUT_WITHOUT_IN
+  LATE_ARRIVAL
+  EARLY_LEAVE
+  ABSENCE
+  SILENT_SITE
+}
+
+enum ExceptionStatus {
+  OPEN
+  CONFIRMED
+  DISMISSED
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  DONE
+  BLOCKED
+  CANCELLED
+}
+
+enum DailyReportStatus {
+  SUBMITTED
+  INCOMPLETE
+  MISSING
+  ACCEPTED
+  REJECTED
+}
+
+enum PayrollRunStatus {
+  DRAFT
+  COMPUTED
+  ACCOUNTANT_REVIEWED
+  MANAGER_REVIEWED
+  OWNER_APPROVED
+  DISPUTE_WINDOW
+  LOCKED
+  PAID
+}
+
+enum PayslipLineKind {
+  EARNING
+  DEDUCTION
+}
+
+enum CustodyTxType {
+  ADVANCE
+  SPEND
+  RETURN
+  SETTLE
+}
+
+enum InvoiceStatus {
+  DRAFT
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  VOID
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_TRANSFER
+  INSTAPAY
+  CHEQUE
+  ONLINE
+}
+
+enum LockRule {
+  NEGATIVE_POSITION
+  OVERDUE_INVOICE
+  MANUAL
+}
+
+enum ConversationKind {
+  CLIENT
+  INTERNAL
+}
+
+enum MediaKind {
+  PHOTO
+  SELFIE
+  DOCUMENT
+  RECEIPT
+  SIGNATURE
+  PDF
+}
+
+enum MediaVisibility {
+  INTERNAL
+  PENDING_CLIENT
+  CLIENT_APPROVED
+  HIDDEN
+}
+
+enum ApprovalSubject {
+  ESTIMATE_VERSION
+  STOCK_VARIANCE
+  CHANGE_ORDER
+  PURCHASE_REQUEST
+  MEDIA_PUBLISH
+  OVERTIME
+  DEVICE
+  PAYROLL_RUN
+  PRICE_OVERRIDE
+}
+
+enum ApprovalDecision {
+  APPROVED
+  REJECTED
+  RETURNED
+}
+
+// ───────────────────────────── Auth (Better Auth) ─────────────────────────────
+// Field names follow Better Auth's Prisma adapter (username + admin + passkey plugins).
+// Reconcile with `npx @better-auth/cli generate` when upgrading Better Auth.
+
+model User {
+  id                 String    @id
+  name               String
+  // Better Auth core requires a unique email. Accounts without a real one get `<username>@users.trust.invalid`.
+  email              String    @unique
+  emailVerified      Boolean   @default(false)
+  image              String?
+  username           String?   @unique // Latin [a-z0-9_.], lowercased by the Better Auth username plugin
+  displayUsername    String?
+  phone              String?   @unique // normalised Egyptian mobile 01XXXXXXXXX; second login identifier
+  role               String    @default("SITE_ENGINEER") // admin plugin writes strings; CHECK constraint in migration
+  lastLoginAt        DateTime? @db.Timestamptz(6)
+  banned             Boolean   @default(false)
+  banReason          String?
+  banExpires         DateTime? @db.Timestamptz(6)
+  locale             String    @default("ar")
+  mustChangePassword Boolean   @default(true)
+  createdAt          DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt          DateTime  @updatedAt @db.Timestamptz(6)
+
+  sessions            Session[]
+  accounts            Account[]
+  passkeys            Passkey[]
+  employee            Employee?
+  client              Client?
+  devices             Device[]
+  pushSubscriptions   PushSubscription[]
+  notifications       Notification[]
+  projectMembers      ProjectMember[]
+  assignedTasks       Task[]               @relation("TaskAssignee")
+  attendanceSessions  AttendanceSession[]
+  conversationMembers ConversationMember[]
+  messages            Message[]
+
+  ownedClients Client[]    @relation("ClientOwner")
+  visits       SiteVisit[] @relation("VisitEngineer")
+
+  attendanceChallenges AttendanceChallenge[]
+  geofenceChecks       GeofenceCheck[]
+  morningStatuses      MorningStatus[]       @relation("MorningStatusPoster")
+  resolvedExceptions   AttendanceException[] @relation("ExceptionResolver")
+  fingerprintImports   FingerprintImport[]   @relation("FingerprintImporter")
+  closedSessions       AttendanceSession[]   @relation("SessionCloser")
+
+  createdTasks      Task[]             @relation("TaskCreator")
+  taskTemplates     TaskTemplate[]     @relation("TemplateAssignee")
+  createdTemplates  TaskTemplate[]     @relation("TemplateCreator")
+  authoredReports   DailyReport[]      @relation("ReportAuthor")
+  reviewedReports   DailyReport[]      @relation("ReportReviewer")
+  mediaPublications MediaPublication[] @relation("PublicationCreator")
+
+  custodySettlements CustodySettlement[] @relation("SettlementCreator")
+  voidedPayments     ClientPayment[]     @relation("PaymentVoider")
+  voidedInvoices     Invoice[]           @relation("InvoiceVoider")
+
+  @@map("user")
+}
+
+model Session {
+  id             String   @id
+  expiresAt      DateTime @db.Timestamptz(6)
+  token          String   @unique
+  createdAt      DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @db.Timestamptz(6)
+  ipAddress      String?
+  userAgent      String?
+  impersonatedBy String?
+  userId         String
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime? @db.Timestamptz(6)
+  refreshTokenExpiresAt DateTime? @db.Timestamptz(6)
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt             DateTime  @updatedAt @db.Timestamptz(6)
+
+  @@index([userId])
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime @db.Timestamptz(6)
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(6)
+
+  @@index([identifier])
+  @@map("verification")
+}
+
+model Passkey {
+  id           String    @id
+  name         String?
+  publicKey    String
+  userId       String
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  credentialID String
+  counter      Int
+  deviceType   String
+  backedUp     Boolean
+  transports   String?
+  aaguid       String?
+  createdAt    DateTime? @default(now()) @db.Timestamptz(6)
+
+  @@index([userId])
+  @@index([credentialID])
+  @@map("passkey")
+}
+
+// ───────────────────────────── Platform ─────────────────────────────
+
+model Setting {
+  key         String   @id // e.g. "attendance.radiusDefaultM"
+  value       Json
+  updatedAt   DateTime @updatedAt @db.Timestamptz(6)
+  updatedById String?
+}
+
+model Sequence {
+  key       String @id // e.g. "INVOICE-2026", "ESTIMATE-2026"
+  prefix    String
+  nextValue Int    @default(1)
+  padding   Int    @default(4)
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String // e.g. "estimate.send", "stock.post", "payroll.lock"
+  entityType String
+  entityId   String
+  before     Json?
+  after      Json?
+  ip         String?
+  at         DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([entityType, entityId])
+  @@index([actorId, at])
+  @@index([at])
+  // trigger (raw SQL): audit_log_append_only — UPDATE and DELETE raise; production app role has no UPDATE/DELETE
+}
+
+model Device {
+  id           String    @id @default(cuid()) // also stored on the device (IndexedDB + cookie)
+  userId       String
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  label        String?
+  userAgent    String?
+  approved     Boolean   @default(false)
+  approvedById String?
+  approvedAt   DateTime? @db.Timestamptz(6)
+  firstSeenAt  DateTime  @default(now()) @db.Timestamptz(6)
+  lastSeenAt   DateTime  @default(now()) @db.Timestamptz(6)
+  revokedAt    DateTime? @db.Timestamptz(6)
+
+  sessions          AttendanceSession[]
+  pushSubscriptions PushSubscription[]
+
+  @@index([userId])
+}
+
+model PushSubscription {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deviceId   String?
+  device     Device?   @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+  endpoint   String    @unique
+  p256dh     String
+  auth       String
+  createdAt  DateTime  @default(now()) @db.Timestamptz(6)
+  lastOkAt   DateTime? @db.Timestamptz(6)
+  failCount  Int       @default(0)
+  disabledAt DateTime? @db.Timestamptz(6) // the push service answered 404/410
+
+  @@index([userId])
+  @@index([deviceId])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String // e.g. "approval.requested", "attendance.ping"
+  title     String
+  body      String?
+  url       String?
+  data      Json?
+  readAt    DateTime? @db.Timestamptz(6)
+  pushedAt  DateTime? @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@index([userId, readAt])
+  @@index([userId, createdAt])
+  // partial indexes (raw SQL): notification_unpushed (createdAt WHERE pushedAt IS NULL), notification_read_at
+}
+
+model NotificationPreference {
+  userId String
+  type   String
+  inApp  Boolean @default(true)
+  push   Boolean @default(true)
+
+  @@id([userId, type])
+}
+
+// ───────────────────────────── HR core ─────────────────────────────
+
+model WorkSchedule {
+  id           String     @id @default(cuid())
+  name         String // "دوام المواقع", "دوام المكتب"
+  startTime    String // "09:00" (Cairo)
+  endTime      String // "17:00"
+  graceMinutes Int        @default(15)
+  weekendDays  Int[] // 0=Sunday … 6=Saturday; default [5] (Friday)
+  employees    Employee[]
+}
+
+model Holiday {
+  id   String   @id @default(cuid())
+  date DateTime @db.Date
+  name String
+
+  @@unique([date])
+  // trigger (raw SQL): holiday_payroll_lock — no insert/update/delete inside an owner-approved payroll month
+}
+
+model Employee {
+  id            String        @id @default(cuid())
+  userId        String?       @unique
+  user          User?         @relation(fields: [userId], references: [id])
+  code          String        @unique
+  fullName      String
+  jobTitle      String?
+  phone         String?
+  hireDate      DateTime      @db.Date
+  endDate       DateTime?     @db.Date
+  scheduleId    String?
+  schedule      WorkSchedule? @relation(fields: [scheduleId], references: [id])
+  fingerprintId String?       @unique // id used by the office fingerprint device
+  paymentMethod PaymentMethod @default(CASH)
+  bankName      String? // phase 8: the bank sheet export
+  bankAccountNo String?
+  isActive      Boolean       @default(true)
+  createdAt     DateTime      @default(now()) @db.Timestamptz(6)
+
+  salaryHistory      SalaryHistory[]
+  payrollAdjustments PayrollAdjustment[]
+  attendanceDays     AttendanceDay[]
+  exceptions         AttendanceException[]
+  overtimeRequests   OvertimeRequest[]
+  leaveRecords       LeaveRecord[]
+  payslips           Payslip[]
+  custodyAccount     CustodyAccount?
+  fingerprintRows    FingerprintRow[]
+
+  @@index([scheduleId])
+}
+
+model SalaryHistory {
+  id            String   @id @default(cuid())
+  employeeId    String
+  employee      Employee @relation(fields: [employeeId], references: [id])
+  baseSalary    Decimal  @db.Decimal(14, 2)
+  allowances    Decimal  @default(0) @db.Decimal(14, 2)
+  effectiveFrom DateTime @db.Date
+  note          String?
+  createdById   String?
+  createdAt     DateTime @default(now()) @db.Timestamptz(6)
+
+  // CHECK base > 0, allowances >= 0; insert-only; never effective inside a payroll period from owner approval on
+  @@unique([employeeId, effectiveFrom])
+}
+
+// ───────────────────────────── Catalog & pricing ─────────────────────────────
+
+model Unit {
+  id       String  @id @default(cuid())
+  code     String  @unique // "m2", "lm", "pcs", "m3", "kg", "ton", "bag", "lumpsum"
+  nameAr   String
+  nameEn   String
+  isActive Boolean @default(true)
+
+  materials            Material[]
+  purchaseMaterials    Material[]               @relation("MaterialPurchaseUnit")
+  conversionsFrom      MaterialUnitConversion[] @relation("ConversionFrom")
+  conversionsTo        MaterialUnitConversion[] @relation("ConversionTo")
+  catalogItems         CatalogItem[]
+  stockMovements       StockMovement[]
+  purchaseRequestLines PurchaseRequestLine[]
+}
+
+model Region {
+  id       String  @id @default(cuid())
+  nameAr   String  @unique // الشروق، الزقازيق، القاهرة الجديدة
+  nameEn   String?
+  isActive Boolean @default(true)
+
+  materialPrices   MaterialPrice[]
+  laborRates       LaborRate[]
+  contractors      ContractorRegion[]
+  clients          Client[]
+  projects         Project[]
+  estimateVersions EstimateVersion[]
+}
+
+model Supplier {
+  id        String   @id @default(cuid())
+  name      String
+  phone     String?
+  category  String? // ورق حائط، زجاج، شيش، سيراميك …
+  notes     String?
+  searchKey String   @default("") // normalizeArabic(name …), trigram-indexed (raw SQL)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+
+  materialPrices   MaterialPrice[]
+  catalogItems     CatalogItem[]
+  stockMovements   StockMovement[]
+  purchaseInvoices PurchaseInvoice[]
+
+  @@index([name])
+  @@index([searchKey(ops: raw("gin_trgm_ops"))], type: Gin)
+}
+
+model Material {
+  id              String   @id @default(cuid())
+  code            String?  @unique
+  nameAr          String
+  nameEn          String?
+  baseUnitId      String // unit used in BOM and stock balances
+  baseUnit        Unit     @relation(fields: [baseUnitId], references: [id], onDelete: Restrict)
+  purchaseUnitId  String? // typical purchase unit (bag, ton, truckload)
+  purchaseUnit    Unit?    @relation("MaterialPurchaseUnit", fields: [purchaseUnitId], references: [id], onDelete: Restrict)
+  defaultWastePct Decimal  @default(0) @db.Decimal(6, 3)
+  searchKey       String   @default("") // normalizeArabic(code + names), trigram-indexed (raw SQL)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now()) @db.Timestamptz(6)
+
+  conversions            MaterialUnitConversion[]
+  prices                 MaterialPrice[]
+  components             ItemComponent[]
+  estimateLineComponents EstimateLineComponent[]
+  stockPlans             StockPlan[]
+  stockBalances          StockBalance[]
+  stockMovements         StockMovement[]
+  purchaseRequestLines   PurchaseRequestLine[]
+
+  @@index([nameAr])
+  @@index([baseUnitId])
+  @@index([purchaseUnitId])
+  @@index([searchKey(ops: raw("gin_trgm_ops"))], type: Gin)
+}
+
+model MaterialUnitConversion {
+  id         String   @id @default(cuid())
+  materialId String
+  material   Material @relation(fields: [materialId], references: [id], onDelete: Cascade)
+  fromUnitId String
+  fromUnit   Unit     @relation("ConversionFrom", fields: [fromUnitId], references: [id], onDelete: Restrict)
+  toUnitId   String
+  toUnit     Unit     @relation("ConversionTo", fields: [toUnitId], references: [id], onDelete: Restrict)
+  factor     Decimal  @db.Decimal(18, 6) // 1 fromUnit = factor toUnit (e.g. 1 bag cement = 50 kg)
+
+  @@unique([materialId, fromUnitId, toUnitId])
+  @@index([fromUnitId])
+  @@index([toUnitId])
+}
+
+model MaterialPrice {
+  id            String    @id @default(cuid())
+  materialId    String
+  material      Material  @relation(fields: [materialId], references: [id], onDelete: Restrict)
+  regionId      String?
+  region        Region?   @relation(fields: [regionId], references: [id], onDelete: Restrict)
+  supplierId    String?
+  supplier      Supplier? @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  unitPrice     Decimal   @db.Decimal(14, 4) // per base unit
+  effectiveFrom DateTime  @db.Date
+  effectiveTo   DateTime? @db.Date
+  source        String? // "manual", "import:2026-11", "purchase-invoice:<id>"
+  createdById   String?
+  createdAt     DateTime  @default(now()) @db.Timestamptz(6)
+
+  estimateLineComponents EstimateLineComponent[]
+
+  // insert-only (trigger): sent estimates reference these ids; a correction is a newer row
+  @@index([materialId, regionId, effectiveFrom])
+  @@index([materialId, supplierId])
+  @@index([regionId])
+  @@index([supplierId])
+}
+
+model ItemCategory {
+  id        String         @id @default(cuid())
+  nameAr    String
+  nameEn    String?
+  parentId  String?
+  parent    ItemCategory?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children  ItemCategory[] @relation("CategoryTree")
+  sortOrder Int            @default(0)
+  isActive  Boolean        @default(true)
+  items     CatalogItem[]
+
+  @@index([parentId])
+}
+
+model CatalogItem {
+  id             String       @id @default(cuid())
+  code           String?      @unique
+  nameAr         String
+  nameEn         String?
+  descriptionAr  String?
+  descriptionEn  String?
+  clientLabelAr  String? // client-friendly wording for progress feed
+  categoryId     String
+  category       ItemCategory @relation(fields: [categoryId], references: [id])
+  unitId         String
+  unit           Unit         @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  supplierId     String?
+  supplier       Supplier?    @relation(fields: [supplierId], references: [id])
+  pricingMode    PricingMode  @default(BOM_PLUS_LABOR)
+  fixedUnitPrice Decimal?     @db.Decimal(14, 4) // when pricingMode = FIXED
+  revision       Int          @default(1) // bump on BOM/price-mode change
+  searchKey      String       @default("") // normalizeArabic(code + names + supplier), trigram-indexed (raw SQL)
+  isActive       Boolean      @default(true)
+  createdAt      DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime     @updatedAt @db.Timestamptz(6)
+
+  components    ItemComponent[]
+  laborRates    LaborRate[]
+  bundleFrom    ItemBundle[]    @relation("BundleParent")
+  bundleTo      ItemBundle[]    @relation("BundleChild")
+  estimateLines EstimateLine[]
+
+  @@index([categoryId])
+  @@index([nameAr])
+  @@index([supplierId])
+  @@index([unitId])
+  @@index([searchKey(ops: raw("gin_trgm_ops"))], type: Gin)
+}
+
+model ItemComponent {
+  id         String      @id @default(cuid())
+  itemId     String
+  item       CatalogItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  materialId String
+  material   Material    @relation(fields: [materialId], references: [id])
+  qtyPerUnit Decimal     @db.Decimal(14, 6) // in material base unit per 1 item unit
+  wastePct   Decimal?    @db.Decimal(6, 3) // null → material.defaultWastePct
+  isOptional Boolean     @default(false)
+  sortOrder  Int         @default(0)
+
+  @@unique([itemId, materialId])
+  @@index([materialId])
+}
+
+// "بند بياخد معاه": related work items suggested together
+model ItemBundle {
+  parentItemId String
+  parent       CatalogItem @relation("BundleParent", fields: [parentItemId], references: [id], onDelete: Cascade)
+  childItemId  String
+  child        CatalogItem @relation("BundleChild", fields: [childItemId], references: [id], onDelete: Cascade)
+  qtyRatio     Decimal     @default(1) @db.Decimal(14, 6) // child qty = parent qty × ratio
+
+  @@id([parentItemId, childItemId])
+  @@index([childItemId])
+}
+
+model Contractor {
+  id        String   @id @default(cuid())
+  name      String
+  phone     String?
+  trades    String[] // سباكة، كهرباء، محارة …
+  rating    Int? // 1–5 (CHECK)
+  notes     String?
+  searchKey String   @default("") // normalizeArabic(name + trades), trigram-indexed (raw SQL)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+
+  regions        ContractorRegion[]
+  laborRates     LaborRate[]
+  assignments    ContractorAssignment[]
+  workLogs       ContractorWorkLog[]
+  payments       ContractorPayment[]
+  estimateLines  EstimateLine[]
+  tasks          Task[]
+  stockMovements StockMovement[]
+
+  @@index([name])
+  @@index([searchKey(ops: raw("gin_trgm_ops"))], type: Gin)
+}
+
+// Regions a contractor serves (filters the contractor picker; never blocks a rate)
+model ContractorRegion {
+  contractorId String
+  contractor   Contractor @relation(fields: [contractorId], references: [id], onDelete: Cascade)
+  regionId     String
+  region       Region     @relation(fields: [regionId], references: [id], onDelete: Restrict)
+
+  @@id([contractorId, regionId])
+  @@index([regionId])
+}
+
+model LaborRate {
+  id            String      @id @default(cuid())
+  itemId        String
+  item          CatalogItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  regionId      String? // null = global default
+  region        Region?     @relation(fields: [regionId], references: [id], onDelete: Restrict)
+  contractorId  String? // null = region default
+  contractor    Contractor? @relation(fields: [contractorId], references: [id], onDelete: Restrict)
+  unitRate      Decimal     @db.Decimal(14, 4)
+  effectiveFrom DateTime    @db.Date
+  effectiveTo   DateTime?   @db.Date
+  createdById   String?
+  createdAt     DateTime    @default(now()) @db.Timestamptz(6)
+
+  estimateLines EstimateLine[]
+
+  // insert-only (trigger): sent estimates reference these ids; a correction is a newer row
+  @@index([itemId, regionId, contractorId, effectiveFrom])
+  @@index([itemId, contractorId])
+  @@index([regionId])
+  @@index([contractorId])
+}
+
+// ───────────────────────────── CRM & quotations ─────────────────────────────
+
+model Client {
+  id             String      @id @default(cuid())
+  code           String      @unique
+  name           String
+  phone          String
+  phone2         String?
+  email          String?
+  address        String?
+  regionId       String?
+  region         Region?     @relation(fields: [regionId], references: [id])
+  source         String? // facebook, instagram, referral, walk-in
+  stage          ClientStage @default(LEAD)
+  stageChangedAt DateTime    @default(now()) @db.Timestamptz(6)
+  lostReasonCode LostReason? // CHECK: stage LOST <=> lostReasonCode
+  lostReason     String? // free-text note with the reason
+  ownerUserId    String? // salesperson/engineer responsible
+  owner          User?       @relation("ClientOwner", fields: [ownerUserId], references: [id], onDelete: SetNull)
+  createdById    String?
+  nextAction     String?
+  nextActionAt   DateTime?   @db.Timestamptz(6)
+  notes          String?
+  portalUserId   String?     @unique
+  portalUser     User?       @relation(fields: [portalUserId], references: [id])
+  createdAt      DateTime    @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime    @updatedAt @db.Timestamptz(6)
+
+  activities   ClientActivity[]
+  stageChanges ClientStageChange[]
+  visits       SiteVisit[]
+  quotations   Quotation[]
+  estimates    Estimate[]
+  projects     Project[]
+  invoices     Invoice[]
+  payments     ClientPayment[]
+
+  @@index([stage])
+  @@index([phone])
+  @@index([ownerUserId, nextActionAt])
+  @@index([nextActionAt])
+  @@index([regionId])
+}
+
+// Stage history (pipeline counts and conversion per month); written by crm advanceStageInTx / moveStage only
+model ClientStageChange {
+  id         String            @id @default(cuid())
+  clientId   String
+  client     Client            @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  fromStage  ClientStage?
+  toStage    ClientStage
+  at         DateTime          @default(now()) @db.Timestamptz(6)
+  actorId    String?
+  source     StageChangeSource
+  event      String? // "visit.scheduled", "quotation.sent", "estimate.accepted"
+  entityType String?
+  entityId   String?
+  reason     String?
+
+  @@index([toStage, at])
+  @@index([clientId, at])
+}
+
+model ClientActivity {
+  id       String   @id @default(cuid())
+  clientId String
+  client   Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  type     String // call, note, stage_change, visit, quotation, estimate, payment
+  body     String?
+  data     Json?
+  actorId  String?
+  at       DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([clientId, at])
+}
+
+model SiteVisit {
+  id           String       @id @default(cuid())
+  clientId     String
+  client       Client       @relation(fields: [clientId], references: [id])
+  scheduledAt  DateTime     @db.Timestamptz(6)
+  engineerId   String?
+  engineer     User?        @relation("VisitEngineer", fields: [engineerId], references: [id], onDelete: SetNull)
+  address      String?
+  lat          Decimal?     @db.Decimal(10, 7)
+  lng          Decimal?     @db.Decimal(10, 7)
+  isPaid       Boolean      @default(false)
+  status       VisitStatus  @default(SCHEDULED) // CHECK: DONE <=> doneAt
+  outcome      String?
+  doneAt       DateTime?    @db.Timestamptz(6)
+  cancelReason String?
+  quotationId  String?      @unique // the paid visit's quotation
+  quotation    Quotation?   @relation("VisitQuotation", fields: [quotationId], references: [id], onDelete: Restrict)
+  createdById  String?
+  createdAt    DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt    DateTime     @default(now()) @updatedAt @db.Timestamptz(6)
+  media        MediaAsset[]
+
+  @@index([clientId])
+  @@index([engineerId, scheduledAt])
+  @@index([scheduledAt])
+}
+
+model Service {
+  id           String          @id @default(cuid())
+  code         String?         @unique // SITE_VISIT, ESTIMATE_PREP, CONSULTATION, DESIGN_2D, DESIGN_3D
+  nameAr       String
+  nameEn       String?
+  basis        ServiceBasis    @default(FIXED)
+  defaultPrice Decimal         @db.Decimal(14, 2) // CHECK >= 0; isFree => 0
+  isFree       Boolean         @default(false)
+  isActive     Boolean         @default(true)
+  sortOrder    Int             @default(0)
+  updatedAt    DateTime        @default(now()) @updatedAt @db.Timestamptz(6)
+  lines        QuotationLine[]
+}
+
+model Quotation {
+  id                    String          @id @default(cuid())
+  number                String          @unique
+  clientId              String
+  client                Client          @relation(fields: [clientId], references: [id])
+  status                QuotationStatus @default(DRAFT)
+  validUntil            DateTime?       @db.Date
+  discount              Decimal         @default(0) @db.Decimal(14, 2)
+  discountReason        String?
+  subtotal              Decimal         @default(0) @db.Decimal(14, 2)
+  total                 Decimal         @default(0) @db.Decimal(14, 2)
+  terms                 String?
+  editRevision          Int             @default(0)
+  contentHash           String? // written with sentAt
+  billToNameSnapshot    String?
+  billToPhoneSnapshot   String?
+  billToAddressSnapshot String?
+  sentAt                DateTime?       @db.Timestamptz(6)
+  sentById              String?
+  acceptedAt            DateTime?       @db.Timestamptz(6)
+  rejectedAt            DateTime?       @db.Timestamptz(6)
+  rejectReason          String?
+  decidedById           String?
+  replacedById          String? // the later quotation that replaced this one
+  replacedBy            Quotation?      @relation("QuotationReplaced", fields: [replacedById], references: [id], onDelete: Restrict)
+  replaces              Quotation[]     @relation("QuotationReplaced")
+  pdfAssetId            String?
+  createdById           String?
+  createdAt             DateTime        @default(now()) @db.Timestamptz(6)
+  updatedAt             DateTime        @default(now()) @updatedAt @db.Timestamptz(6)
+
+  lines    QuotationLine[]
+  invoices Invoice[]
+  visit    SiteVisit?      @relation("VisitQuotation")
+
+  // trigger (raw SQL): inserted as DRAFT; after SENT only status (forward), decision columns (once), pdfAssetId and
+  // replacedById change; never deleted. Lines change only while the quotation is DRAFT.
+  @@index([clientId])
+  @@index([status, validUntil])
+  @@index([replacedById])
+}
+
+model QuotationLine {
+  id            String       @id @default(cuid())
+  quotationId   String
+  quotation     Quotation    @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  serviceId     String?
+  service       Service?     @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  description   String
+  basisSnapshot ServiceBasis @default(FIXED)
+  qty           Decimal      @db.Decimal(14, 3)
+  unitPrice     Decimal      @db.Decimal(14, 4)
+  lineTotal     Decimal      @db.Decimal(14, 2)
+  sortOrder     Int          @default(0)
+
+  @@index([quotationId])
+  @@index([serviceId])
+}
+
+// ───────────────────────────── Estimates / BOQ ─────────────────────────────
+
+model Estimate {
+  id               String       @id @default(cuid())
+  kind             EstimateKind @default(ESTIMATE)
+  number           String?      @unique // null for templates
+  title            String
+  clientId         String?
+  client           Client?      @relation(fields: [clientId], references: [id])
+  areaM2           Decimal?     @db.Decimal(14, 3)
+  currentVersionNo Int          @default(1)
+  createdById      String?
+  createdAt        DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt        DateTime     @updatedAt @db.Timestamptz(6)
+
+  versions EstimateVersion[]
+  projects Project[]
+
+  @@index([clientId])
+}
+
+model EstimateVersion {
+  id                      String                   @id @default(cuid())
+  estimateId              String
+  estimate                Estimate                 @relation(fields: [estimateId], references: [id], onDelete: Restrict)
+  versionNo               Int
+  status                  EstimateStatus           @default(DRAFT)
+  regionId                String
+  region                  Region                   @relation(fields: [regionId], references: [id])
+  priceListAsOf           DateTime                 @db.Date // prices resolved as of this date
+  subtotalMaterials       Decimal                  @default(0) @db.Decimal(14, 2)
+  subtotalLabor           Decimal                  @default(0) @db.Decimal(14, 2)
+  directCost              Decimal                  @default(0) @db.Decimal(14, 2)
+  supervisionPct          Decimal                  @db.Decimal(6, 3)
+  supervisionAmount       Decimal                  @default(0) @db.Decimal(14, 2)
+  discountAmount          Decimal                  @default(0) @db.Decimal(14, 2)
+  discountReason          String?
+  taxPct                  Decimal                  @default(0) @db.Decimal(6, 3) // 0–100 (CHECK)
+  taxAmount               Decimal                  @default(0) @db.Decimal(14, 2)
+  grandTotal              Decimal                  @default(0) @db.Decimal(14, 2)
+  validUntil              DateTime?                @db.Date
+  notes                   String?
+  terms                   String?
+  submittedAt             DateTime?                @db.Timestamptz(6)
+  sentAt                  DateTime?                @db.Timestamptz(6) // freezes the version (children immutable via trigger)
+  acceptedAt              DateTime?                @db.Timestamptz(6)
+  acceptedById            String?
+  rejectedReason          String?
+  rejectedAt              DateTime?                @db.Timestamptz(6)
+  decisionChannel         EstimateDecisionChannel? // set once, with ACCEPTED/REJECTED
+  decidedById             String? // who recorded (staff) or made (portal client) the decision
+  decisionEvidenceAssetId String? // signed paper / screenshot (MediaAsset)
+  decisionEvidence        MediaAsset?              @relation("EstimateDecisionEvidence", fields: [decisionEvidenceAssetId], references: [id], onDelete: Restrict)
+  editRevision            Int                      @default(0) // optimistic concurrency for the editor (409 on mismatch)
+  // document snapshot written in the send UPDATE (the estimate/client rows may change later; a sent PDF never does)
+  titleSnapshot           String?
+  areaM2Snapshot          Decimal?                 @db.Decimal(14, 3)
+  regionNameSnapshot      String?
+  billToNameSnapshot      String?
+  billToPhoneSnapshot     String?
+  billToAddressSnapshot   String?
+  contentHash             String? // hash of the frozen snapshot
+  pdfAssetIds             Json? // { "client-summary": "<mediaId>", ... }
+  createdById             String?
+  createdAt               DateTime                 @default(now()) @db.Timestamptz(6)
+
+  sections     EstimateSection[]
+  lines        EstimateLine[]
+  paymentTerms EstimatePaymentTerm[]
+  projects     Project[]
+
+  // partial unique index (raw SQL): at most one ACCEPTED version per estimate
+  // trigger (raw SQL): inserted as DRAFT only; once sentAt is set only status (forward; ACCEPTED is final —
+  // later changes are change orders), acceptedAt/acceptedById/rejectedReason (set once) and pdfAssetIds may
+  // change; contentHash must be written in the same UPDATE that sets sentAt (CHECK sentAt ⇒ contentHash)
+  // CHECK: discountAmount > 0 ⇒ discountReason
+  // partial unique index (raw SQL): at most one open (DRAFT/IN_REVIEW/APPROVED_INTERNAL) version per estimate
+  // trigger (raw SQL): IN_REVIEW/APPROVED_INTERNAL are frozen like sent versions (children and content columns);
+  // "return for changes" moves the header back to DRAFT first
+  @@unique([estimateId, versionNo])
+  @@index([status])
+  @@index([regionId])
+  @@index([decisionEvidenceAssetId])
+}
+
+model EstimateSection {
+  id         String          @id @default(cuid())
+  versionId  String
+  version    EstimateVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  titleAr    String
+  titleEn    String?
+  categoryId String?
+  sortOrder  Int             @default(0)
+  subtotal   Decimal         @default(0) @db.Decimal(14, 2)
+  lines      EstimateLine[]
+
+  @@index([versionId])
+}
+
+model EstimateLine {
+  id                       String          @id @default(cuid())
+  versionId                String
+  version                  EstimateVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  sectionId                String
+  section                  EstimateSection @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  catalogItemId            String?
+  catalogItem              CatalogItem?    @relation(fields: [catalogItemId], references: [id])
+  catalogItemRevision      Int?
+  descriptionSnapshotAr    String
+  descriptionSnapshotEn    String?
+  unitSnapshot             String // unit code at snapshot time
+  pricingModeSnapshot      PricingMode     @default(BOM_PLUS_LABOR)
+  qty                      Decimal         @db.Decimal(14, 3)
+  contractorId             String?
+  contractor               Contractor?     @relation(fields: [contractorId], references: [id])
+  laborRateId              String?
+  laborRate                LaborRate?      @relation(fields: [laborRateId], references: [id], onDelete: Restrict)
+  laborUnitCostSnapshot    Decimal         @default(0) @db.Decimal(14, 4)
+  materialUnitCostSnapshot Decimal         @default(0) @db.Decimal(14, 4)
+  computedUnitPrice        Decimal         @default(0) @db.Decimal(14, 4)
+  overrideUnitPrice        Decimal?        @db.Decimal(14, 4) // CHECK: set ⇒ overrideReason + overrideById
+  overrideReason           String?
+  overrideById             String?
+  lineTotal                Decimal         @default(0) @db.Decimal(14, 2)
+  clientSuppliedMaterials  Boolean         @default(false) // client buys materials → only labour priced
+  clientNote               String? // "ملاحظات" column of the client PDF (e.g. the price depends on the chosen materials)
+  missingPrice             Boolean         @default(false)
+  sortOrder                Int             @default(0)
+
+  components       EstimateLineComponent[]
+  changeOrderLines ChangeOrderLine[]
+  tasks            Task[]
+  workLogs         ContractorWorkLog[]
+
+  @@index([versionId])
+  @@index([sectionId])
+  @@index([catalogItemId])
+  @@index([contractorId])
+  @@index([laborRateId])
+}
+
+model EstimateLineComponent {
+  id                     String         @id @default(cuid())
+  lineId                 String
+  line                   EstimateLine   @relation(fields: [lineId], references: [id], onDelete: Cascade)
+  materialId             String
+  material               Material       @relation(fields: [materialId], references: [id], onDelete: Restrict)
+  materialNameSnapshotAr String // material name at snapshot time (BOM survives catalog renames)
+  unitSnapshot           String // material base unit code at snapshot time
+  qtyPerUnit             Decimal        @db.Decimal(14, 6)
+  wastePct               Decimal        @db.Decimal(6, 3)
+  unitPriceSnapshot      Decimal        @db.Decimal(14, 4)
+  materialPriceId        String?
+  materialPrice          MaterialPrice? @relation(fields: [materialPriceId], references: [id], onDelete: Restrict)
+  totalQty               Decimal        @db.Decimal(14, 3) // line.qty × qtyPerUnit × (1 + waste); display only, roll-ups use bomRollup
+  totalCost              Decimal        @db.Decimal(14, 2)
+
+  @@index([lineId])
+  @@index([materialId])
+  @@index([materialPriceId])
+}
+
+model EstimatePaymentTerm {
+  id        String          @id @default(cuid())
+  versionId String
+  version   EstimateVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  label     String // دفعة مقدمة، بعد التأسيس …
+  percent   Decimal         @db.Decimal(6, 3) // 0–100 (CHECK)
+  sortOrder Int             @default(0)
+
+  @@index([versionId])
+}
+
+// ───────────────────────────── Projects ─────────────────────────────
+
+model Project {
+  id                String           @id @default(cuid())
+  code              String           @unique
+  name              String
+  clientId          String
+  client            Client           @relation(fields: [clientId], references: [id])
+  estimateId        String?
+  estimate          Estimate?        @relation(fields: [estimateId], references: [id])
+  acceptedVersionId String?
+  acceptedVersion   EstimateVersion? @relation(fields: [acceptedVersionId], references: [id])
+  regionId          String?
+  region            Region?          @relation(fields: [regionId], references: [id])
+  address           String?
+  lat               Decimal?         @db.Decimal(10, 7) // CHECK: both or neither; required unless PLANNED
+  lng               Decimal?         @db.Decimal(10, 7)
+  radiusM           Int              @default(100) // CHECK 20–1000
+  createdById       String?
+  updatedAt         DateTime         @default(now()) @updatedAt @db.Timestamptz(6)
+  polygon           Json? // optional GeoJSON polygon (phase 2)
+  status            ProjectStatus    @default(PLANNED)
+  startDate         DateTime?        @db.Date
+  plannedEndDate    DateTime?        @db.Date
+  handedOverAt      DateTime?        @db.Timestamptz(6)
+  createdAt         DateTime         @default(now()) @db.Timestamptz(6)
+
+  members               ProjectMember[]
+  changeOrders          ChangeOrder[]
+  stockPlans            StockPlan[]
+  stores                Store[]
+  purchaseRequests      PurchaseRequest[]
+  contractorAssignments ContractorAssignment[]
+  contractorWorkLogs    ContractorWorkLog[]
+  contractorPayments    ContractorPayment[]
+  costEntries           ProjectCostEntry[]
+  attendanceSessions    AttendanceSession[]
+  attendanceChallenges  AttendanceChallenge[]
+  geofenceChecks        GeofenceCheck[]
+  attendanceExceptions  AttendanceException[]
+  morningStatuses       MorningStatus[]
+  tasks                 Task[]
+  taskTemplates         TaskTemplate[]
+  dailyReports          DailyReport[]
+  mediaPublications     MediaPublication[]
+  custodyTxs            CustodyTransaction[]
+  milestones            PaymentMilestone[]
+  invoices              Invoice[]
+  portalLocks           PortalLock[]
+  lockSuggestions       LockSuggestion[]
+  conversations         Conversation[]
+  media                 MediaAsset[]
+
+  // partial unique index (raw SQL): one project per accepted version (also serves FK lookups)
+  @@index([status])
+  @@index([clientId])
+  @@index([estimateId])
+  @@index([regionId])
+}
+
+model ProjectMember {
+  projectId String
+  project   Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role      ProjectMemberRole
+  addedAt   DateTime          @default(now()) @db.Timestamptz(6)
+
+  @@id([projectId, userId])
+  @@index([userId])
+}
+
+model ChangeOrder {
+  id                    String                   @id @default(cuid())
+  projectId             String
+  project               Project                  @relation(fields: [projectId], references: [id])
+  number                String                   @unique
+  title                 String
+  reason                String?
+  status                ChangeOrderStatus        @default(DRAFT)
+  subtotal              Decimal                  @default(0) @db.Decimal(14, 2) // Σ line totals (can be negative)
+  total                 Decimal                  @default(0) @db.Decimal(14, 2) // subtotal + supervision on subtotal
+  supervisionPct        Decimal                  @db.Decimal(6, 3) // 0–100 (CHECK)
+  submittedAt           DateTime?                @db.Timestamptz(6) // set ⇔ PENDING_CLIENT / APPROVED / REJECTED
+  approvedAt            DateTime?                @db.Timestamptz(6) // set ⇔ APPROVED
+  clientDecisionAt      DateTime?                @db.Timestamptz(6) // set ⇔ APPROVED / REJECTED
+  clientDecisionChannel EstimateDecisionChannel?
+  clientDecidedById     String? // staff user who recorded the decision (portal: the client user)
+  rejectReason          String?
+  editRevision          Int                      @default(0)
+  createdById           String?
+  createdAt             DateTime                 @default(now()) @db.Timestamptz(6)
+  updatedAt             DateTime                 @default(now()) @updatedAt @db.Timestamptz(6)
+
+  lines      ChangeOrderLine[]
+  stockPlans StockPlan[]
+
+  // triggers (raw SQL): lines editable only while DRAFT; a decided order (APPROVED/REJECTED/CANCELLED) is frozen
+  @@index([projectId, status])
+}
+
+model ChangeOrderLine {
+  id                 String        @id @default(cuid())
+  changeOrderId      String
+  changeOrder        ChangeOrder   @relation(fields: [changeOrderId], references: [id], onDelete: Cascade)
+  estimateLineId     String? // amended line, if any
+  estimateLine       EstimateLine? @relation(fields: [estimateLineId], references: [id])
+  catalogItemId      String?
+  descriptionAr      String
+  unitSnapshot       String
+  qtyDelta           Decimal       @db.Decimal(14, 3) // + added, − removed (CHECK <> 0)
+  unitPrice          Decimal       @db.Decimal(14, 4) // CHECK >= 0
+  lineTotal          Decimal       @db.Decimal(14, 2)
+  componentsSnapshot Json // [{materialId, qtyPerUnit, wastePct, unitPrice}]
+  sortOrder          Int           @default(0)
+
+  @@index([changeOrderId])
+  @@index([estimateLineId])
+}
+
+// ───────────────────────────── Inventory ─────────────────────────────
+
+model StockPlan {
+  id              String       @id @default(cuid())
+  projectId       String
+  project         Project      @relation(fields: [projectId], references: [id])
+  materialId      String
+  material        Material     @relation(fields: [materialId], references: [id])
+  // Maintained ONLY by inserting StockPlanRevision rows (trigger): plannedQty = Σ INITIAL deltas,
+  // revisedQty = Σ all deltas. Rows are inserted at 0/0; direct changes are refused.
+  plannedQty      Decimal      @db.Decimal(14, 3) // base unit, from the accepted version's roll-up (CHECK >= 0)
+  revisedQty      Decimal      @db.Decimal(14, 3) // + approved change orders + approved variances (CHECK >= 0)
+  plannedUnitCost Decimal?     @db.Decimal(14, 4) // base-unit cost from the version's BOM (over-cost of variances)
+  sourceVersionId String?
+  changeOrderId   String? // last change order that touched the row (history: StockPlanRevision)
+  changeOrder     ChangeOrder? @relation(fields: [changeOrderId], references: [id])
+  updatedAt       DateTime     @updatedAt @db.Timestamptz(6)
+
+  revisions StockPlanRevision[]
+
+  @@unique([projectId, materialId])
+  @@index([materialId])
+  @@index([changeOrderId])
+}
+
+/// Insert-only history of a StockPlan row (trigger): the initial roll-up, change orders and approved variances.
+model StockPlanRevision {
+  id          String     @id @default(cuid())
+  planId      String
+  plan        StockPlan  @relation(fields: [planId], references: [id], onDelete: Restrict)
+  source      PlanSource
+  sourceId    String // version id, change order id, variance request id
+  delta       Decimal    @db.Decimal(14, 3) // base unit; + or −
+  createdById String
+  createdAt   DateTime   @default(now()) @db.Timestamptz(6)
+
+  @@unique([source, sourceId, planId])
+  @@index([planId])
+}
+
+model Store {
+  id        String    @id @default(cuid())
+  kind      StoreKind @default(SITE)
+  name      String
+  projectId String?   @unique // one store per site; null for CENTRAL (CHECK: SITE ⇔ projectId)
+  project   Project?  @relation(fields: [projectId], references: [id])
+  isActive  Boolean   @default(true)
+
+  balances  StockBalance[]
+  movements StockMovement[]
+}
+
+model StockBalance {
+  storeId                 String
+  store                   Store    @relation(fields: [storeId], references: [id])
+  materialId              String
+  material                Material @relation(fields: [materialId], references: [id])
+  onHand                  Decimal  @default(0) @db.Decimal(14, 3) // base unit; CHECK (onHand >= 0) via raw SQL
+  receivedTotal           Decimal  @default(0) @db.Decimal(14, 3) // RECEIPT; CHECK >= 0 (all totals)
+  issuedTotal             Decimal  @default(0) @db.Decimal(14, 3) // ISSUE
+  returnedTotal           Decimal  @default(0) @db.Decimal(14, 3) // RETURN_FROM_WORKER
+  returnedToSupplierTotal Decimal  @default(0) @db.Decimal(14, 3)
+  transferredInTotal      Decimal  @default(0) @db.Decimal(14, 3)
+  transferredOutTotal     Decimal  @default(0) @db.Decimal(14, 3)
+  writtenOffTotal         Decimal  @default(0) @db.Decimal(14, 3)
+  adjustedInTotal         Decimal  @default(0) @db.Decimal(14, 3)
+  adjustedOutTotal        Decimal  @default(0) @db.Decimal(14, 3)
+  // Moving-average stock value (EGP, 2 dp): inflows add their cost, outflows take value × qty / onHand
+  // (all of it when the store empties). CHECK value >= 0 and value = 0 when onHand = 0.
+  value                   Decimal  @default(0) @db.Decimal(14, 2)
+  updatedAt               DateTime @updatedAt @db.Timestamptz(6)
+
+  // CHECK (raw SQL): onHand = received + transferredIn + returned + adjustedIn
+  //                          − issued − returnedToSupplier − transferredOut − writtenOff − adjustedOut
+
+  @@id([storeId, materialId])
+  @@index([materialId])
+}
+
+model StockMovement {
+  id                    String           @id @default(cuid())
+  storeId               String
+  store                 Store            @relation(fields: [storeId], references: [id])
+  materialId            String
+  material              Material         @relation(fields: [materialId], references: [id])
+  type                  MovementType
+  status                MovementStatus   @default(POSTED)
+  qty                   Decimal          @db.Decimal(14, 3) // entered qty, always > 0
+  unitId                String // entered unit
+  unit                  Unit             @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  qtyBase               Decimal          @db.Decimal(14, 3) // converted to material base unit, > 0
+  unitCost              Decimal?         @db.Decimal(14, 4)
+  totalCost             Decimal?         @db.Decimal(14, 2)
+  supplierId            String?
+  supplier              Supplier?        @relation(fields: [supplierId], references: [id])
+  clientSupplied        Boolean          @default(false) // RECEIPT of materials the client bought (cost 0)
+  contractorId          String?
+  contractor            Contractor?      @relation(fields: [contractorId], references: [id])
+  // Transfer pair: set on the TRANSFER_IN, pointing at its TRANSFER_OUT (the OUT is posted first and is
+  // immutable afterwards, so it finds its pair through `counterpartOf`).
+  counterpartMovementId String?          @unique
+  counterpartMovement   StockMovement?   @relation("StockTransferPair", fields: [counterpartMovementId], references: [id], onDelete: Restrict)
+  counterpartOf         StockMovement?   @relation("StockTransferPair")
+  // Set only on type = REVERSAL (CHECK); the reversed movement finds it through `reversedBy`.
+  reversesMovementId    String?          @unique
+  reversesMovement      StockMovement?   @relation("StockReversal", fields: [reversesMovementId], references: [id], onDelete: Restrict)
+  reversedBy            StockMovement?   @relation("StockReversal")
+  purchaseRequestId     String?
+  purchaseRequest       PurchaseRequest? @relation(fields: [purchaseRequestId], references: [id], onDelete: Restrict)
+  purchaseInvoiceId     String?
+  purchaseInvoice       PurchaseInvoice? @relation(fields: [purchaseInvoiceId], references: [id])
+  reason                String?
+  signatureAssetId      String?
+  clientMutationId      String?          @unique
+  occurredAt            DateTime         @db.Timestamptz(6) // capturedAt on device
+  postedAt              DateTime?        @db.Timestamptz(6) // CHECK: set ⇔ status = POSTED
+  createdById           String
+  createdAt             DateTime         @default(now()) @db.Timestamptz(6)
+
+  variance VarianceRequest?
+  media    MediaAsset[]
+
+  // triggers (raw SQL): a POSTED or REJECTED movement cannot be updated or deleted — correct with a REVERSAL;
+  // a REVERSAL must match a POSTED movement (store, material, qtyBase); a TRANSFER_IN's counterpart must be a
+  // POSTED TRANSFER_OUT of the same material and qtyBase in another store; a TRANSFER_OUT with a non-REJECTED
+  // TRANSFER_IN cannot be reversed, and a TRANSFER_IN of a reversed TRANSFER_OUT cannot be recorded or posted
+  // CHECK: type = TRANSFER_IN ⇔ counterpartMovementId set
+  @@index([storeId, materialId, postedAt])
+  @@index([storeId, status])
+  @@index([materialId])
+  @@index([status])
+  @@index([supplierId])
+  @@index([contractorId])
+  @@index([purchaseInvoiceId])
+  @@index([unitId])
+  @@index([purchaseRequestId])
+}
+
+model VarianceRequest {
+  id           String        @id @default(cuid())
+  movementId   String        @unique
+  movement     StockMovement @relation(fields: [movementId], references: [id])
+  overQty      Decimal       @db.Decimal(14, 3)
+  overCost     Decimal?      @db.Decimal(14, 2)
+  reason       String
+  status       RequestStatus @default(PENDING)
+  decidedById  String?
+  decidedAt    DateTime?     @db.Timestamptz(6) // CHECK: set ⇔ status <> PENDING (with decidedById); frozen after
+  decisionNote String?
+  createdAt    DateTime      @default(now()) @db.Timestamptz(6)
+
+  @@index([status])
+}
+
+model PurchaseRequest {
+  id               String                @id @default(cuid())
+  projectId        String
+  project          Project               @relation(fields: [projectId], references: [id])
+  status           RequestStatus         @default(PENDING)
+  neededBy         DateTime?             @db.Date
+  note             String?
+  clientMutationId String?               @unique
+  capturedAt       DateTime?             @db.Timestamptz(6) // device time of the field mutation
+  createdById      String
+  decidedById      String?
+  decidedAt        DateTime?             @db.Timestamptz(6) // CHECK: set ⇔ not PENDING (APPROVED/REJECTED/CANCELLED)
+  decisionNote     String?
+  createdAt        DateTime              @default(now()) @db.Timestamptz(6)
+  lines            PurchaseRequestLine[]
+  stockMovements   StockMovement[]
+
+  @@index([projectId, status])
+}
+
+model PurchaseRequestLine {
+  id         String          @id @default(cuid())
+  requestId  String
+  request    PurchaseRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  materialId String
+  material   Material        @relation(fields: [materialId], references: [id], onDelete: Restrict)
+  qty        Decimal         @db.Decimal(14, 3)
+  unitId     String
+  unit       Unit            @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  overPlan   Boolean         @default(false) // asked more than the remaining plan (reason required, CHECK)
+  reason     String?
+
+  @@index([requestId])
+  @@index([materialId])
+  @@index([unitId])
+}
+
+model PurchaseInvoice {
+  id          String          @id @default(cuid())
+  supplierId  String
+  supplier    Supplier        @relation(fields: [supplierId], references: [id])
+  number      String?
+  date        DateTime        @db.Date
+  total       Decimal         @db.Decimal(14, 2)
+  assetId     String?
+  createdById String?
+  createdAt   DateTime        @default(now()) @db.Timestamptz(6)
+  movements   StockMovement[]
+
+  @@index([supplierId])
+}
+
+// ───────────────────────────── Contractors on site & project cost ─────────────────────────────
+
+model ContractorAssignment {
+  id           String     @id @default(cuid())
+  projectId    String
+  project      Project    @relation(fields: [projectId], references: [id])
+  contractorId String
+  contractor   Contractor @relation(fields: [contractorId], references: [id])
+  trade        String
+  basis        String // PER_UNIT, LUMPSUM, DAILY (CHECK); PER_UNIT/DAILY need agreedRate, LUMPSUM agreedTotal
+  agreedRate   Decimal?   @db.Decimal(14, 4)
+  agreedTotal  Decimal?   @db.Decimal(14, 2)
+  startedAt    DateTime?  @db.Date
+  endedAt      DateTime?  @db.Date
+  note         String?
+  createdById  String?
+  createdAt    DateTime   @default(now()) @db.Timestamptz(6)
+
+  @@index([projectId])
+  @@index([contractorId])
+}
+
+model ContractorWorkLog {
+  id               String        @id @default(cuid())
+  projectId        String
+  project          Project       @relation(fields: [projectId], references: [id])
+  contractorId     String
+  contractor       Contractor    @relation(fields: [contractorId], references: [id])
+  workDate         DateTime      @db.Date
+  estimateLineId   String?
+  estimateLine     EstimateLine? @relation(fields: [estimateLineId], references: [id], onDelete: Restrict)
+  taskId           String?       @unique // one work-log row per accepted task (phase 6 Q6)
+  task             Task?         @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  qtyDone          Decimal?      @db.Decimal(14, 3)
+  workers          Int?
+  note             String?
+  clientMutationId String?       @unique
+  capturedAt       DateTime?     @db.Timestamptz(6) // device time of the field mutation
+  createdById      String
+
+  @@index([projectId, workDate])
+  @@index([contractorId])
+  @@index([estimateLineId])
+}
+
+model ContractorPayment {
+  id               String        @id @default(cuid())
+  projectId        String
+  project          Project       @relation(fields: [projectId], references: [id])
+  contractorId     String
+  contractor       Contractor    @relation(fields: [contractorId], references: [id])
+  amount           Decimal       @db.Decimal(14, 2) // CHECK > 0
+  method           PaymentMethod
+  paidAt           DateTime      @db.Timestamptz(6)
+  note             String?
+  receiptAssetId   String?
+  createdById      String
+  createdAt        DateTime      @default(now()) @db.Timestamptz(6)
+  voidedAt         DateTime?     @db.Timestamptz(6) // trigger: set once with voidReason/voidedById; else frozen
+  voidReason       String?
+  clientMutationId String?       @unique // phase 9: a retried payment is recorded once
+  voidedById       String?
+
+  @@index([projectId, paidAt])
+  @@index([contractorId])
+}
+
+model ProjectCostEntry {
+  id              String            @id @default(cuid())
+  projectId       String
+  project         Project           @relation(fields: [projectId], references: [id])
+  source          CostSource
+  sourceId        String // movement id, custody tx id, contractor payment id …
+  amount          Decimal           @db.Decimal(14, 2) // negative for reversals / voids (CHECK <> 0)
+  occurredAt      DateTime          @db.Timestamptz(6)
+  note            String?
+  createdAt       DateTime          @default(now()) @db.Timestamptz(6)
+  // Set on the entry that cancels another one (a voided payment): same project/source/sourceId, amount = −original.
+  reversesEntryId String?           @unique
+  reversesEntry   ProjectCostEntry? @relation("CostEntryReversal", fields: [reversesEntryId], references: [id], onDelete: Restrict)
+  reversedBy      ProjectCostEntry? @relation("CostEntryReversal")
+
+  // trigger (raw SQL): insert-only; partial unique index (source, sourceId) WHERE reversesEntryId IS NULL
+  @@index([source, sourceId])
+  @@index([projectId, occurredAt])
+}
+
+// ───────────────────────────── Attendance ─────────────────────────────
+
+/// One-time server nonce for a check-in / check-out / ping answer (TTL attendance.nonceTtlSec). Only usedAt changes.
+model AttendanceChallenge {
+  nonce     String             @id
+  userId    String
+  user      User               @relation(fields: [userId], references: [id], onDelete: Restrict)
+  projectId String
+  project   Project            @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  kind      GeofenceEventKind
+  pingId    String? // CHECK: set ⇔ kind = PING
+  ping      LocationPing?      @relation(fields: [pingId], references: [id], onDelete: Restrict)
+  sessionId String? // CHECK: set for CHECK_OUT and PING
+  session   AttendanceSession? @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  expiresAt DateTime           @db.Timestamptz(6)
+  usedAt    DateTime?          @db.Timestamptz(6)
+  createdAt DateTime           @default(now()) @db.Timestamptz(6)
+
+  @@index([userId, expiresAt])
+  @@index([projectId])
+  @@index([pingId])
+  @@index([sessionId])
+}
+
+model AttendanceSession {
+  id                       String    @id @default(cuid())
+  userId                   String
+  user                     User      @relation(fields: [userId], references: [id])
+  projectId                String
+  project                  Project   @relation(fields: [projectId], references: [id])
+  workDate                 DateTime  @db.Date // CHECK = Cairo date of checkInAt
+  checkInAt                DateTime  @db.Timestamptz(6) // server time
+  checkInLat               Decimal   @db.Decimal(10, 7)
+  checkInLng               Decimal   @db.Decimal(10, 7)
+  checkInAccuracy          Decimal   @db.Decimal(8, 2)
+  checkInDistance          Decimal   @db.Decimal(10, 2)
+  checkInDeviceId          String?
+  checkInDevice            Device?   @relation(fields: [checkInDeviceId], references: [id], onDelete: Restrict)
+  checkOutAt               DateTime? @db.Timestamptz(6)
+  checkOutLat              Decimal?  @db.Decimal(10, 7)
+  checkOutLng              Decimal?  @db.Decimal(10, 7)
+  checkOutAccuracy         Decimal?  @db.Decimal(8, 2)
+  checkOutDistance         Decimal?  @db.Decimal(10, 2)
+  autoClosed               Boolean   @default(false)
+  closedById               String? // a manager closed it (no position)
+  closedBy                 User?     @relation("SessionCloser", fields: [closedById], references: [id], onDelete: Restrict)
+  closeReason              String?
+  flagged                  Boolean   @default(false)
+  clientMutationId         String?   @unique
+  checkOutClientMutationId String?   @unique
+  createdAt                DateTime  @default(now()) @db.Timestamptz(6)
+
+  checks     GeofenceCheck[]
+  pings      LocationPing[]
+  media      MediaAsset[]
+  report     DailyReport?
+  challenges AttendanceChallenge[]
+
+  // partial unique index (raw SQL): one open session per user
+  // trigger (raw SQL): check-in columns, user, project and workDate frozen; the check-out group is set once; flagged
+  // only false → true; never deleted
+  @@index([userId, workDate])
+  @@index([projectId, workDate])
+  @@index([checkInDeviceId])
+  @@index([closedById])
+}
+
+/// Evidence of one attempt (passed, flagged or rejected). Insert-only (raw SQL) except sessionId set once.
+model GeofenceCheck {
+  id               String             @id @default(cuid())
+  sessionId        String?
+  session          AttendanceSession? @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  userId           String
+  user             User               @relation(fields: [userId], references: [id], onDelete: Restrict)
+  projectId        String
+  project          Project            @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  pingId           String?
+  ping             LocationPing?      @relation("PingAttempts", fields: [pingId], references: [id], onDelete: Restrict)
+  kind             GeofenceEventKind
+  result           CheckResult
+  reasons          String[] // ["OUTSIDE_FENCE", "POOR_ACCURACY", "JITTER_SUSPECT", ...]
+  samples          Json // [{lat,lng,accuracy,timestamp}] as sent by the device
+  rules            Json? // thresholds used: radius, maxAccuracy, allowance cap, freshness
+  bestLat          Decimal?           @db.Decimal(10, 7)
+  bestLng          Decimal?           @db.Decimal(10, 7)
+  bestAccuracy     Decimal?           @db.Decimal(8, 2)
+  distanceM        Decimal?           @db.Decimal(10, 2)
+  shortfallM       Int? // metres beyond the allowed distance (OUTSIDE_FENCE)
+  deviceId         String?
+  ip               String?
+  userAgent        String?
+  nonce            String?
+  selfieAssetId    String?
+  selfieAsset      MediaAsset?        @relation("CheckSelfie", fields: [selfieAssetId], references: [id], onDelete: Restrict)
+  sitePhotoAssetId String?
+  sitePhotoAsset   MediaAsset?        @relation("CheckSitePhoto", fields: [sitePhotoAssetId], references: [id], onDelete: Restrict)
+  clientMutationId String?            @unique
+  at               DateTime           @default(now()) @db.Timestamptz(6)
+
+  decidedPing LocationPing? @relation("PingDecidingCheck")
+
+  @@index([userId, at])
+  @@index([sessionId])
+  @@index([projectId])
+  @@index([pingId])
+  @@index([selfieAssetId])
+  @@index([sitePhotoAssetId])
+}
+
+model LocationPing {
+  id               String            @id @default(cuid())
+  sessionId        String
+  session          AttendanceSession @relation(fields: [sessionId], references: [id])
+  scheduledAt      DateTime          @db.Timestamptz(6)
+  sentAt           DateTime?         @db.Timestamptz(6) // CHECK: set ⇔ status not SCHEDULED/SKIPPED/CANCELLED
+  okUntil          DateTime?         @db.Timestamptz(6) // snapshot at send time (pingOkMin)
+  lateUntil        DateTime?         @db.Timestamptz(6) // (pingLateMin)
+  respondedAt      DateTime?         @db.Timestamptz(6) // CHECK: set ⇔ OK / LATE
+  status           PingStatus        @default(SCHEDULED)
+  checkId          String?           @unique // the passing answer
+  check            GeofenceCheck?    @relation("PingDecidingCheck", fields: [checkId], references: [id], onDelete: Restrict)
+  clientMutationId String?           @unique
+  media            MediaAsset[]
+
+  attempts   GeofenceCheck[]       @relation("PingAttempts")
+  challenges AttendanceChallenge[]
+
+  // trigger (raw SQL): SCHEDULED → SENT | SKIPPED | CANCELLED; SENT → OK | LATE | MISSED | FAILED; terminal frozen
+  @@index([sessionId, scheduledAt])
+  @@index([status, scheduledAt])
+}
+
+model MorningStatus {
+  id               String            @id @default(cuid())
+  projectId        String
+  project          Project           @relation(fields: [projectId], references: [id])
+  workDate         DateTime          @db.Date
+  status           MorningStatusKind
+  note             String? // CHECK: required for NO_WORK_TODAY
+  late             Boolean           @default(false) // posted after the morning window
+  postedById       String
+  postedBy         User              @relation("MorningStatusPoster", fields: [postedById], references: [id], onDelete: Restrict)
+  postedAt         DateTime          @default(now()) @db.Timestamptz(6)
+  capturedAt       DateTime?         @db.Timestamptz(6)
+  clientMutationId String?           @unique
+  updatedAt        DateTime          @default(now()) @updatedAt @db.Timestamptz(6)
+  media            MediaAsset[]
+
+  @@unique([projectId, workDate])
+  @@index([postedById])
+}
+
+model AttendanceDay {
+  id                String              @id @default(cuid())
+  employeeId        String
+  employee          Employee            @relation(fields: [employeeId], references: [id])
+  workDate          DateTime            @db.Date
+  status            AttendanceDayStatus
+  firstIn           DateTime?           @db.Timestamptz(6)
+  lastOut           DateTime?           @db.Timestamptz(6)
+  workedMinutes     Int                 @default(0)
+  lateMinutes       Int                 @default(0)
+  earlyLeaveMinutes Int                 @default(0)
+  travelMinutes     Int                 @default(0)
+  exceptionsCount   Int                 @default(0)
+  source            AttendanceSource
+  inputsHash        String? // hash of the inputs of the last recompute (deterministic rebuilds)
+  recomputedAt      DateTime            @default(now()) @db.Timestamptz(6)
+
+  // trigger (raw SQL): refused inside a LOCKED/PAID payroll period
+
+  @@unique([employeeId, workDate])
+}
+
+model AttendanceException {
+  id             String               @id @default(cuid())
+  employeeId     String
+  employee       Employee             @relation(fields: [employeeId], references: [id])
+  projectId      String?
+  project        Project?             @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  workDate       DateTime             @db.Date
+  kind           ExceptionKind
+  status         ExceptionStatus      @default(OPEN)
+  severity       Int                  @default(1) // 1 info, 2 warning, 3 critical (CHECK)
+  dedupeKey      String               @unique // e.g. PING_MISSED:<pingId>, ABSENCE:<employeeId>:<date>
+  detail         Json? // map link data, check id, photo ids
+  sourceType     String? // GeofenceCheck, LocationPing, FingerprintRow, AttendanceSession
+  sourceId       String?
+  resolvedById   String?
+  resolvedBy     User?                @relation("ExceptionResolver", fields: [resolvedById], references: [id], onDelete: Restrict)
+  resolvedAt     DateTime?            @db.Timestamptz(6)
+  resolutionKind ExceptionResolution?
+  resolution     String?
+  createdAt      DateTime             @default(now()) @db.Timestamptz(6)
+
+  leaves LeaveRecord[]
+
+  // trigger (raw SQL): decided once (OPEN → CONFIRMED | DISMISSED), never deleted; refused inside a locked payroll period
+  @@index([status, workDate])
+  @@index([employeeId, workDate])
+  @@index([projectId])
+  @@index([resolvedById])
+}
+
+model FingerprintImport {
+  id           String           @id @default(cuid())
+  fileName     String
+  fileSha256   String           @unique // the same file twice → 409
+  periodFrom   DateTime         @db.Date
+  periodTo     DateTime         @db.Date // CHECK periodFrom <= periodTo
+  rowCount     Int // CHECK >= 0
+  assetId      String?
+  importedById String
+  importedBy   User             @relation("FingerprintImporter", fields: [importedById], references: [id], onDelete: Restrict)
+  importedAt   DateTime         @default(now()) @db.Timestamptz(6)
+  rows         FingerprintRow[]
+
+  @@index([importedById])
+}
+
+model FingerprintRow {
+  id             String            @id @default(cuid())
+  importId       String
+  import         FingerprintImport @relation(fields: [importId], references: [id], onDelete: Restrict)
+  employeeId     String?
+  employee       Employee?         @relation(fields: [employeeId], references: [id])
+  rawEmployeeRef String
+  punchedAt      DateTime          @db.Timestamptz(6)
+  direction      String? // IN / OUT / null when the device does not tell
+  raw            Json
+  isDuplicate    Boolean           @default(false)
+
+  // trigger (raw SQL): insert-only except employeeId NULL → value (late mapping)
+  @@unique([rawEmployeeRef, punchedAt])
+  @@index([importId])
+  @@index([employeeId])
+}
+
+model OvertimeRequest {
+  id               String        @id @default(cuid())
+  employeeId       String
+  employee         Employee      @relation(fields: [employeeId], references: [id])
+  workDate         DateTime      @db.Date
+  minutes          Int
+  reason           String
+  status           RequestStatus @default(PENDING)
+  decidedById      String?
+  createdAt        DateTime      @default(now()) @db.Timestamptz(6)
+  // phase 8
+  createdById      String?
+  decidedAt        DateTime?     @db.Timestamptz(6)
+  decisionNote     String?
+  clientMutationId String?       @unique
+  capturedAt       DateTime?     @db.Timestamptz(6)
+
+  // CHECK minutes > 0; decided ⇔ decidedAt; one PENDING/APPROVED request per employee and day; frozen in payroll
+
+  @@index([employeeId, workDate])
+  @@index([status, workDate])
+  @@index([status, employeeId])
+}
+
+model LeaveRecord {
+  id                String               @id @default(cuid())
+  employeeId        String
+  employee          Employee             @relation(fields: [employeeId], references: [id])
+  from              DateTime             @db.Date
+  to                DateTime             @db.Date // CHECK from <= to
+  type              String // ANNUAL, SICK, MISSION, UNPAID (CHECK)
+  note              String?
+  createdById       String
+  sourceExceptionId String? // an exception resolved as leave / mission
+  sourceException   AttendanceException? @relation(fields: [sourceExceptionId], references: [id], onDelete: Restrict)
+
+  @@index([employeeId, from])
+  @@index([sourceExceptionId])
+}
+
+// ───────────────────────────── Tasks & daily reports ─────────────────────────────
+
+model TaskTemplate {
+  id            String    @id @default(cuid())
+  projectId     String
+  project       Project   @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  assigneeId    String? // null = every site engineer of the project
+  assignee      User?     @relation("TemplateAssignee", fields: [assigneeId], references: [id], onDelete: Restrict)
+  title         String
+  clientLabel   String?
+  description   String?
+  recurrence    String // "DAILY", "WEEKLY:0,2,4" (0 = Sunday; CHECK)
+  priority      Int       @default(2)
+  requiresPhoto Boolean   @default(true)
+  startsOn      DateTime  @db.Date
+  endsOn        DateTime? @db.Date
+  isActive      Boolean   @default(true)
+  createdById   String
+  createdBy     User      @relation("TemplateCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt     DateTime  @default(now()) @db.Timestamptz(6)
+  tasks         Task[]
+
+  @@index([projectId, isActive])
+  @@index([assigneeId])
+  @@index([createdById])
+}
+
+model Task {
+  id               String             @id @default(cuid())
+  projectId        String
+  project          Project            @relation(fields: [projectId], references: [id])
+  assigneeId       String
+  assignee         User               @relation("TaskAssignee", fields: [assigneeId], references: [id])
+  workDate         DateTime           @db.Date
+  title            String
+  clientLabel      String? // client-friendly wording
+  description      String?
+  priority         Int                @default(2)
+  estimateLineId   String?
+  estimateLine     EstimateLine?      @relation(fields: [estimateLineId], references: [id])
+  contractorId     String?
+  contractor       Contractor?        @relation(fields: [contractorId], references: [id], onDelete: Restrict)
+  templateId       String?
+  template         TaskTemplate?      @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  clientVisible    Boolean            @default(true) // shown in the client's "النهارده حصل إيه" once the report is accepted
+  addedBySelf      Boolean            @default(false) // the engineer added it on site (flags the report)
+  expectedQty      Decimal?           @db.Decimal(14, 3)
+  doneQty          Decimal?           @db.Decimal(14, 3)
+  checklist        Json?
+  requiresPhoto    Boolean            @default(true)
+  status           TaskStatus         @default(TODO)
+  blockedReason    String?
+  startedAt        DateTime?          @db.Timestamptz(6)
+  completedAt      DateTime?          @db.Timestamptz(6)
+  dailyReportId    String?
+  dailyReport      DailyReport?       @relation(fields: [dailyReportId], references: [id])
+  clientMutationId String?            @unique
+  capturedAt       DateTime?          @db.Timestamptz(6) // device time of the last field mutation
+  createdById      String
+  createdBy        User               @relation("TaskCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt        DateTime           @default(now()) @db.Timestamptz(6)
+  media            MediaAsset[]
+  workLog          ContractorWorkLog?
+
+  // partial unique (raw SQL): one task per template, assignee and day
+  @@index([projectId, workDate])
+  @@index([templateId])
+  @@index([contractorId])
+  @@index([assigneeId, workDate])
+  @@index([estimateLineId])
+  @@index([dailyReportId])
+  @@index([createdById])
+}
+
+model DailyReport {
+  id               String             @id @default(cuid())
+  projectId        String
+  project          Project            @relation(fields: [projectId], references: [id])
+  authorId         String
+  author           User               @relation("ReportAuthor", fields: [authorId], references: [id], onDelete: Restrict)
+  workDate         DateTime           @db.Date
+  sessionId        String?            @unique
+  session          AttendanceSession? @relation(fields: [sessionId], references: [id])
+  status           DailyReportStatus  @default(SUBMITTED)
+  summary          String?
+  problems         String?
+  incompleteReason String?
+  workersCount     Int?
+  tomorrowNeeds    String?
+  submittedAt      DateTime?          @db.Timestamptz(6)
+  reviewedById     String?
+  reviewedBy       User?              @relation("ReportReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
+  reviewedAt       DateTime?          @db.Timestamptz(6)
+  reviewComment    String?
+  clientNote       String? // reviewer's client-facing line for "النهارده حصل إيه"
+  flags            String[]           @default([]) // why the report needs a look (phase 6 Q7)
+  isLate           Boolean            @default(false) // submitted after its day (was MISSING)
+  clientMutationId String?            @unique
+  capturedAt       DateTime?          @db.Timestamptz(6) // device time of the field mutation
+  createdAt        DateTime           @default(now()) @db.Timestamptz(6)
+  tasks            Task[]
+  media            MediaAsset[]
+
+  @@unique([projectId, authorId, workDate])
+  @@index([status, workDate])
+  @@index([authorId, workDate])
+  @@index([reviewedById])
+}
+
+// ───────────────────────────── Payroll ─────────────────────────────
+
+model PolicyVersion {
+  id           String       @id @default(cuid())
+  versionNo    Int          @unique
+  rules        Json // validated by PolicyRulesSchema (zod discriminated union) — immutable
+  daysPerMonth Int          @default(30)
+  note         String?
+  createdById  String
+  createdAt    DateTime     @default(now()) @db.Timestamptz(6)
+  runs         PayrollRun[]
+
+  // trigger (raw SQL): rows are insert-only — UPDATE and DELETE raise
+}
+
+model PayrollRun {
+  id                     String              @id @default(cuid())
+  periodYear             Int
+  periodMonth            Int // CHECK 1–12
+  periodFrom             DateTime            @db.Date
+  periodTo               DateTime            @db.Date // CHECK periodFrom <= periodTo
+  policyVersionId        String
+  policyVersion          PolicyVersion       @relation(fields: [policyVersionId], references: [id])
+  status                 PayrollRunStatus    @default(DRAFT)
+  inputsHash             String?
+  computedAt             DateTime?           @db.Timestamptz(6)
+  disputeWindowEndsAt    DateTime?           @db.Timestamptz(6)
+  lockedAt               DateTime?           @db.Timestamptz(6)
+  payoutDate             DateTime?           @db.Date
+  totalNet               Decimal             @default(0) @db.Decimal(14, 2)
+  createdById            String
+  createdAt              DateTime            @default(now()) @db.Timestamptz(6)
+  payslips               Payslip[]
+  // phase 8: review provenance (set with the status, cleared when sent back), totals, compute counter
+  accountantReviewedById String?
+  accountantReviewedAt   DateTime?           @db.Timestamptz(6)
+  managerReviewedById    String?
+  managerReviewedAt      DateTime?           @db.Timestamptz(6)
+  ownerApprovedById      String?
+  ownerApprovedAt        DateTime?           @db.Timestamptz(6)
+  paidById               String?
+  paidAt                 DateTime?           @db.Timestamptz(6)
+  computeRevision        Int                 @default(0)
+  windowHours            Int? // dispute window length snapshot (payroll.disputeWindowHours)
+  totalEarnings          Decimal             @default(0) @db.Decimal(14, 2)
+  totalDeductions        Decimal             @default(0) @db.Decimal(14, 2)
+  comments               PayrollComment[]
+  adjustmentsCreated     PayrollAdjustment[] @relation("AdjustmentSource")
+  adjustmentsConsumed    PayrollAdjustment[] @relation("AdjustmentConsumed")
+
+  // trigger (raw SQL): LOCKED/PAID runs are frozen; only LOCKED → LOCKED|PAID changing status/payoutDate is
+  // allowed; → LOCKED only from DISPUTE_WINDOW, → PAID only from LOCKED; a run is inserted as DRAFT only
+  // CHECK: LOCKED/PAID ⇒ lockedAt ≥ disputeWindowEndsAt, inputsHash, computedAt; PAID ⇒ payoutDate
+  @@unique([periodYear, periodMonth])
+  @@index([policyVersionId])
+}
+
+model Payslip {
+  id                    String           @id @default(cuid())
+  runId                 String
+  run                   PayrollRun       @relation(fields: [runId], references: [id], onDelete: Restrict)
+  employeeId            String
+  employee              Employee         @relation(fields: [employeeId], references: [id])
+  employeeNameSnapshot  String // Employee.fullName at compute time
+  employeeCodeSnapshot  String // Employee.code at compute time
+  jobTitleSnapshot      String? // Employee.jobTitle at compute time
+  baseSalary            Decimal          @db.Decimal(14, 2)
+  allowances            Decimal          @default(0) @db.Decimal(14, 2)
+  earnings              Decimal          @default(0) @db.Decimal(14, 2)
+  deductions            Decimal          @default(0) @db.Decimal(14, 2)
+  net                   Decimal          @default(0) @db.Decimal(14, 2)
+  hasExceptions         Boolean          @default(false)
+  pdfAssetId            String? // render cache pointer; the only column writable after the run is LOCKED
+  lines                 PayslipLine[]
+  disputes              PayrollDispute[]
+  // phase 8
+  inputsHash            String? // sha256 of this employee's inputs at the last compute
+  anomalies             String[]         @default([]) // NEGATIVE_NET, OPEN_EXCEPTIONS, UNREVIEWED_REPORTS, ...
+  adjustedAfterApproval Boolean          @default(false) // a line changed by a dispute during the window
+  paymentMethodSnapshot PaymentMethod? // payment details at compute: the bank/cash sheets read only these
+  bankNameSnapshot      String?
+  bankAccountNoSnapshot String?
+  comments              PayrollComment[]
+  // CHECK net = earnings − deductions
+
+  // trigger (raw SQL): no INSERT/UPDATE/DELETE while the (old or new) run is LOCKED/PAID, except setting pdfAssetId
+  @@unique([runId, employeeId])
+  @@index([employeeId])
+}
+
+model PayslipLine {
+  id           String              @id @default(cuid())
+  payslipId    String
+  payslip      Payslip             @relation(fields: [payslipId], references: [id], onDelete: Restrict)
+  kind         PayslipLineKind
+  ruleKind     String? // LATE_TIER, ABSENCE, MISSING_REPORT, MISSED_PING, EARLY_LEAVE, OVERTIME, FIXED_INCENTIVE, MANUAL, CUSTODY
+  label        String
+  qty          Decimal             @db.Decimal(14, 3)
+  rate         Decimal             @db.Decimal(14, 4)
+  amount       Decimal             @db.Decimal(14, 2)
+  evidenceType String? // AttendanceDay, DailyReport, AttendanceException, OvertimeRequest
+  evidenceId   String?
+  isManual     Boolean             @default(false)
+  note         String?
+  comments     Json? // unused since phase 8 (comments live in PayrollComment and survive recomputes)
+  disputes     PayrollDispute[]
+  lineKey      String // phase 8: stable identity, e.g. LATE_TIER:AttendanceDay:<id> (unique per payslip)
+  custodyTx    CustodyTransaction? // the custody RETURN posted at lock for a CUSTODY line
+
+  // trigger (raw SQL): no INSERT/UPDATE/DELETE while the (old or new) parent payslip's run is LOCKED/PAID
+  // CHECK qty >= 0, amount >= 0, ruleKind in the closed set
+  @@unique([payslipId, lineKey])
+  @@index([payslipId])
+}
+
+model PayrollDispute {
+  id               String              @id @default(cuid())
+  payslipId        String
+  payslip          Payslip             @relation(fields: [payslipId], references: [id], onDelete: Restrict)
+  payslipLineId    String?
+  payslipLine      PayslipLine?        @relation(fields: [payslipLineId], references: [id])
+  reason           String
+  status           RequestStatus       @default(PENDING)
+  resolution       String?
+  resolvedById     String?
+  clientMutationId String?             @unique
+  capturedAt       DateTime?           @db.Timestamptz(6) // device time of the field mutation
+  createdAt        DateTime            @default(now()) @db.Timestamptz(6)
+  resolvedAt       DateTime?           @db.Timestamptz(6)
+  // phase 8
+  createdById      String // the employee who disputes
+  outcome          String? // ADJUSTED | REJECTED | CARRIED (CHECK; set with the resolution)
+  adjustments      PayrollAdjustment[]
+
+  // opened only during the run's DISPUTE_WINDOW; one PENDING dispute per line
+
+  @@index([payslipId])
+  @@index([payslipLineId])
+  @@index([status])
+}
+
+/**
+ * Reviewer comments on a run, a payslip or a line (by lineKey, so they survive recomputes).
+ */
+model PayrollComment {
+  id           String     @id @default(cuid())
+  runId        String
+  run          PayrollRun @relation(fields: [runId], references: [id], onDelete: Restrict)
+  payslipId    String?
+  payslip      Payslip?   @relation(fields: [payslipId], references: [id], onDelete: Restrict)
+  lineKey      String?
+  authorId     String
+  authorRole   String
+  text         String
+  resolvedAt   DateTime?  @db.Timestamptz(6)
+  resolvedById String?
+  createdAt    DateTime   @default(now()) @db.Timestamptz(6)
+
+  // insert-only except the resolution (set once)
+  @@index([runId, resolvedAt])
+  @@index([payslipId])
+}
+
+/**
+ * A correction carried to a later run (a dispute resolved after lock, or by choice). Signed: + earning, − deduction.
+ */
+model PayrollAdjustment {
+  id              String          @id @default(cuid())
+  employeeId      String
+  employee        Employee        @relation(fields: [employeeId], references: [id])
+  amount          Decimal         @db.Decimal(14, 2)
+  reason          String
+  sourceRunId     String
+  sourceRun       PayrollRun      @relation("AdjustmentSource", fields: [sourceRunId], references: [id], onDelete: Restrict)
+  sourceDisputeId String?         @unique
+  sourceDispute   PayrollDispute? @relation(fields: [sourceDisputeId], references: [id], onDelete: Restrict)
+  consumedRunId   String?
+  consumedRun     PayrollRun?     @relation("AdjustmentConsumed", fields: [consumedRunId], references: [id], onDelete: Restrict)
+  createdById     String
+  createdAt       DateTime        @default(now()) @db.Timestamptz(6)
+
+  // CHECK amount <> 0; consumed once (when the run that pays it locks); never deleted
+  @@index([employeeId, consumedRunId])
+  @@index([sourceRunId])
+  @@index([consumedRunId])
+}
+
+// ───────────────────────────── Approvals ─────────────────────────────
+
+model ApprovalRequest {
+  id            String          @id @default(cuid())
+  subjectType   ApprovalSubject
+  subjectId     String
+  status        RequestStatus   @default(PENDING)
+  currentStep   Int             @default(1)
+  summary       String // one-line text for the inbox
+  data          Json? // delta vs plan, amounts, etc.
+  projectId     String?
+  requestedById String
+  createdAt     DateTime        @default(now()) @db.Timestamptz(6)
+  closedAt      DateTime?       @db.Timestamptz(6)
+  steps         ApprovalStep[]
+
+  // partial unique index (raw SQL): one PENDING request per (subjectType, subjectId)
+  @@index([status, subjectType])
+  @@index([subjectType, subjectId])
+}
+
+model ApprovalStep {
+  id           String            @id @default(cuid())
+  requestId    String
+  request      ApprovalRequest   @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  stepNo       Int
+  requiredRole Role
+  decidedById  String?
+  decision     ApprovalDecision?
+  comment      String?
+  decidedAt    DateTime?         @db.Timestamptz(6)
+
+  @@unique([requestId, stepNo])
+}
+
+// ───────────────────────────── Custody ─────────────────────────────
+
+model CustodyAccount {
+  id          String               @id @default(cuid())
+  employeeId  String               @unique
+  employee    Employee             @relation(fields: [employeeId], references: [id])
+  // projection of the APPROVED transactions: advances − spends − returns, corrections negated
+  // (formula in prisma/sql/constraints.sql, section 20261128231720_phase0_ledger_integrity)
+  balance     Decimal              @default(0) @db.Decimal(14, 2)
+  updatedAt   DateTime             @updatedAt @db.Timestamptz(6)
+  txs         CustodyTransaction[]
+  settlements CustodySettlement[]
+}
+
+/**
+ * "تسوية": the accountant closes an engineer's custody period (no pending spends); decided rows get its id.
+ */
+model CustodySettlement {
+  id             String               @id @default(cuid())
+  accountId      String
+  account        CustodyAccount       @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  openingBalance Decimal              @db.Decimal(14, 2)
+  advances       Decimal              @db.Decimal(14, 2)
+  spends         Decimal              @db.Decimal(14, 2)
+  returns        Decimal              @db.Decimal(14, 2)
+  closingBalance Decimal              @db.Decimal(14, 2) // CHECK = opening + advances − spends − returns
+  note           String?
+  createdById    String
+  createdBy      User                 @relation("SettlementCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt      DateTime             @default(now()) @db.Timestamptz(6)
+  txs            CustodyTransaction[]
+
+  @@index([accountId, createdAt])
+  @@index([createdById])
+}
+
+model CustodyTransaction {
+  payslipLineId    String?             @unique // phase 8: the RETURN posted when a payroll CUSTODY line locks
+  payslipLine      PayslipLine?        @relation(fields: [payslipLineId], references: [id], onDelete: Restrict)
+  id               String              @id @default(cuid())
+  accountId        String
+  account          CustodyAccount      @relation(fields: [accountId], references: [id])
+  type             CustodyTxType
+  status           RequestStatus       @default(PENDING) // accountant-recorded ADVANCE/RETURN and corrections are inserted APPROVED
+  amount           Decimal             @db.Decimal(14, 2) // > 0
+  category         String? // نقل، مواد صغيرة، إكراميات، أدوات …
+  projectId        String?
+  project          Project?            @relation(fields: [projectId], references: [id])
+  note             String?
+  invoiceAssetId   String?
+  invoiceAsset     MediaAsset?         @relation("CustodyReceipt", fields: [invoiceAssetId], references: [id], onDelete: Restrict)
+  reviewedById     String?
+  reviewedAt       DateTime?           @db.Timestamptz(6)
+  rejectReason     String? // CHECK: required when REJECTED
+  settlementId     String?
+  settlement       CustodySettlement?  @relation(fields: [settlementId], references: [id], onDelete: Restrict)
+  // Correction of an earlier transaction (append-only ledger); the original finds it through `reversedBy`.
+  reversesTxId     String?             @unique
+  reversesTx       CustodyTransaction? @relation("CustodyReversal", fields: [reversesTxId], references: [id], onDelete: Restrict)
+  reversedBy       CustodyTransaction? @relation("CustodyReversal")
+  clientMutationId String?             @unique
+  occurredAt       DateTime            @db.Timestamptz(6)
+  createdById      String
+  createdAt        DateTime            @default(now()) @db.Timestamptz(6)
+
+  // triggers (raw SQL): never deleted (keeps clientMutationId taken); PENDING rows may be edited in place
+  // (amount, category, projectId, invoiceAssetId, note), cancelled, or reviewed (APPROVED|REJECTED); decided
+  // rows only get settlementId set once; a correction (reversesTxId) is inserted APPROVED and keeps the
+  // account, type and amount of an APPROVED, uncorrected original
+  @@index([accountId, status])
+  @@index([status, occurredAt])
+  @@index([projectId])
+  @@index([settlementId])
+  @@index([invoiceAssetId])
+}
+
+// ───────────────────────────── Client finance & portal lock ─────────────────────────────
+
+model PaymentMilestone {
+  id        String    @id @default(cuid())
+  projectId String
+  project   Project   @relation(fields: [projectId], references: [id])
+  label     String
+  percent   Decimal?  @db.Decimal(6, 3) // 0–100 when set (CHECK)
+  amount    Decimal   @db.Decimal(14, 2)
+  dueDate   DateTime? @db.Date
+  sortOrder Int       @default(0)
+  invoices  Invoice[]
+
+  @@index([projectId])
+}
+
+model Invoice {
+  id                    String            @id @default(cuid())
+  number                String?           @unique // assigned from Sequence on ISSUE (gapless)
+  clientId              String
+  client                Client            @relation(fields: [clientId], references: [id])
+  projectId             String?
+  project               Project?          @relation(fields: [projectId], references: [id])
+  milestoneId           String?
+  milestone             PaymentMilestone? @relation(fields: [milestoneId], references: [id])
+  quotationId           String?
+  quotation             Quotation?        @relation(fields: [quotationId], references: [id])
+  status                InvoiceStatus     @default(DRAFT)
+  issueDate             DateTime?         @db.Date
+  dueDate               DateTime?         @db.Date
+  // Bill-to snapshot taken on ISSUE (required once status <> DRAFT; the client record may change later)
+  billToNameSnapshot    String?
+  billToPhoneSnapshot   String?
+  billToAddressSnapshot String?
+  subtotal              Decimal           @default(0) @db.Decimal(14, 2)
+  discount              Decimal           @default(0) @db.Decimal(14, 2) // CHECK 0 <= discount <= subtotal; total = subtotal - discount
+  total                 Decimal           @default(0) @db.Decimal(14, 2)
+  paidAmount            Decimal           @default(0) @db.Decimal(14, 2) // CHECK 0 <= paidAmount <= total
+  voidReason            String?
+  voidedAt              DateTime?         @db.Timestamptz(6)
+  voidedById            String?
+  voidedBy              User?             @relation("InvoiceVoider", fields: [voidedById], references: [id], onDelete: Restrict)
+  pdfAssetId            String?
+  createdById           String
+  createdAt             DateTime          @default(now()) @db.Timestamptz(6)
+
+  lines       InvoiceLine[]
+  allocations PaymentAllocation[]
+  portalLocks PortalLock[]
+  suggestions LockSuggestion[]
+
+  // trigger (raw SQL): inserted as DRAFT only; only DRAFT invoices may be deleted; after issue only status (never back to DRAFT,
+  // VOID is terminal), paidAmount, voidReason (set on VOID, then frozen) and pdfAssetId may change; on a VOID
+  // invoice paidAmount may only decrease. CHECK: status ⇔ paidAmount, VOID ⇒ voidReason
+  @@index([clientId, status])
+  @@index([projectId, status, dueDate])
+  @@index([status, dueDate])
+  @@index([milestoneId])
+  @@index([quotationId])
+  @@index([voidedById])
+}
+
+model InvoiceLine {
+  id          String  @id @default(cuid())
+  invoiceId   String
+  invoice     Invoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  description String
+  qty         Decimal @db.Decimal(14, 3)
+  unitPrice   Decimal @db.Decimal(14, 4)
+  lineTotal   Decimal @db.Decimal(14, 2)
+
+  // trigger (raw SQL): no INSERT/UPDATE/DELETE unless the (old and new) parent invoice is DRAFT
+  @@index([invoiceId])
+}
+
+model ClientPayment {
+  id               String              @id @default(cuid())
+  clientId         String
+  client           Client              @relation(fields: [clientId], references: [id])
+  amount           Decimal             @db.Decimal(14, 2)
+  method           PaymentMethod
+  reference        String?
+  receiptAssetId   String?
+  receiptAsset     MediaAsset?         @relation("PaymentReceipt", fields: [receiptAssetId], references: [id], onDelete: Restrict)
+  receivedAt       DateTime            @db.Timestamptz(6)
+  recordedById     String
+  voidedAt         DateTime?           @db.Timestamptz(6)
+  voidReason       String?
+  voidedById       String?
+  voidedBy         User?               @relation("PaymentVoider", fields: [voidedById], references: [id], onDelete: Restrict)
+  clientMutationId String?             @unique // a double-click or retry records the payment once
+  providerRef      String? // Paymob transaction id (phase 2)
+  createdAt        DateTime            @default(now()) @db.Timestamptz(6)
+  allocations      PaymentAllocation[]
+  releasedLocks    PortalLock[] // portal locks this payment released (PortalLock.releasedByPaymentId)
+
+  // trigger (raw SQL): never inserted voided, never deleted; the only UPDATE sets voidedAt + voidReason once
+  // (CHECK: set together)
+  @@index([clientId, receivedAt])
+  @@index([receiptAssetId])
+  @@index([voidedById])
+}
+
+model PaymentAllocation {
+  id        String        @id @default(cuid())
+  paymentId String
+  payment   ClientPayment @relation(fields: [paymentId], references: [id])
+  invoiceId String
+  invoice   Invoice       @relation(fields: [invoiceId], references: [id])
+  amount    Decimal       @db.Decimal(14, 2)
+
+  // trigger (raw SQL): insert-only (no UPDATE/DELETE: void the payment and record it again); the invoice is
+  // ISSUED or PARTIALLY_PAID and belongs to the payment's client, the payment is not voided, and the
+  // payment's allocations never exceed its amount
+  @@unique([paymentId, invoiceId])
+  @@index([invoiceId])
+}
+
+model LockSuggestion {
+  id            String       @id @default(cuid())
+  projectId     String
+  project       Project      @relation(fields: [projectId], references: [id])
+  rule          LockRule
+  detail        Json // { position, overdueInvoiceId, daysOverdue }
+  invoiceId     String? // the overdue invoice (OVERDUE_INVOICE)
+  invoice       Invoice?     @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  status        String       @default("OPEN") // OPEN, ACTED, DISMISSED, RESOLVED (CHECK)
+  dismissReason String?
+  snoozedUntil  DateTime?    @db.Timestamptz(6) // a dismissed rule stays quiet until then
+  createdAt     DateTime     @default(now()) @db.Timestamptz(6)
+  closedAt      DateTime?    @db.Timestamptz(6)
+  closedById    String?
+  locks         PortalLock[]
+
+  @@index([projectId, status])
+  @@index([invoiceId])
+}
+
+model PortalLock {
+  id                  String          @id @default(cuid())
+  projectId           String
+  project             Project         @relation(fields: [projectId], references: [id])
+  rule                LockRule
+  suggestionId        String?
+  suggestion          LockSuggestion? @relation(fields: [suggestionId], references: [id], onDelete: Restrict)
+  invoiceId           String? // invoice shown in the popup
+  invoice             Invoice?        @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  message             String?
+  lockedById          String
+  lockedAt            DateTime        @default(now()) @db.Timestamptz(6)
+  overrideUntil       DateTime?       @db.Timestamptz(6) // hidden accountant override
+  overrideById        String?
+  overrideSetAt       DateTime?       @db.Timestamptz(6)
+  releaseReason       String?
+  releasedAt          DateTime?       @db.Timestamptz(6)
+  releasedById        String?
+  releasedByPaymentId String?
+  releasedByPayment   ClientPayment?  @relation(fields: [releasedByPaymentId], references: [id], onDelete: Restrict)
+
+  @@index([projectId, releasedAt])
+  @@index([invoiceId])
+  @@index([suggestionId])
+  @@index([releasedByPaymentId])
+}
+
+// ───────────────────────────── Chat ─────────────────────────────
+
+model Conversation {
+  id        String               @id @default(cuid())
+  projectId String
+  project   Project              @relation(fields: [projectId], references: [id])
+  kind      ConversationKind
+  createdAt DateTime             @default(now()) @db.Timestamptz(6)
+  members   ConversationMember[]
+  messages  Message[]
+
+  @@unique([projectId, kind])
+}
+
+model ConversationMember {
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lastReadAt     DateTime?    @db.Timestamptz(6)
+  lastSeenAt     DateTime?    @db.Timestamptz(6) // live on the chat (SSE heartbeat): no push while recent
+  muted          Boolean      @default(false)
+
+  @@id([conversationId, userId])
+  @@index([userId])
+}
+
+model Message {
+  id               String            @id @default(cuid())
+  conversationId   String
+  conversation     Conversation      @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  authorId         String?
+  author           User?             @relation(fields: [authorId], references: [id])
+  body             String?
+  card             Json? // system cards: { type: "invoice_request" | "payment_received" | "change_order" | "photos_published", ... }
+  mentionUserIds   String[]          @default([])
+  replyToId        String?
+  editedAt         DateTime?         @db.Timestamptz(6)
+  deletedAt        DateTime?         @db.Timestamptz(6)
+  clientMutationId String?           @unique
+  capturedAt       DateTime?         @db.Timestamptz(6) // device time of the field mutation
+  createdAt        DateTime          @default(now()) @db.Timestamptz(6)
+  media            MediaAsset[]
+  publication      MediaPublication?
+
+  @@index([conversationId, createdAt])
+  @@index([authorId])
+}
+
+// ───────────────────────────── Media ─────────────────────────────
+
+model MediaAsset {
+  id               String            @id @default(cuid())
+  kind             MediaKind
+  storageKey       String            @unique // relative path under /data/media
+  thumbKey         String?
+  watermarkKey     String?
+  mime             String
+  sizeBytes        Int
+  width            Int?
+  height           Int?
+  pHash            String? // 64-bit dHash (hex) for near-duplicates
+  sha256           String?
+  takenAt          DateTime?         @db.Timestamptz(6) // capture stamp
+  lat              Decimal?          @db.Decimal(10, 7)
+  lng              Decimal?          @db.Decimal(10, 7)
+  visibility       MediaVisibility   @default(INTERNAL)
+  caption          String?
+  approvedById     String?
+  approvedAt       DateTime?         @db.Timestamptz(6)
+  publicationId    String?
+  publication      MediaPublication? @relation(fields: [publicationId], references: [id], onDelete: Restrict)
+  purgedAt         DateTime?         @db.Timestamptz(6) // file deleted by retention (selfies); the row stays as evidence
+  uploadedById     String
+  clientMutationId String?           @unique
+  createdAt        DateTime          @default(now()) @db.Timestamptz(6)
+
+  projectId           String?
+  project             Project?           @relation(fields: [projectId], references: [id])
+  taskId              String?
+  task                Task?              @relation(fields: [taskId], references: [id])
+  dailyReportId       String?
+  dailyReport         DailyReport?       @relation(fields: [dailyReportId], references: [id])
+  stockMovementId     String?
+  stockMovement       StockMovement?     @relation(fields: [stockMovementId], references: [id])
+  attendanceSessionId String?
+  attendanceSession   AttendanceSession? @relation(fields: [attendanceSessionId], references: [id])
+  pingId              String?
+  ping                LocationPing?      @relation(fields: [pingId], references: [id])
+  morningStatusId     String?
+  morningStatus       MorningStatus?     @relation(fields: [morningStatusId], references: [id])
+  messageId           String?
+  message             Message?           @relation(fields: [messageId], references: [id])
+  siteVisitId         String?
+  siteVisit           SiteVisit?         @relation(fields: [siteVisitId], references: [id])
+
+  estimateDecisions EstimateVersion[]    @relation("EstimateDecisionEvidence")
+  checkSelfies      GeofenceCheck[]      @relation("CheckSelfie")
+  checkSitePhotos   GeofenceCheck[]      @relation("CheckSitePhoto")
+  custodyReceipts   CustodyTransaction[] @relation("CustodyReceipt")
+  paymentReceipts   ClientPayment[]      @relation("PaymentReceipt")
+
+  // CHECK (raw SQL): a SELFIE is always INTERNAL (never reaches the portal)
+
+  @@index([projectId, visibility, takenAt])
+  @@index([uploadedById, createdAt])
+  @@index([taskId])
+  @@index([dailyReportId])
+  @@index([stockMovementId])
+  @@index([attendanceSessionId])
+  @@index([pingId])
+  @@index([morningStatusId])
+  @@index([messageId])
+  @@index([siteVisitId])
+  @@index([publicationId])
+}
+
+/**
+ * "نشر للعميل": a set of photos published together, with an optional caption and the client-chat card.
+ */
+model MediaPublication {
+  id          String       @id @default(cuid())
+  projectId   String
+  project     Project      @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  caption     String?
+  messageId   String?      @unique // the photos_published card in the client chat
+  message     Message?     @relation(fields: [messageId], references: [id], onDelete: Restrict)
+  createdById String
+  createdBy   User         @relation("PublicationCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt   DateTime     @default(now()) @db.Timestamptz(6)
+  media       MediaAsset[]
+
+  @@index([projectId, createdAt])
+  @@index([createdById])
+}
+
+/**
+ * Phase 9: one row per nightly backup and per weekly restore verification (written by the backup scripts).
+ */
+model BackupRun {
+  id         String    @id @default(cuid())
+  kind       String // NIGHTLY | VERIFY (CHECK)
+  startedAt  DateTime  @default(now()) @db.Timestamptz(6)
+  finishedAt DateTime? @db.Timestamptz(6)
+  ok         Boolean?
+  bytes      BigInt?
+  detail     Json?
+
+  @@index([kind, startedAt])
+  // CHECK (raw SQL): backup_run_kind, backup_run_finished (ok ⇔ finishedAt; finishedAt ≥ startedAt; bytes ≥ 0)
+}

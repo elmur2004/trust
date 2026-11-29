@@ -1,0 +1,11 @@
+---
+name: authz
+description: How authorization works — roles, the can()/assertCan permission matrix, project scoping in repos, portal DTOs and the portal lock guard. Use when adding any action, endpoint, query or page.
+---
+
+- `src/lib/auth/session.ts`: `getCtx()` (DB session, cookie cache off, 12 h cap for office roles), `requireCtx()` for actions/handlers, `requirePermission(action)` for pages (→ `/no-access`), `requireShell(shell)` for layouts; `requireFieldCtx()` in `field.ts` for `/api/v1/field/*`. `getCtx()` → `{ userId, role, employeeId?, clientId?, projectIds (for scoped roles) }`.
+- `src/lib/auth/permissions.ts`: `type Action = "catalog.edit" | "estimate.send" | ...`; matrix `Record<Action, Role[]>` plus resource rules inside `can()` (project-bound actions need `{ projectId }` or `{ list: true }` for scoped roles; own-resource rules for `quotation.viewOwn`, `custody.spend`, `payroll.viewOwnPayslip`); `can(ctx, action, resource?)`, `assertCan(...)` throws `Forbidden`. The matrix mirrors `docs/modules/01-auth-roles.md`; a table-driven test enumerates every role × action.
+- Scoping: `scopedProjectWhere(ctx)` returns `{}` for OWNER/MANAGER/ACCOUNTANT and `{ members: { some: { userId: ctx.userId } } }` for SITE_ENGINEER/CLIENT (STOREKEEPER is unscoped, decision 2026-11-28); `scopedStoreWhere(ctx)` for stores. Every repo function that lists or loads project data applies it.
+- Portal: pages under `(portal)` use `portal/repo.ts` + `dto.portal.ts` only. DTOs are explicit whitelists (no object spread). Snapshot tests assert forbidden keys never appear.
+- Portal lock: `getActiveLock(projectId)` (active = not released and no future `overrideUntil`). Enforced in `(portal)/portal/[projectId]/layout.tsx` (renders `PortalLockedScreen`), `/api/media/[id]`, chat actions, `/api/events` — APIs return 423 with the invoice payload.
+- Shell access by role (`canOpenPath`/`decideRoute` in `src/lib/auth/routing.ts`): office roles → `(staff)`; SITE_ENGINEER/DESIGNER → `/field`; STOREKEEPER → `/field` + staff `/inventory`; CLIENT → `/portal`. Enforced by `requireShell()` in each shell layout. `src/proxy.ts` (Next 16 renamed `middleware.ts`) only sends anonymous users to `/login?next=` and forwards the path in `x-trust-path`; it never decides roles (stale cookie cache).

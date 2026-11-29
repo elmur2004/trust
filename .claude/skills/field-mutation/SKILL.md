@@ -1,0 +1,19 @@
+---
+name: field-mutation
+description: How to build an offline-tolerant, idempotent field-app write (task done, daily report, stock movement, custody spend, photo upload) — REST endpoint under /api/v1/field plus the Dexie outbox on the client. Use for any write made from the engineer PWA.
+---
+
+Server (`src/app/api/v1/field/<resource>/route.ts`):
+- Auth via session cookie (Better Auth) — reject non-field roles.
+- Body validated with the module's zod schema extended by `{ clientMutationId: z.string().uuid(), capturedAt: z.string().datetime() }`.
+- Call the module service; the service upserts on `clientMutationId` (unique column) so retries return the original row with HTTP 200 (first time 201).
+- Response: `{ ok: true, data }` or `{ ok: false, code, messageAr }` with HTTP status from `errors.ts`.
+- Version prefix `/v1/` stays stable for the future Expo app.
+
+Client (`src/field/outbox/`):
+- `enqueue({ url, method, body, files? })` writes to Dexie table `outbox` with `clientMutationId = crypto.randomUUID()` and `capturedAt = new Date().toISOString()`.
+- A sync loop runs on `online`, on app focus and every 30 s: sends in order, exponential backoff, keeps failed items with the error visible in the "قيد الإرسال" sheet.
+- Photos: compress on device (max 2560 px, WebP/JPEG 0.8), upload in chunks to `/api/v1/field/media` (resumable by `clientMutationId`), then reference the media id in the dependent mutation (outbox supports `dependsOn`).
+- UI shows optimistic state with a small clock icon until synced.
+
+Online-only (no outbox): check-in, check-out, ping responses — they need a fresh server nonce. Show a clear Arabic error when offline.

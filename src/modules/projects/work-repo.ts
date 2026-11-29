@@ -1,0 +1,223 @@
+/** Reads for change orders and contractors on a project (staff). Prices are staff-only (never in portal DTOs). */
+import "server-only";
+import { assertCan, can, type Ctx } from "@/lib/auth/permissions";
+import { db } from "@/lib/db";
+import { NotFound } from "@/lib/errors";
+import { normalizeArabic } from "@/lib/arabic";
+import { moneyDiff, sum } from "@/lib/money";
+import { dateOnly } from "@/lib/time";
+import { changeOrderPlanDelta } from "./change-orders";
+import { assertProjectAccess } from "./repo";
+
+export async function listChangeOrders(ctx: Ctx, projectId: string) {
+  await assertProjectAccess(ctx, projectId);
+  assertCan(ctx, "finance.view");
+  const rows = await db.changeOrder.findMany({
+    where: { projectId },
+    orderBy: { createdAt: "desc" },
+    select: { id: true, number: true, title: true, status: true, total: true, createdAt: true, clientDecisionAt: true },
+  });
+  return rows.map((r) => ({
+    id: r.id,
+    number: r.number,
+    title: r.title,
+    status: r.status,
+    total: r.total.toFixed(2),
+    createdAt: r.createdAt.toISOString(),
+    decidedAt: r.clientDecisionAt?.toISOString() ?? null,
+  }));
+}
+
+export async function getChangeOrder(ctx: Ctx, changeOrderId: string) {
+  assertCan(ctx, "finance.view");
+  const co = await db.changeOrder.findUnique({
+    where: { id: changeOrderId },
+    select: {
+      id: true,
+      projectId: true,
+      number: true,
+      title: true,
+      reason: true,
+      status: true,
+      subtotal: true,
+      total: true,
+      supervisionPct: true,
+      submittedAt: true,
+      approvedAt: true,
+      clientDecisionAt: true,
+      rejectReason: true,
+      lines: {
+        orderBy: [{ sortOrder: "asc" }, { id: "asc" }],
+        select: {
+          id: true,
+          descriptionAr: true,
+          unitSnapshot: true,
+          qtyDelta: true,
+          unitPrice: true,
+          lineTotal: true,
+          estimateLineId: true,
+          catalogItemId: true,
+          componentsSnapshot: true,
+        },
+      },
+    },
+  });
+  if (!co) throw NotFound("أمر التغيير");
+  await assertProjectAccess(ctx, co.projectId);
+  const delta = changeOrderPlanDelta(co.lines);
+  const mats = await db.material.findMany({
+    where: { id: { in: [...delta.keys()] } },
+    select: { id: true, nameAr: true, baseUnit: { select: { nameAr: true } } },
+  });
+  const units = await db.unit.findMany({ where: { code: { in: [...new Set(co.lines.map((l) => l.unitSnapshot))] } } });
+  const unitName = new Map(units.map((u) => [u.code, u.nameAr]));
+  return {
+    id: co.id,
+    projectId: co.projectId,
+    number: co.number,
+    title: co.title,
+    reason: co.reason,
+    status: co.status,
+    subtotal: co.subtotal.toFixed(2),
+    supervisionAmount: moneyDiff(co.total, co.subtotal).toFixed(2),
+    total: co.total.toFixed(2),
+    supervisionPct: co.supervisionPct.toFixed(3),
+    submittedAt: co.submittedAt?.toISOString() ?? null,
+    decidedAt: co.clientDecisionAt?.toISOString() ?? null,
+    rejectReason: co.rejectReason,
+    canEdit: can(ctx, "changeOrder.manage"),
+    lines: co.lines.map((l) => ({
+      id: l.id,
+      descriptionAr: l.descriptionAr,
+      unit: unitName.get(l.unitSnapshot) ?? l.unitSnapshot,
+      qtyDelta: l.qtyDelta.toFixed(3),
+      unitPrice: l.unitPrice.toFixed(4),
+      lineTotal: l.lineTotal.toFixed(2),
+      source: l.estimateLineId ? "estimate" : l.catalogItemId ? "catalog" : "free",
+    })),
+    planDelta: mats.map((m) => ({
+      materialId: m.id,
+      name: m.nameAr,
+      unit: m.baseUnit.nameAr,
+      delta: delta.get(m.id)!.toFixed(3),
+    })),
+  };
+}
+export type ChangeOrderDto = Awaited<ReturnType<typeof getChangeOrder>>;
+
+/** Lines of the project's accepted version (to amend in a change order). */
+export async function estimateLineOptions(ctx: Ctx, projectId: string) {
+  assertCan(ctx, "changeOrder.manage");
+  const p = await db.project.findUnique({ where: { id: projectId }, select: { acceptedVersionId: true } });
+  if (!p?.acceptedVersionId) return [];
+  const lines = await db.estimateLine.findMany({
+    where: { versionId: p.acceptedVersionId },
+    orderBy: [{ section: { sortOrder: "asc" } }, { sortOrder: "asc" }],
+    select: {
+      id: true,
+      descriptionSnapshotAr: true,
+      qty: true,
+      unitSnapshot: true,
+      section: { select: { titleAr: true } },
+    },
+  });
+  return lines.map((l) => ({
+    id: l.id,
+    label: `${l.section.titleAr} — ${l.descriptionSnapshotAr}`,
+    qty: l.qty.toFixed(3),
+    unit: l.unitSnapshot,
+  }));
+}
+
+export async function catalogItemOptions(ctx: Ctx, q: string) {
+  assertCan(ctx, "changeOrder.manage");
+  const key = normalizeArabic(q);
+  const rows = await db.catalogItem.findMany({
+    where: { isActive: true, ...(key ? { searchKey: { contains: key } } : {}) },
+    orderBy: { nameAr: "asc" },
+    take: 30,
+    select: { id: true, nameAr: true, unit: { select: { nameAr: true } } },
+  });
+  return rows.map((r) => ({ id: r.id, label: r.nameAr, unit: r.unit.nameAr }));
+}
+
+export async function projectContractors(ctx: Ctx, projectId: string) {
+  await assertProjectAccess(ctx, projectId);
+  const money = can(ctx, "finance.view");
+  const [assignments, payments] = await Promise.all([
+    db.contractorAssignment.findMany({
+      where: { projectId },
+      orderBy: { createdAt: "desc" },
+      select: {
+        id: true,
+        trade: true,
+        basis: true,
+        agreedRate: true,
+        agreedTotal: true,
+        startedAt: true,
+        endedAt: true,
+        note: true,
+        contractor: { select: { id: true, name: true, phone: true } },
+      },
+    }),
+    money
+      ? db.contractorPayment.findMany({
+          where: { projectId },
+          orderBy: { paidAt: "desc" },
+          select: {
+            id: true,
+            amount: true,
+            method: true,
+            paidAt: true,
+            note: true,
+            voidedAt: true,
+            voidReason: true,
+            contractorId: true,
+            contractor: { select: { name: true } },
+          },
+        })
+      : Promise.resolve([]),
+  ]);
+  const paidBy = new Map<string, string[]>();
+  for (const p of payments)
+    if (!p.voidedAt) paidBy.set(p.contractorId, [...(paidBy.get(p.contractorId) ?? []), p.amount.toFixed(2)]);
+  const shown = new Set<string>();
+  return {
+    assignments: assignments.map((a) => ({
+      id: a.id,
+      contractor: a.contractor,
+      trade: a.trade,
+      basis: a.basis,
+      agreedRate: money ? (a.agreedRate?.toFixed(4) ?? null) : null,
+      agreedTotal: money ? (a.agreedTotal?.toFixed(2) ?? null) : null,
+      startedAt: a.startedAt ? dateOnly(a.startedAt) : null,
+      endedAt: a.endedAt ? dateOnly(a.endedAt) : null,
+      note: a.note,
+      // one figure per contractor (payments are per contractor, not per assignment)
+      paid: money
+        ? shown.has(a.contractor.id)
+          ? null
+          : (shown.add(a.contractor.id), sum(paidBy.get(a.contractor.id) ?? []).toFixed(2))
+        : null,
+    })),
+    payments: payments.map((p) => ({
+      id: p.id,
+      contractor: p.contractor.name,
+      amount: p.amount.toFixed(2),
+      method: p.method,
+      paidAt: p.paidAt.toISOString(),
+      note: p.note,
+      voided: !!p.voidedAt,
+      voidReason: p.voidReason,
+    })),
+  };
+}
+
+export async function contractorOptions(ctx: Ctx) {
+  assertCan(ctx, "contractor.assign");
+  return db.contractor.findMany({
+    where: { isActive: true },
+    orderBy: { name: "asc" },
+    select: { id: true, name: true, trades: true },
+  });
+}

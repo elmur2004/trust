@@ -1,0 +1,14 @@
+# Phase 5 demo — field PWA, GPS attendance, pings, morning status, fingerprint
+
+Seeded data: `pnpm db:seed` (password `Trust@2026`). Shaimaa (site engineer of the villa) has four days of check-ins with photos and pings — one ping missed, one jitter flag — and today's morning status; the office has a fingerprint export already imported.
+
+1. **Site engineer (shaimaa, phone 01012345678) on a phone** → اليوم: the card lists her sites nearest first ("قريب" / "بعيد"), never the coordinates. First login walks through location → camera → add to Home Screen → notifications → test ping.
+2. تسجيل حضور: the phone collects GPS samples, then the selfie and the site photo (camera only, stamped with time, project and the server code). Outside the fence: "أنت برا الموقع بحوالي 40 متر"; inside: "اتسجل حضورك".
+3. A ping arrives as a push ("أكد مكانك"): open it, take the site photo — OK within 10 minutes, late within 30, else missed. Check-out cancels any ping still open.
+4. صباح الخير (morning status): one tap "شغالين" or pick another status; "مفيش شغل النهارده" needs a reason; with no signal the post waits in "قيد الإرسال" and goes out when the phone is back online.
+5. **Manager (mahmoud)** → الحضور: today's board (who is in, where, flags), then الاستثناءات: open the missed ping → evidence map (fence circle, the samples, distance) and photos → confirm as a violation or dismiss with a note. Only confirmed exceptions will reach payroll.
+6. الحضور → كشف الشهر: one row per employee per day (status, first in, last out, worked/late minutes, exceptions).
+7. الحضور → البصمة: upload the office CSV/XLSX → preview shows only the problems (late, missing out, duplicates, unknown numbers) → import. The same file twice is refused; a later export that completes a day clears its "missing out".
+8. A forgotten check-out: at the close time the worker closes the session (NO_CHECKOUT); a manager can also close a session by hand with a reason.
+
+Acceptance covered by tests: pure rules (fence edge, accuracy cap, stale samples, travel, punches) in `rules.test.ts`; integration 16 (inside/outside/poor accuracy, idempotent retry and nonce reuse, device approval via exception, concurrent check-ins → one session and a logged refusal, pings SKIPPED/OK/LATE/MISSED + grace + closed pings, auto-close once, next-day check-out closes on its own day, morning status rules and silent sites, fingerprint import with problems/duplicates/date+clock columns/self-clearing problems, exports out of order, the same punch in two exports, someone absent all period, the nightly job catching up, payroll lock freezes days, selfies never client-visible). e2e: `e2e/attendance.spec.ts` (staff board → exceptions → month sheet; engineers refused), `e2e/attendance.field.mobile.spec.ts` (390 px, fake camera + mocked GPS: outside → inside → check-out; nonce reuse).

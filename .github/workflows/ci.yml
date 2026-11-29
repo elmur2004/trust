@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "22"
+  BETTER_AUTH_SECRET: ci-secret-0123456789abcdefghijklmnopqrstuvwxyz
+  BETTER_AUTH_URL: http://localhost:3000
+  APP_URL: http://localhost:3000
+
+jobs:
+  checks:
+    name: Typecheck · lint · unit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ env.NODE_VERSION }}", cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm db:generate
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm test
+      - run: pnpm worker:build
+
+  integration:
+    name: Integration (Testcontainers Postgres 17)
+    runs-on: ubuntu-latest
+    needs: checks
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ env.NODE_VERSION }}", cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm db:generate
+      # No TEST_DATABASE_URL → src/test/global-setup.int.ts starts postgres:17 with Testcontainers (Docker is available on ubuntu runners).
+      - run: pnpm test:int
+
+  e2e:
+    name: E2E (Playwright, ar-EG, 1440 + 390)
+    runs-on: ubuntu-latest
+    needs: checks
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_USER: trust, POSTGRES_PASSWORD: trust, POSTGRES_DB: trust }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U trust" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgresql://trust:trust@localhost:5432/trust?schema=public
+      AUTH_SIGNIN_MAX: "1000"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ env.NODE_VERSION }}", cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm db:generate
+      - run: pnpm db:deploy
+      - run: pnpm db:seed
+      - run: pnpm build
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:e2e
+        env: { CI: "true" }
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: { name: playwright-report, path: playwright-report, retention-days: 7 }

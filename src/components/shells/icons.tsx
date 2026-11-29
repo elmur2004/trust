@@ -1,0 +1,56 @@
+import {
+  BadgeDollarSign,
+  BookOpen,
+  Box,
+  Building2,
+  Calculator,
+  ClipboardCheck,
+  Clock,
+  Coins,
+  FileText,
+  History,
+  House,
+  IdCard,
+  Inbox,
+  ListChecks,
+  Menu,
+  NotebookPen,
+  Package,
+  Settings,
+  Sun,
+  UserCog,
+  Users,
+  Wallet,
+  type LucideIcon,
+} from "lucide-react";
+import type { NavIcon } from "@/app/(staff)/_nav";
+import type { FieldIcon } from "@/app/(field)/field/_nav";
+
+export const NAV_ICONS: Record<NavIcon, LucideIcon> = {
+  home: House,
+  inbox: Inbox,
+  users: Users,
+  file: FileText,
+  calculator: Calculator,
+  book: BookOpen,
+  building: Building2,
+  check: ClipboardCheck,
+  report: NotebookPen,
+  box: Box,
+  clock: Clock,
+  id: IdCard,
+  wallet: Wallet,
+  coins: Coins,
+  banknote: BadgeDollarSign,
+  settings: Settings,
+  "user-cog": UserCog,
+  history: History,
+};
+
+export const FIELD_ICONS: Record<FieldIcon, LucideIcon> = {
+  today: Sun,
+  tasks: ListChecks,
+  store: Package,
+  custody: Wallet,
+  more: Menu,
+};

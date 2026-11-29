@@ -1,0 +1,277 @@
+/**
+ * Portal DTOs: explicit whitelists, never object spread (CLAUDE.md "Authz in depth"). Anything not listed here
+ * — costs, labour, contractors, margins, supervision %, internal notes, GPS fences — never reaches a client.
+ */
+import { D, invoiceOpenAmount, round2 } from "@/lib/money";
+
+export interface PortalProjectDTO {
+  id: string;
+  code: string;
+  name: string;
+  status: "PLANNED" | "ACTIVE" | "ON_HOLD" | "HANDED_OVER" | "CLOSED";
+  startDate: string | null;
+  plannedEndDate: string | null;
+  handedOverAt: string | null;
+}
+
+const day = (d: Date | null | undefined) => (d ? d.toISOString().slice(0, 10) : null);
+
+export function toPortalProject(p: {
+  id: string;
+  code: string;
+  name: string;
+  status: PortalProjectDTO["status"];
+  startDate?: Date | null;
+  plannedEndDate?: Date | null;
+  handedOverAt?: Date | null;
+}): PortalProjectDTO {
+  return {
+    id: p.id,
+    code: p.code,
+    name: p.name,
+    status: p.status,
+    startDate: day(p.startDate),
+    plannedEndDate: day(p.plannedEndDate),
+    handedOverAt: p.handedOverAt ? p.handedOverAt.toISOString() : null,
+  };
+}
+
+// ───────── phase 6: gallery and "النهارده حصل إيه" ─────────
+
+/** One approved photo: files only through /api/media/:id (watermarked for clients). */
+export interface PortalPhotoDTO {
+  id: string;
+  takenOn: string | null;
+  caption: string | null;
+}
+
+export function toPortalPhoto(m: {
+  id: string;
+  takenAt: Date | null;
+  caption?: string | null;
+  publication?: { caption: string | null } | null;
+}): PortalPhotoDTO {
+  return {
+    id: m.id,
+    takenOn: m.takenAt ? workDay(m.takenAt) : null,
+    caption: m.caption ?? m.publication?.caption ?? null,
+  };
+}
+
+/** One accepted day: client-facing task labels and the reviewer's client note — never internal text. */
+export interface PortalDayDTO {
+  workDate: string;
+  items: string[];
+  note: string | null;
+}
+
+export function toPortalDay(r: {
+  workDate: Date;
+  clientNote: string | null;
+  tasks: { title: string; clientLabel: string | null; clientVisible: boolean; status: string }[];
+}): PortalDayDTO {
+  return {
+    workDate: r.workDate.toISOString().slice(0, 10),
+    // only the client wording is ever shown; a task without one stays internal (authz review)
+    items: r.tasks
+      .filter((t) => t.clientVisible && t.status === "DONE" && !!t.clientLabel?.trim())
+      .map((t) => t.clientLabel!.trim()),
+    note: r.clientNote,
+  };
+}
+
+const workDay = (d: Date) =>
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Cairo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(d);
+
+// ───────── phase 7: invoices, payments, the lock card, chat, estimate summary ─────────
+
+const money = (v: { toString(): string } | string | null | undefined) =>
+  v === null || v === undefined ? null : round2(v.toString()).toFixed(2);
+
+export interface PortalInvoiceDTO {
+  id: string;
+  number: string | null;
+  issueDate: string | null;
+  dueDate: string | null;
+  status: "ISSUED" | "PARTIALLY_PAID" | "PAID";
+  total: string;
+  paid: string;
+  open: string;
+  lines: { description: string; qty: string; unitPrice: string; lineTotal: string }[];
+}
+
+export function toPortalInvoice(i: {
+  id: string;
+  number: string | null;
+  issueDate: Date | null;
+  dueDate: Date | null;
+  status: string;
+  total: { toString(): string };
+  paidAmount: { toString(): string };
+  lines: {
+    description: string;
+    qty: { toString(): string };
+    unitPrice: { toString(): string };
+    lineTotal: { toString(): string };
+  }[];
+}): PortalInvoiceDTO {
+  const total = round2(i.total.toString());
+  const paid = round2(i.paidAmount.toString());
+  return {
+    id: i.id,
+    number: i.number,
+    issueDate: day(i.issueDate),
+    dueDate: day(i.dueDate),
+    status: i.status as PortalInvoiceDTO["status"],
+    total: total.toFixed(2),
+    paid: paid.toFixed(2),
+    open: invoiceOpenAmount(total, paid).toFixed(2),
+    lines: i.lines.map((l) => ({
+      description: l.description,
+      qty: D(l.qty.toString()).toString(),
+      unitPrice: money(l.unitPrice)!,
+      lineTotal: money(l.lineTotal)!,
+    })),
+  };
+}
+
+export interface PortalPaymentDTO {
+  id: string;
+  date: string;
+  amount: string;
+  method: string;
+  invoices: string[];
+}
+
+export function toPortalPayment(p: {
+  id: string;
+  receivedAt: Date;
+  amount: { toString(): string };
+  method: string;
+  allocations: { invoice: { number: string | null } }[];
+}): PortalPaymentDTO {
+  return {
+    id: p.id,
+    date: p.receivedAt.toISOString().slice(0, 10),
+    amount: money(p.amount)!,
+    method: p.method,
+    invoices: p.allocations.map((a) => a.invoice.number ?? "").filter(Boolean),
+  };
+}
+
+/** The only thing a locked client sees: what to pay, by when, and how. */
+export interface PortalLockDTO {
+  invoiceId: string | null;
+  invoiceNumber: string | null;
+  amountDue: string;
+  dueDate: string | null;
+  message: string | null;
+  instructions: string | null;
+}
+
+export function toPortalLock(l: {
+  invoice: {
+    id: string;
+    number: string | null;
+    total: { toString(): string };
+    paidAmount: { toString(): string };
+    dueDate: Date | null;
+  } | null;
+  message: string | null;
+  instructions: string | null;
+}): PortalLockDTO {
+  const due = l.invoice ? invoiceOpenAmount(l.invoice.total.toString(), l.invoice.paidAmount.toString()) : D("0");
+  return {
+    invoiceId: l.invoice?.id ?? null,
+    invoiceNumber: l.invoice?.number ?? null,
+    amountDue: due.toFixed(2),
+    dueDate: day(l.invoice?.dueDate ?? null),
+    message: l.message,
+    instructions: l.instructions || null,
+  };
+}
+
+/** Card types a client may see, field by field (card JSON is free-form internally). */
+export type PortalCardDTO =
+  | { type: "photos_published"; count: number; caption: string | null }
+  | { type: "invoice_request"; invoiceNumber: string | null; amount: string | null }
+  | { type: "payment_received"; amount: string | null }
+  | { type: "change_order"; code: string | null };
+
+export function toPortalCard(card: unknown): PortalCardDTO | null {
+  if (!card || typeof card !== "object") return null;
+  const c = card as Record<string, unknown>;
+  const s = (v: unknown) => (typeof v === "string" ? v : null);
+  switch (c.type) {
+    case "photos_published":
+      return { type: "photos_published", count: Number(c.count) || 0, caption: s(c.caption) };
+    case "invoice_request":
+      return { type: "invoice_request", invoiceNumber: s(c.invoiceNumber), amount: s(c.open) };
+    case "payment_received":
+      return { type: "payment_received", amount: s(c.amount) };
+    case "change_order":
+      return { type: "change_order", code: s(c.code) };
+    default:
+      return null;
+  }
+}
+
+export interface PortalMessageDTO {
+  id: string;
+  author: string | null;
+  mine: boolean;
+  body: string | null;
+  card: PortalCardDTO | null;
+  attachments: string[];
+  createdAt: string;
+  edited: boolean;
+  deleted: boolean;
+}
+
+export function toPortalMessage(
+  m: {
+    id: string;
+    authorId: string | null;
+    author: { name: string } | null;
+    body: string | null;
+    card: unknown;
+    createdAt: Date;
+    editedAt: Date | null;
+    deletedAt: Date | null;
+    media: { id: string }[];
+  },
+  me: string,
+): PortalMessageDTO {
+  const deleted = !!m.deletedAt;
+  return {
+    id: m.id,
+    author: m.author?.name ?? null,
+    mine: m.authorId === me,
+    body: deleted ? null : m.body,
+    card: deleted ? null : toPortalCard(m.card),
+    attachments: deleted ? [] : m.media.map((x) => x.id),
+    createdAt: m.createdAt.toISOString(),
+    edited: !!m.editedAt,
+    deleted,
+  };
+}
+
+/** Accepted estimate in client terms: what will be done and the agreed total — no prices per line, no breakdown. */
+export interface PortalEstimateDTO {
+  versionNo: number | null;
+  total: string | null;
+  sections: { title: string; lines: { description: string; qty: string; unit: string }[] }[];
+  changeOrders: {
+    id: string;
+    code: string;
+    title: string;
+    status: string;
+    total: string;
+    lines: { description: string; qtyDelta: string; unit: string }[];
+  }[];
+}
