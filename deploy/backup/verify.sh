@@ -5,7 +5,7 @@
 set -euo pipefail
 SHARE=/usr/local/share/trust
 export PGPASSWORD="$POSTGRES_PASSWORD"
-PSQL=(psql -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -tA)
+PSQL=(psql -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -tAq) # -q: no "INSERT 0 1" status line in captured ids
 RUN_ID=$("${PSQL[@]}" -c "INSERT INTO \"BackupRun\" (\"id\", \"kind\") VALUES ('vf_' || md5(random()::text), 'VERIFY') RETURNING \"id\"")
 WORK=$(mktemp -d)
 cleanup() { dropdb -h db -U "$POSTGRES_USER" --if-exists trust_verify >/dev/null 2>&1 || true; rm -rf "$WORK"; }

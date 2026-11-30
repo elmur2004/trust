@@ -1,0 +1,117 @@
+# Dokploy (one Compose service, built from this repo). docs/runbook.md §10.
+#   1. Dokploy → Create Service → Compose → GitHub: this repo, branch main, Compose Path ./docker-compose.dokploy.yml
+#   2. Environment: paste the output of `node scripts/ops/dokploy-env.mjs <domain>`
+#   3. Domains: service `web`, port 3000, HTTPS on, Let's Encrypt → Deploy
+# Every deploy: db → migrate (owner role) → db-roles (trust_app grants, idempotent) → web + worker.
+# The worker creates the reference data and the first owner once; its log prints the one-time password.
+# No nginx here: Traefik (Dokploy) terminates TLS, so the app streams PDFs itself (MEDIA_ACCEL=0).
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
+
+x-app-env: &app-env
+  NODE_ENV: production
+  DATABASE_URL: "postgresql://trust_app:${APP_DB_PASSWORD:?set APP_DB_PASSWORD}@trust-db:5432/trust?schema=public"
+  BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET}
+  BETTER_AUTH_URL: ${APP_URL:?set APP_URL (https://your-domain)}
+  APP_URL: ${APP_URL}
+  AUTH_SIGNIN_MAX: ${AUTH_SIGNIN_MAX:-10}
+  VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+  VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+  VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@trust.invalid}
+  MEDIA_ROOT: /data/media
+  MEDIA_ACCEL: "0"
+  TZ_BUSINESS: Africa/Cairo
+
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: trust_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: trust
+    command: ["postgres", "-c", "shared_buffers=512MB", "-c", "max_connections=100", "-c", "log_min_duration_statement=1000"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    # the apps use the unique alias, so another stack's `db` on a shared Dokploy network can never answer instead
+    networks: { default: { aliases: [trust-db] } }
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trust_owner -d trust"]
+      interval: 10s
+      retries: 12
+    shm_size: 256m
+    stop_grace_period: 60s
+    logging: *logging
+    restart: unless-stopped
+
+  # one-shot, every deploy: forward-only migrations as the table owner
+  migrate:
+    build: { context: ., target: migrate }
+    environment:
+      DATABASE_URL: "postgresql://trust_owner:${POSTGRES_PASSWORD}@trust-db:5432/trust?schema=public&options=-c%20lock_timeout%3D5s"
+    depends_on: { db: { condition: service_healthy } }
+    logging: *logging
+    restart: "no"
+
+  # one-shot, every deploy: the application role (DML only) and its grants, deploy/db/roles.sql
+  db-roles:
+    build: { context: ., target: db-roles }
+    environment:
+      PGHOST: trust-db
+      PGUSER: trust_owner
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: trust
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD}
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    logging: *logging
+    restart: "no"
+
+  web:
+    build: { context: ., target: web }
+    environment: *app-env
+    volumes: [media:/data/media]
+    depends_on: { db-roles: { condition: service_completed_successfully } }
+    mem_limit: 1g
+    logging: *logging
+    restart: unless-stopped
+
+  worker:
+    build: { context: ., target: worker }
+    environment:
+      <<: *app-env
+      # long jobs (payroll compute, catalog import, pg-boss upgrades) get 10 min instead of the role's 15 s
+      DATABASE_URL: "postgresql://trust_app:${APP_DB_PASSWORD}@trust-db:5432/trust?schema=public&options=-c%20statement_timeout%3D600s"
+      OWNER_USERNAME: ${OWNER_USERNAME:-}
+      OWNER_NAME: ${OWNER_NAME:-}
+      OWNER_PHONE: ${OWNER_PHONE:-}
+    # bootstrap is idempotent (reference data upserts; the owner is created only when none exists)
+    command: ["sh", "-c", "node dist/worker/bootstrap.mjs; exec node --enable-source-maps dist/worker/index.mjs"]
+    volumes: [media:/data/media]
+    depends_on: { db-roles: { condition: service_completed_successfully } }
+    stop_grace_period: 30s
+    mem_limit: 1536m
+    shm_size: 256m # Chromium
+    logging: *logging
+    restart: unless-stopped
+
+  # nightly dump + media to restic (S3), weekly restore check. Inactive until RESTIC_REPOSITORY / AWS_* are set;
+  # until then the owner gets the daily "backup overdue" notification.
+  backup:
+    build: ./deploy/backup
+    environment:
+      POSTGRES_USER: trust_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: trust
+      RESTIC_REPOSITORY: ${RESTIC_REPOSITORY:-}
+      RESTIC_PASSWORD: ${RESTIC_PASSWORD:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+    volumes: [media:/data/media:ro, backups:/backups]
+    depends_on: { db: { condition: service_healthy } }
+    logging: *logging
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  media:
+  backups:

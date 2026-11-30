@@ -6,6 +6,22 @@ _Update at the end of every task._
 
 **All phases (0–9) done** (2026-11-29). Phase 9 — Dashboards, notifications, settings and hardening: done. Defaults applied without owner answers are in `docs/00-requirements.md` §5 (Phase 0–9 decisions — owner to confirm). Git on `main`, pushed to `origin` = `https://github.com/elmur2004/trust.git` (first commit 2026-11-29).
 
+## Dokploy deploy (2026-11-30)
+
+- `docker-compose.dokploy.yml`: the whole stack as one Dokploy Compose service built from the repo (db → migrate →
+  db-roles → web + worker, plus backup). The worker runs the idempotent bootstrap (reference data + first owner) on
+  start. `scripts/ops/dokploy-env.mjs <domain>` prints the Environment block with fresh secrets. Steps: runbook §10.
+- Dockerfile: new `db-roles` target (applies `deploy/db/roles.sql`); `/data/media` owned by `node` in web and
+  worker (named volume); placeholder `DATABASE_URL` for `prisma generate` at build time (the build failed without
+  it); `.dockerignore` (no `.env`, `node_modules` or build output in the context).
+- Backup image fixes (it had never built): `alpine:3.21` (3.20 has no `postgresql17-client`); busybox `crond`
+  (dcron exits as PID 1: `setpgid: Operation not permitted`); `psql -q` in backup/verify, because the captured
+  run id included `INSERT 0 1`, so no `BackupRun` row was ever closed and the overdue alert would always fire.
+- Verified locally with Docker (2026-11-30): clean build; migrations + roles; owner bootstrap; sign-in 200;
+  `/api/health` ok with the worker heartbeat; Chromium PDF in the worker; web and worker both write the media
+  volume; nightly backup + weekly verify against a local restic repo, both recorded `ok = true`.
+- Not verified: Traefik/Let's Encrypt on the real Dokploy server, and S3 for restic (owner to provide).
+
 ## Phase 9 — Dashboards, notifications, settings, hardening (done 2026-11-29)
 
 - **Schema**:

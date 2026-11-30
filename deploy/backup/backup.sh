@@ -6,7 +6,7 @@ set -euo pipefail
 STAMP=$(date -u +%Y%m%d-%H%M)
 SHARE=/usr/local/share/trust
 export PGPASSWORD="$POSTGRES_PASSWORD"
-PSQL=(psql -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -tA)
+PSQL=(psql -h db -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -tAq) # -q: no "INSERT 0 1" status line in captured ids
 RUN_ID=$("${PSQL[@]}" -c "INSERT INTO \"BackupRun\" (\"id\", \"kind\") VALUES ('bk_' || md5(random()::text), 'NIGHTLY') RETURNING \"id\"")
 # the message goes in as a psql variable (quoted by psql), never spliced into the SQL text
 fail() {

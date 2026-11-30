@@ -1,0 +1,22 @@
+# Build context for the Dockerfile: never send secrets, local data or build output into an image.
+.git
+node_modules
+.next
+dist
+src/generated
+public/sw.js
+*.tsbuildinfo
+.data
+.env
+.env.*
+*.pem
+coverage
+playwright-report
+test-results
+blob-report
+playwright/.cache
+.claude
+*.log
+# client files kept in the repo root, not used by the app
+/*.xlsx
+/*.pdf

@@ -170,3 +170,23 @@ at 03:30.
 - Security headers (CSP, HSTS, frame deny, permissions policy) are set in `next.config.ts` and nginx.
 - The app role cannot change the schema. Triggers guard the ledgers, frozen payroll months and the append-only
   audit log, so a compromised app process cannot rewrite history.
+
+## 10. Dokploy (alternative to §1–3)
+
+`docker-compose.dokploy.yml` runs the whole stack as one Dokploy Compose service, built from this repo (no registry,
+no nginx: Traefik terminates TLS, and the app streams PDFs itself with `MEDIA_ACCEL=0`).
+
+1. On your machine: `node scripts/ops/dokploy-env.mjs <domain> [owner-email]`. It prints the Environment block with
+   fresh secrets. Run it **once**: new values on a live system break the DB login, the sessions and the push
+   subscriptions. Keep `RESTIC_PASSWORD` outside the server.
+2. Dokploy → Create Service → **Compose** → GitHub, this repo, branch `main`, Compose Path
+   `./docker-compose.dokploy.yml`. Paste the block into **Environment** and edit the `OWNER_*` lines.
+3. **Domains** → service `web`, port `3000`, HTTPS on, Let's Encrypt (the DNS A record must point at the server).
+4. **Deploy**. Each deploy runs `db` → `migrate` (owner) → `db-roles` (`deploy/db/roles.sql`, idempotent) → `web` +
+   `worker`. On the first start the worker creates the reference data and the owner, and its log prints the
+   one-time password once. Then follow the owner checklist in §2.
+5. `https://<domain>/api/health` → `"ok":true`, `workerAgeSec` < 120.
+
+Data lives in the named volumes `pgdata`, `media` and `backups`. Offsite backups start once `RESTIC_REPOSITORY`
+and the `AWS_*` keys are filled in and the service is redeployed. Until then the owner gets the daily
+"backup overdue" notification. Rollback: redeploy the previous commit from Dokploy's Deployments tab.
