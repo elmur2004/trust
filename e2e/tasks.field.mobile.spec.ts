@@ -97,17 +97,29 @@ test.describe("tasks, report and photos @390px (phase 6)", () => {
     await expect(page.getByRole("heading", { name: "صور الموقع" })).toBeVisible();
     const shoot = page.getByRole("button", { name: "صوّر", exact: true });
     await expect(shoot).toBeEnabled({ timeout: 45_000 }); // the camera stream is live
+
+    // the network really goes: the page stays usable, and what was queued leaves by itself when it returns
+    await context.setOffline(true);
+    for (let k = 1; k <= 3; k++) {
+      await shoot.click();
+      await expect(page.getByTestId("photo-count")).toContainText(String(k));
+    }
+    await expect(page.getByRole("button", { name: "قيد الإرسال (3)" })).toBeVisible();
+    await context.setOffline(false);
+    await expect(page.getByRole("button", { name: /قيد الإرسال|محتاج تدخل/ })).toBeHidden({ timeout: 15_000 });
+
     const since = new Date();
     // no signal for uploads (browser-level offline would also drop the dev server's HMR socket and reload the page)
     await page.route("**/api/v1/field/media", (r) => r.abort("internetdisconnected"));
     for (let k = 1; k <= 30; k++) {
       await shoot.click({ timeout: 45_000 });
-      await expect(page.getByTestId("photo-count")).toContainText(String(k));
+      await expect(page.getByTestId("photo-count")).toContainText(String(k + 3));
     }
     await expect(page.getByRole("button", { name: "قيد الإرسال (30)" })).toBeVisible(); // the outbox pill
     // the signal comes back
     await page.unroute("**/api/v1/field/media");
     await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(page.getByRole("button", { name: "قيد الإرسال (30)" })).toBeHidden({ timeout: 10_000 }); // at once
     await expect(page.getByRole("button", { name: /قيد الإرسال|محتاج تدخل/ })).toBeHidden({ timeout: 120_000 });
 
     const c = new pg.Client({ connectionString: process.env.E2E_DATABASE_URL ?? process.env.DATABASE_URL });

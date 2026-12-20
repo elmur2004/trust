@@ -53,14 +53,18 @@ business rule.
     for the client, never the photo's own note). `rtl-ui-reviewer` had 8 findings; 7 are fixed, among them an edited short
     year that was saved as the old date. The eighth (28 px day cells on a phone held sideways, above the 24 px minimum) stays.
   - Hints and errors of a `Field` are now read out together with its input.
-  - **Checks**: unit 864/864, integration 167/167, PDF 5/5; typecheck and lint clean; the steps of the CI file in a clean clone
+  - **Field app without signal** (asked for on 2026-12-20): what is queued is sent at once when the signal
+    comes back or the app is opened, and within 30 s when the phone never reported the loss. Before, it could wait up to
+    five minutes. A server in trouble is still given growing pauses (`src/field/outbox/outbox.ts`, 9 unit tests).
+    The trial with the network really cut also found an old bug, there since phase 5: once the phone knew it was offline,
+    the second try to send froze the page in an endless loop. Nothing queued was lost, but the app had to be closed and
+    opened again. Fixed, with a unit test and an e2e that cuts the network (the earlier e2e only pretended).
+  - **Checks**: unit 873/873, integration 167/167, PDF 5/5; typecheck and lint clean; the steps of the CI file in a clean clone
     with one database and the worker, e2e 46/46 (36 desktop, 10 mobile); 12 dialogs by keyboard at 1440 and 360 px.
 - **Left**:
-  - a push to `main`, then the first green CI run on GitHub (`main` is also what Dokploy deploys);
+  - the first green CI run on GitHub, to be watched after the push of 2026-12-20 (`main` is also what Dokploy deploys);
   - a real iPhone/Android and a real screen reader. On the iPhone look at words with tanwin ("جزئيًا"): Playwright's WebKit
     for Windows draws them above the line, with the system fonts too, so it may be that build only;
-  - after a long time without signal the field app may wait up to five minutes before it sends again, because the retry
-    delay is not reset when the signal comes back (`src/field/outbox/outbox.ts`);
   - the project store list is long on phones in the demo, because the seed marks every material as low.
 
 ## Dokploy deploy (2026-11-30)

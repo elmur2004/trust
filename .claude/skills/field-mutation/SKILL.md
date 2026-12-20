@@ -4,6 +4,7 @@ description: How to build an offline-tolerant, idempotent field-app write (task 
 ---
 
 Server (`src/app/api/v1/field/<resource>/route.ts`):
+
 - Auth via session cookie (Better Auth) — reject non-field roles.
 - Body validated with the module's zod schema extended by `{ clientMutationId: z.string().uuid(), capturedAt: z.string().datetime() }`.
 - Call the module service; the service upserts on `clientMutationId` (unique column) so retries return the original row with HTTP 200 (first time 201).
@@ -11,8 +12,9 @@ Server (`src/app/api/v1/field/<resource>/route.ts`):
 - Version prefix `/v1/` stays stable for the future Expo app.
 
 Client (`src/field/outbox/`):
+
 - `enqueue({ url, method, body, files? })` writes to Dexie table `outbox` with `clientMutationId = crypto.randomUUID()` and `capturedAt = new Date().toISOString()`.
-- A sync loop runs on `online`, on app focus and every 30 s: sends in order, exponential backoff, keeps failed items with the error visible in the "قيد الإرسال" sheet.
+- A sync loop sends in order, at once when the signal comes back (`online`) or the app is opened again, and every 30 s otherwise. Without signal it tries every 5–30 s; only a server in trouble (5xx/429/401) gets exponential backoff, up to 5 min. It keeps failed items with the error visible in the "قيد الإرسال" sheet.
 - Photos: compress on device (max 2560 px, WebP/JPEG 0.8), upload in chunks to `/api/v1/field/media` (resumable by `clientMutationId`), then reference the media id in the dependent mutation (outbox supports `dependsOn`).
 - UI shows optimistic state with a small clock icon until synced.
 
