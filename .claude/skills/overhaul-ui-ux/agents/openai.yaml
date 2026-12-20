@@ -1,0 +1,13 @@
+interface:
+  display_name: Overhaul UI & UX
+  short_description: Automatically redesign and verify the active product
+  default_prompt: Run $overhaul-ui-ux.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true
