@@ -61,8 +61,10 @@ business rule.
     opened again. Fixed, with a unit test and an e2e that cuts the network (the earlier e2e only pretended).
   - **Checks**: unit 873/873, integration 167/167, PDF 5/5; typecheck and lint clean; the steps of the CI file in a clean clone
     with one database and the worker, e2e 46/46 (36 desktop, 10 mobile); 12 dialogs by keyboard at 1440 and 360 px.
+- **CI**: first green run on GitHub on 2026-12-20, for `afa8b93` (typecheck, lint, unit, integration, e2e).
 - **Left**:
-  - the first green CI run on GitHub, to be watched after the push of 2026-12-20 (`main` is also what Dokploy deploys);
+  - the GitHub repo is public and holds a client's estimate (PDF), a price sheet (xlsx) and the meeting transcript: owner to
+    decide on making it private (Dokploy then needs its own access to it);
   - a real iPhone/Android and a real screen reader. On the iPhone look at words with tanwin ("جزئيًا"): Playwright's WebKit
     for Windows draws them above the line, with the system fonts too, so it may be that build only;
   - the project store list is long on phones in the demo, because the seed marks every material as low.
@@ -447,7 +449,7 @@ Requirements, architecture, roadmap, module specs, screens, design system, Prism
    - first deploy with `roles.sql` and the bootstrap;
    - a load check from a second machine;
    - a weekly verify that shows a good `BackupRun`.
-3. Watch the first CI run on GitHub and fix anything that only fails there.
+3. ~~Watch the first CI run on GitHub~~ — green on 2026-12-20 (`afa8b93`).
 4. Try the new screens on a real iPhone and a real Android phone.
 
 ## Open questions for the owner
@@ -464,7 +466,7 @@ Requirements, architecture, roadmap, module specs, screens, design system, Prism
 ## Known gaps
 
 - **`.env` must be edited by the owner** (Claude is not allowed to edit it): set `DATABASE_URL` to port **5433**, add `TEST_DATABASE_URL`, and fill `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` (push is skipped without them) — see `.env.example`. Until then commands need `DATABASE_URL=… pnpm …`.
-- The first push to GitHub is done; CI has not been confirmed green there yet. `.gitignore` keeps out `.env*` (except the two examples) and build output.
+- The first push to GitHub is done; CI is green there since 2026-12-20. `.gitignore` keeps out `.env*` (except the two examples) and build output.
 - Docker not installed locally: image builds and Testcontainers were not exercised on this machine (integration tests ran against the local cluster via `TEST_DATABASE_URL`).
 - ESLint held at 9.39.x (past end of support) until eslint-config-next supports ESLint 10. `@types/web-push` 3.x does not match web-push 4's named exports (use named imports).
 - Quick-create in the top bar is not built (search and notifications are, phase 9).
