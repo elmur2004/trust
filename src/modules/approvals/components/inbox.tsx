@@ -44,7 +44,7 @@ export function ApprovalsInbox({ items }: { items: InboxItem[] }) {
                 <DateText value={i.createdAt} time />
               </p>
               {i.amount ? (
-                <p className="font-display text-xl text-ink-900">
+                <p className="font-display text-[min(1.25rem,6vw)] leading-7 text-ink-900">
                   <MoneyText value={i.amount} />
                 </p>
               ) : null}

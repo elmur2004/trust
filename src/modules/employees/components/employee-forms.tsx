@@ -6,6 +6,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { InlineError } from "@/components/trust/inline-error";
 import { Button } from "@/components/ui/button";
+import { DateInput } from "@/components/ui/date-input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Field, Input, NativeSelect } from "@/components/ui/input";
 import { useActionRunner } from "@/lib/actions/use-action";
@@ -77,24 +78,11 @@ function ProfileFields({
       </Field>
       {withHire ? (
         <Field id="em-hire" label={t("hireDate")}>
-          <Input
-            id="em-hire"
-            type="date"
-            dir="ltr"
-            required
-            value={f.hireDate ?? ""}
-            onChange={(e) => set({ ...f, hireDate: e.target.value })}
-          />
+          <DateInput id="em-hire" required value={f.hireDate ?? ""} onValueChange={(v) => set({ ...f, hireDate: v })} />
         </Field>
       ) : (
         <Field id="em-end" label={t("endDate")}>
-          <Input
-            id="em-end"
-            type="date"
-            dir="ltr"
-            value={f.endDate}
-            onChange={(e) => set({ ...f, endDate: e.target.value })}
-          />
+          <DateInput id="em-end" value={f.endDate} onValueChange={(v) => set({ ...f, endDate: v })} />
         </Field>
       )}
       <Field id="em-sched" label={t("schedule")}>
@@ -327,14 +315,7 @@ export function AddSalaryButton({ employeeId, today }: { employeeId: string; tod
               />
             </Field>
             <Field id="sa-from" label={t("effectiveFrom")}>
-              <Input
-                id="sa-from"
-                type="date"
-                dir="ltr"
-                required
-                value={f.from}
-                onChange={(e) => setF({ ...f, from: e.target.value })}
-              />
+              <DateInput id="sa-from" required value={f.from} onValueChange={(v) => setF({ ...f, from: v })} />
             </Field>
             <Field id="sa-note" label={t("salaryNote")}>
               <Input

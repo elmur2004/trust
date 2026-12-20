@@ -18,7 +18,7 @@ test.describe("staff shell", () => {
 
   test("owner lands on the dashboard; sidebar on the right; English toggle flips to LTR", async ({ page }) => {
     await login(page, "amr", undefined, /\/dashboard$/);
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("أهلًا يا");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("أهلا يا");
     const nav = page.getByRole("navigation", { name: "القائمة الرئيسية" });
     await expect(nav.getByRole("link", { name: "المستخدمين" })).toBeVisible();
 

@@ -4,10 +4,11 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { useConfirm } from "@/components/trust/confirm";
 import { InlineError } from "@/components/trust/inline-error";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { DateInput, TimeInput } from "@/components/ui/date-input";
 import { Field, Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/skeleton";
 import { dmy } from "@/lib/time";
@@ -30,10 +31,22 @@ export function CalendarEditor({ holidays, schedules }: { holidays: Holiday[]; s
   const t = useTranslations("settings.calendar");
   const router = useRouter();
   const { run, pending, error } = useActionRunner();
-  const tc = useTranslations("common");
+  const [ask, confirmDialog] = useConfirm();
   const [d, setD] = useState("");
   const [n, setN] = useState("");
-  const [removing, setRemoving] = useState<Holiday | null>(null);
+  const remove = async (h: Holiday) => {
+    const ok = await ask({
+      title: t("removeTitle"),
+      body: t("removeBody", { name: h.name, date: dmy(h.date) }),
+      action: t("remove"),
+      danger: true,
+    });
+    if (ok)
+      run(
+        () => removeHolidayAction({ holidayId: h.id }),
+        () => (toast.success(t("removed")), router.refresh()),
+      );
+  };
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       <Card className="space-y-3">
@@ -52,7 +65,7 @@ export function CalendarEditor({ holidays, schedules }: { holidays: Holiday[]; s
           }}
         >
           <Field id="hol-date" label={t("date")} className="w-44 max-w-full">
-            <Input id="hol-date" type="date" dir="ltr" required value={d} onChange={(e) => setD(e.target.value)} />
+            <DateInput id="hol-date" required value={d} onValueChange={(v) => setD(v)} />
           </Field>
           <Field id="hol-name" label={t("name")} className="min-w-40 flex-1">
             <Input
@@ -83,42 +96,14 @@ export function CalendarEditor({ holidays, schedules }: { holidays: Holiday[]; s
                 variant="ghost"
                 className="size-11"
                 aria-label={`${t("remove")} — ${h.name}`}
-                onClick={() => setRemoving(h)}
+                onClick={() => void remove(h)}
               >
                 <Trash2 aria-hidden />
               </Button>
             </li>
           ))}
         </ul>
-        <Dialog open={!!removing} onOpenChange={(o) => (o ? null : setRemoving(null))}>
-          <DialogContent closeLabel={tc("close")}>
-            <DialogTitle>{t("removeTitle")}</DialogTitle>
-            <DialogDescription>
-              {removing ? t("removeBody", { name: removing.name, date: dmy(removing.date) }) : null}
-            </DialogDescription>
-            <div className="mt-4 flex flex-wrap justify-end gap-2">
-              <DialogClose asChild>
-                <Button variant="secondary" className="min-h-11">
-                  {tc("cancel")}
-                </Button>
-              </DialogClose>
-              <Button
-                variant="danger"
-                className="min-h-11"
-                loading={pending}
-                onClick={() =>
-                  removing &&
-                  run(
-                    () => removeHolidayAction({ holidayId: removing.id }),
-                    () => (setRemoving(null), toast.success(t("removed")), router.refresh()),
-                  )
-                }
-              >
-                {t("remove")}
-              </Button>
-            </div>
-          </DialogContent>
-        </Dialog>
+        {confirmDialog}
       </Card>
       <div className="space-y-4">
         {schedules.map((s) => (
@@ -165,21 +150,21 @@ function ScheduleCard({ s }: { s: Schedule }) {
         }}
       >
         <Field id={`st-${s.id}`} label={t("start")}>
-          <Input
+          <TimeInput
             id={`st-${s.id}`}
-            type="time"
-            dir="ltr"
+            label={t("start")}
+            required
             value={f.startTime}
-            onChange={(e) => setF({ ...f, startTime: e.target.value })}
+            onValueChange={(v) => setF({ ...f, startTime: v })}
           />
         </Field>
         <Field id={`en-${s.id}`} label={t("end")}>
-          <Input
+          <TimeInput
             id={`en-${s.id}`}
-            type="time"
-            dir="ltr"
+            label={t("end")}
+            required
             value={f.endTime}
-            onChange={(e) => setF({ ...f, endTime: e.target.value })}
+            onValueChange={(v) => setF({ ...f, endTime: v })}
           />
         </Field>
         <Field id={`gr-${s.id}`} label={t("grace")}>

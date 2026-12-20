@@ -48,8 +48,8 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
         <div className="grid gap-4 lg:grid-cols-2">
           {order.map(({ s, k }) => (
             <Card key={s.id} className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 flex-1 basis-32">
                   <Link href={`/projects/${s.id}/tasks`} className="font-medium text-ink-900 hover:underline">
                     {s.name}
                   </Link>

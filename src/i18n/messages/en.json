@@ -1012,6 +1012,7 @@
     "noResults": "No results",
     "clear": "Clear",
     "remove": "Remove",
+    "dateTime": "Date and time",
     "date": "Date",
     "notes": "Notes",
     "phone": "Mobile",
@@ -1034,6 +1035,17 @@
     "listSeparator": ", ",
     "selectionActions": "Actions on the selection",
     "notSet": "Not set"
+  },
+  "dateField": {
+    "placeholder": "dd/mm/yyyy",
+    "choose": "Choose a date",
+    "open": "Open the calendar",
+    "today": "Today",
+    "invalid": "Write the day, then the month and the year, like 31/12/2026",
+    "tooEarly": "The date cannot be before {date}",
+    "tooLate": "The date cannot be after {date}",
+    "hour": "Hour",
+    "minutes": "Minutes"
   },
   "projectStatus": {
     "PLANNED": "Planned",

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import ar from "@/i18n/messages/ar.json";
 import en from "@/i18n/messages/en.json";
 import { dmy } from "@/lib/time";
+import { Field, Input } from "@/components/ui/input";
 import { DateText } from "../date-text";
 import { MoneyText } from "../money-text";
 import { SubNav } from "../sub-nav";
@@ -33,6 +34,18 @@ const html = (node: React.ReactNode, locale: "ar" | "en" = "ar") =>
   );
 const text = (node: React.ReactNode, locale: "ar" | "en" = "ar") => html(node, locale).replace(/<[^>]+>/g, "");
 
+describe("form fields", () => {
+  it("reads the hint, or the error instead of it, with the control", () => {
+    const field = (error?: string) => (
+      <Field id="due" label="الاستحقاق" hint="بعد أسبوع" error={error}>
+        <Input id="due" />
+      </Field>
+    );
+    expect(html(field())).toMatch(/<input[^>]*aria-describedby="due-hint"/);
+    expect(html(field("مطلوب"))).toMatch(/<input[^>]*aria-describedby="due-error"/);
+  });
+});
+
 describe("dates are written dd/mm/yyyy everywhere", () => {
   it("shows a work date as is and an instant as its Cairo day", () => {
     expect(dmy("2026-12-19")).toBe("19/12/2026");
@@ -42,7 +55,7 @@ describe("dates are written dd/mm/yyyy everywhere", () => {
 
   it("isolates the digits, keeps the machine date and prints a dash for no date", () => {
     expect(html(<DateText value="2026-12-19" />)).toContain('<time dateTime="2026-12-19"');
-    expect(html(<DateText value="2026-12-19" />)).toContain('<bdi dir="ltr" class="tabular">19/12/2026</bdi>');
+    expect(html(<DateText value="2026-12-19" />)).toMatch(/<bdi dir="ltr" class="[^"]*">19\/12\/2026<\/bdi>/);
     expect(html(<DateText value={null} />)).toContain('<span aria-hidden="true">—</span>');
     expect(text(<DateText value={null} />)).toBe("—مش متحدد"); // the words are for screen readers only
   });

@@ -8,6 +8,7 @@ import { DateText } from "@/components/trust/date-text";
 import { InlineError } from "@/components/trust/inline-error";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Button } from "@/components/ui/button";
+import { DateInput } from "@/components/ui/date-input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { useActionRunner } from "@/lib/actions/use-action";
@@ -171,14 +172,12 @@ function RequestDialog({
             </NativeSelect>
           </Field>
           <Field id="ot-date" label={t("date")}>
-            <Input
+            <DateInput
               id="ot-date"
-              type="date"
-              dir="ltr"
               max={today}
               required
               value={f.workDate}
-              onChange={(e) => setF({ ...f, workDate: e.target.value })}
+              onValueChange={(v) => setF({ ...f, workDate: v })}
             />
           </Field>
           <Field id="ot-min" label={t("minutes")}>

@@ -14,6 +14,8 @@ env:
   BETTER_AUTH_SECRET: ci-secret-0123456789abcdefghijklmnopqrstuvwxyz
   BETTER_AUTH_URL: http://localhost:3000
   APP_URL: http://localhost:3000
+  # prisma.config.ts requires it even for `prisma generate`, which never connects; the e2e job sets a real one
+  DATABASE_URL: postgresql://none:none@localhost:5432/none
 
 jobs:
   checks:
@@ -70,8 +72,14 @@ jobs:
       - run: pnpm db:seed
       - run: pnpm build
       - run: pnpm exec playwright install --with-deps chromium
+      # The web app only adds jobs; the worker creates the queue tables and renders the PDFs. Without it /api/pdf answers 500.
+      - name: Start the worker
+        run: |
+          pnpm worker:build
+          nohup pnpm worker > worker.log 2>&1 &
+          timeout 60 sh -c 'until grep -q "\[worker\] started" worker.log; do sleep 1; done' || { cat worker.log; exit 1; }
       - run: pnpm test:e2e
         env: { CI: "true" }
       - if: failure()
         uses: actions/upload-artifact@v4
-        with: { name: playwright-report, path: playwright-report, retention-days: 7 }
+        with: { name: playwright-report, path: "playwright-report\nworker.log", retention-days: 7 }

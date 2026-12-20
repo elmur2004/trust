@@ -19,6 +19,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Field, Input, Textarea } from "@/components/ui/input";
 import { Card, Skeleton } from "@/components/ui/skeleton";
 import { useActionRunner, useErrorText } from "@/lib/actions/use-action";
+import { dmy } from "@/lib/time";
 import { closeSessionAction, decideExceptionAction } from "../actions";
 import type { ExceptionRow } from "../repo";
 
@@ -32,7 +33,6 @@ const useFmt = () => {
   const l = locale === "en" ? "en-GB" : "ar-EG-u-nu-latn";
   return {
     time: new Intl.DateTimeFormat(l, { timeStyle: "short", timeZone: "Africa/Cairo" }),
-    date: new Intl.DateTimeFormat(l, { dateStyle: "medium", timeZone: "UTC" }),
   };
 };
 
@@ -540,7 +540,11 @@ export function FingerprintImport() {
         <Card className="overflow-clip p-0 md:p-0">
           <div className="space-y-1 px-4 pt-4 pb-3 text-sm">
             <p className="font-medium text-ink-900">
-              {t("summary", { rows: preview.rows, from: preview.periodFrom ?? "—", to: preview.periodTo ?? "—" })}
+              {t("summary", {
+                rows: preview.rows,
+                from: preview.periodFrom ? dmy(preview.periodFrom) : "—",
+                to: preview.periodTo ? dmy(preview.periodTo) : "—",
+              })}
             </p>
             {preview.alreadyImported ? <p className="text-danger-600">{t("already")}</p> : null}
             {preview.unknownRefs.length ? (

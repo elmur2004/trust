@@ -9,8 +9,9 @@ import { MoneyText } from "@/components/trust/money-text";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { DateInput } from "@/components/ui/date-input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
+import { Field, NativeSelect, Textarea } from "@/components/ui/input";
 import { Card } from "@/components/ui/skeleton";
 import { useActionRunner } from "@/lib/actions/use-action";
 import { formatEGP } from "@/lib/money";
@@ -291,14 +292,7 @@ function OverrideDialog({ l, today, onClose }: { l: LockRow; today: string; onCl
           }}
         >
           <Field id="ov-until" label={t("overrideUntil")}>
-            <Input
-              id="ov-until"
-              type="date"
-              dir="ltr"
-              min={today}
-              value={until}
-              onChange={(e) => setUntil(e.target.value)}
-            />
+            <DateInput id="ov-until" min={today} value={until} onValueChange={(v) => setUntil(v)} />
           </Field>
           <InlineError error={error} />
           <div className="flex flex-wrap justify-end gap-2">

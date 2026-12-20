@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { expectPortalSafe, findForbiddenKeys } from "@/test/portal-safety";
-import { toPortalProject } from "../dto.portal";
+import { toPortalPhoto, toPortalProject } from "../dto.portal";
 
 /** A full Project row as the DB returns it, plus joined internals, to prove the whitelist drops them. */
 const fullRow = {
@@ -44,6 +44,14 @@ describe("toPortalProject", () => {
 
   it("never exposes internal keys", () => {
     expect(() => expectPortalSafe(toPortalProject(fullRow))).not.toThrow();
+  });
+});
+
+describe("toPortalPhoto", () => {
+  it("carries the words published for the client, never the photo's own note", () => {
+    const photo = { id: "m1", takenAt: new Date("2026-12-20T08:00:00Z"), caption: "الحيطة مايلة، المقاول غلط" };
+    expect(toPortalPhoto({ ...photo, publication: null }).caption).toBeNull();
+    expect(toPortalPhoto({ ...photo, publication: { caption: "محارة الصالة" } }).caption).toBe("محارة الصالة");
   });
 });
 

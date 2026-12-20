@@ -1,6 +1,7 @@
 "use client";
 import { useLocale, useTranslations } from "next-intl";
 import { BUSINESS_TZ, dmy } from "@/lib/time";
+import { cn } from "@/lib/utils";
 
 /**
  * A date as dd/mm/yyyy (Cairo), isolated so it never flips inside Arabic text. `weekday` puts the day's name first,
@@ -32,18 +33,18 @@ export function DateText({
   return (
     <time
       dateTime={typeof value === "string" ? value : value.toISOString()}
-      className={className ? `whitespace-nowrap ${className}` : "whitespace-nowrap"}
+      className={cn("sm:whitespace-nowrap", className)} // a phone may break between the parts, never inside one
     >
       {weekday ? (
         <>{new Intl.DateTimeFormat(l, { weekday: "long", timeZone: dateOnly ? "UTC" : BUSINESS_TZ }).format(at)} </>
       ) : null}
-      <bdi dir="ltr" className="tabular">
+      <bdi dir="ltr" className="whitespace-nowrap tabular">
         {dmy(value)}
       </bdi>
       {time && !dateOnly ? (
         <>
           {" · "}
-          <bdi className="tabular">
+          <bdi className="whitespace-nowrap tabular">
             {new Intl.DateTimeFormat(l, { timeStyle: "short", timeZone: BUSINESS_TZ }).format(at)}
           </bdi>
         </>

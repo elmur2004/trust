@@ -13,6 +13,7 @@ import { StatusChip } from "@/components/trust/status-chip";
 import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { Pager, useUrlParams } from "@/components/trust/url-filters";
 import { Button } from "@/components/ui/button";
+import { DateInput } from "@/components/ui/date-input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -866,7 +867,7 @@ function RequestDialog({
           </Button>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field id="pr-needed" label={t("neededBy")}>
-              <Input id="pr-needed" type="date" value={neededBy} onChange={(e) => setNeededBy(e.target.value)} />
+              <DateInput id="pr-needed" value={neededBy} onValueChange={(v) => setNeededBy(v)} />
             </Field>
             <Field id="pr-note" label={t("note")}>
               <Input id="pr-note" value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} />

@@ -11,6 +11,7 @@ import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Button } from "@/components/ui/button";
+import { DateInput } from "@/components/ui/date-input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { useActionRunner } from "@/lib/actions/use-action";
@@ -301,7 +302,7 @@ function PaidDialog({
           }}
         >
           <Field id="payout" label={t("payoutDate")}>
-            <Input id="payout" type="date" dir="ltr" value={date} onChange={(e) => setDate(e.target.value)} />
+            <DateInput id="payout" value={date} onValueChange={(v) => setDate(v)} />
           </Field>
           <InlineError error={error} />
           <div className="flex justify-end gap-2">

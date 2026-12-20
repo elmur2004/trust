@@ -14,6 +14,7 @@ import { Pager, SearchBox, SelectFilter, useUrlParams, FilterBar, ListEmpty } fr
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Combobox, type ComboOption } from "@/components/ui/combobox";
+import { DateInput } from "@/components/ui/date-input";
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Sheet, SheetBody, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Card, Skeleton } from "@/components/ui/skeleton";
@@ -753,7 +754,7 @@ function LaborPanel({
             <Input id="l-rate" name="unitRate" inputMode="decimal" dir="ltr" className="text-start tabular" required />
           </Field>
           <Field id="l-from" label={t("effectiveFrom")}>
-            <Input id="l-from" name="effectiveFrom" type="date" defaultValue={today()} required />
+            <DateInput id="l-from" name="effectiveFrom" defaultValue={today()} required />
           </Field>
           <div className="sm:col-span-2">
             <InlineError error={error} />

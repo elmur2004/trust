@@ -33,11 +33,34 @@ business rule.
     unless `payroll.spec` ran first on the same database, so it was run after the desktop suite.
 - **Reviews**: `rtl-ui-reviewer` (16 findings, all handled) and `authz-auditor` (no finding; its suggested tests were added),
   both before the last round of dialog and narrow-screen fixes.
+- **Second round (2026-12-20)**, the items the first report left open:
+  - **Dates**: every native date and time field is now `ui/date-input`: typed dd/mm/yyyy (Arabic digits and short years too)
+    or picked from our own Saturday-first calendar. Lint rejects `type="date"` and its relatives. Five places that still
+    printed yyyy-mm-dd (recurring tasks, quotation validity, late report link, fingerprint preview, missing-report
+    notification) use dd/mm/yyyy. The date in chats and in the notification bell, whose parts were shuffled in Arabic, uses
+    `DateText`.
+  - **Pages the first round had missed**: the capture list had left out 14 pages (the four settings forms, catalog
+    categories, contractors, suppliers and units, a field chat and payslip, change password, no access, offline, not
+    found). They are measured now: 164 captures (76 at 1440 px, 88 at 390 px), and all 88 phone screens at 320 px and with
+    the text at 200%. Nothing scrolls sideways, one `h1` each, no axe violation.
+  - Removing a holiday used its own dialog and lost the keyboard's place; it uses `useConfirm` now.
+  - **CI**: both runs on GitHub had failed at `db:generate`, because `prisma.config.ts` needs `DATABASE_URL`. A run of the
+    same steps in a clean clone showed a second cause behind it: the e2e job never started the worker, so `/api/pdf`
+    answered 500. `.github/workflows/ci.yml` now sets a placeholder address and starts the worker.
+  - **Safari engine**: sign-in, menu, calendar in a dialog, day filter, project tabs, the five field tabs and the client
+    portal were driven on WebKit (iPhone 15 profile) and on an Android profile, and 74 phone screens were measured on it.
+  - **Reviews**: `authz-auditor` found no regression (one old latent risk closed: the portal sends only the caption written
+    for the client, never the photo's own note). `rtl-ui-reviewer` had 8 findings; 7 are fixed, among them an edited short
+    year that was saved as the old date. The eighth (28 px day cells on a phone held sideways, above the 24 px minimum) stays.
+  - Hints and errors of a `Field` are now read out together with its input.
+  - **Checks**: unit 864/864, integration 167/167, PDF 5/5; typecheck and lint clean; the steps of the CI file in a clean clone
+    with one database and the worker, e2e 46/46 (36 desktop, 10 mobile); 12 dialogs by keyboard at 1440 and 360 px.
 - **Left**:
-  - with the text at 200% on a 390 px phone, six staff pages still scroll sideways by 4–43 px (project tasks, payroll
-    policy, custody account, employee, client, payslip);
-  - native date inputs follow the browser's language, not ours;
-  - not tried on a real iPhone/Android or with a screen reader;
+  - a push to `main`, then the first green CI run on GitHub (`main` is also what Dokploy deploys);
+  - a real iPhone/Android and a real screen reader. On the iPhone look at words with tanwin ("جزئيًا"): Playwright's WebKit
+    for Windows draws them above the line, with the system fonts too, so it may be that build only;
+  - after a long time without signal the field app may wait up to five minutes before it sends again, because the retry
+    delay is not reset when the signal comes back (`src/field/outbox/outbox.ts`);
   - the project store list is long on phones in the demo, because the seed marks every material as low.
 
 ## Dokploy deploy (2026-11-30)

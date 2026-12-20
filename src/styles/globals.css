@@ -58,6 +58,7 @@
   h3 {
     font-family: var(--font-display);
     color: var(--ink-900);
+    overflow-wrap: break-word; /* a long code in a name must not widen the page */
   }
   :focus-visible {
     outline: 2px solid var(--gold-500);
@@ -70,7 +71,9 @@
     }
   }
   /* A grid cell may shrink below its longest word, so one wide cell cannot push a whole phone page sideways. */
-  .grid > * {
+  .grid > *,
+  .grid > .contents > *,
+  fieldset {
     min-width: 0;
   }
 }
@@ -309,6 +312,27 @@
 @utility phone-pair {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--pair-min, 8.25rem)), 1fr));
+}
+
+/*
+ * The calendar of a date field. Beside its field on a wide screen; on a phone there is often no room above or below
+ * the field, so it sits in the middle of the screen over the same dimmed backdrop as a dialog.
+ */
+@media (max-width: 40rem), (max-height: 30rem) {
+  [data-radix-popper-content-wrapper]:has(> [data-date-popover]) {
+    inset: 0 !important;
+    transform: none !important;
+    min-width: 0 !important;
+    display: grid;
+    place-items: center;
+    pointer-events: auto;
+    background: color-mix(in srgb, var(--color-ink-950) 40%, transparent);
+  }
+}
+@media (max-height: 30rem) {
+  [data-date-popover] :is(td button, th) {
+    height: 1.75rem;
+  }
 }
 
 /*

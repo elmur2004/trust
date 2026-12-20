@@ -17,6 +17,7 @@ import { StatusChip } from "@/components/trust/status-chip";
 import { RowLink, Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { Pager, SelectFilter, FilterBar, ListEmpty } from "@/components/trust/url-filters";
 import { Button } from "@/components/ui/button";
+import { DateInput } from "@/components/ui/date-input";
 import { Field, Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/skeleton";
 import { useActionRunner } from "@/lib/actions/use-action";
@@ -263,10 +264,10 @@ export function InvoiceDetail({ inv, canManage }: { inv: InvoiceDto; canManage: 
                 }}
               >
                 <Field id="i-issue" label={t("issueDate")}>
-                  <Input id="i-issue" name="issueDate" type="date" defaultValue={today} />
+                  <DateInput id="i-issue" name="issueDate" defaultValue={today} />
                 </Field>
                 <Field id="i-due" label={t("dueDate")} hint={t("dueHint")}>
-                  <Input id="i-due" name="dueDate" type="date" />
+                  <DateInput id="i-due" name="dueDate" />
                 </Field>
                 <InlineError error={error} />
                 <Button type="submit" className="w-full" loading={pending}>

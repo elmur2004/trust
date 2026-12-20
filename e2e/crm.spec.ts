@@ -21,7 +21,8 @@ test.describe("crm and quotations", () => {
 
     // paid visit
     await page.getByRole("button", { name: "حدد زيارة" }).click();
-    await page.getByLabel("التاريخ").fill("2026-12-01T10:00");
+    await page.getByLabel("الموعد", { exact: true }).fill("1/12/2026");
+    await page.getByLabel("الموعد: الساعة").selectOption({ label: "10 ص" });
     await page.getByLabel("زيارة مدفوعة").check();
     await page.getByRole("dialog").getByRole("button", { name: "حفظ" }).click();
     await expect(page.getByText("زيارة", { exact: true }).first()).toBeVisible();

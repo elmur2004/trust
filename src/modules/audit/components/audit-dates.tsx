@@ -1,7 +1,7 @@
 "use client";
 import { useTranslations } from "next-intl";
 import { useUrlParams } from "@/components/trust/url-filters";
-import { Input } from "@/components/ui/input";
+import { DateInput } from "@/components/ui/date-input";
 
 /** From/to Cairo dates in the URL (the repo turns them into the day's UTC bounds). */
 export function AuditDates({ from, to }: { from: string; to: string }) {
@@ -9,30 +9,26 @@ export function AuditDates({ from, to }: { from: string; to: string }) {
   const { set } = useUrlParams();
   return (
     <>
-      <label className="flex items-center gap-2 text-sm text-ink-500">
-        {t("from")}
-        <Input
+      <div className="flex items-center gap-2 text-sm text-ink-500">
+        <label htmlFor="au-from">{t("from")}</label>
+        <DateInput
           className="w-40"
           id="au-from"
-          type="date"
-          dir="ltr"
           value={from}
           max={to || undefined}
-          onChange={(e) => set({ from: e.target.value, page: "" })}
+          onValueChange={(v) => set({ from: v, page: "" })}
         />
-      </label>
-      <label className="flex items-center gap-2 text-sm text-ink-500">
-        {t("to")}
-        <Input
+      </div>
+      <div className="flex items-center gap-2 text-sm text-ink-500">
+        <label htmlFor="au-to">{t("to")}</label>
+        <DateInput
           className="w-40"
           id="au-to"
-          type="date"
-          dir="ltr"
           value={to}
           min={from || undefined}
-          onChange={(e) => set({ to: e.target.value, page: "" })}
+          onValueChange={(v) => set({ to: v, page: "" })}
         />
-      </label>
+      </div>
     </>
   );
 }

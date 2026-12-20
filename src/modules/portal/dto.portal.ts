@@ -48,13 +48,12 @@ export interface PortalPhotoDTO {
 export function toPortalPhoto(m: {
   id: string;
   takenAt: Date | null;
-  caption?: string | null;
-  publication?: { caption: string | null } | null;
+  publication?: { caption: string | null } | null; // the words written for the client, never the photo's own note
 }): PortalPhotoDTO {
   return {
     id: m.id,
     takenOn: m.takenAt ? workDay(m.takenAt) : null,
-    caption: m.caption ?? m.publication?.caption ?? null,
+    caption: m.publication?.caption ?? null,
   };
 }
 

@@ -95,9 +95,9 @@ export function TodayAttendance() {
       ) : null}
 
       {!data.push ? (
-        <Card className="flex items-center gap-3 bg-warning-50">
+        <Card className="flex flex-wrap items-center gap-3 bg-warning-50">
           <BellRing aria-hidden className="size-5 shrink-0 text-warning-700" />
-          <p className="flex-1 text-sm text-warning-700">{t("pushOff")}</p>
+          <p className="min-w-0 flex-1 basis-24 text-sm text-warning-700">{t("pushOff")}</p>
           <Button asChild variant="secondary" className="min-h-12">
             <Link href="/field/onboarding">{t("setup")}</Link>
           </Button>
@@ -153,9 +153,9 @@ export function TodayAttendance() {
       )}
 
       {data.morning.open && data.sites.some((s) => !s.morning) ? (
-        <Card className="flex items-center gap-3">
+        <Card className="flex flex-wrap items-center gap-3">
           <Sun aria-hidden className="size-5 shrink-0 text-gold-700" />
-          <p className="flex-1 text-sm text-ink-700">
+          <p className="min-w-0 flex-1 basis-24 text-sm text-ink-700">
             {t("morningHintLabel")}{" "}
             <bdi dir="ltr" className="tabular">
               {data.morning.from}–{data.morning.to}

@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { useState, useTransition } from "react";
 import { toast } from "sonner";
 import { InlineError } from "@/components/trust/inline-error";
@@ -555,7 +555,7 @@ function TotalsPanel({ onDialog }: { onDialog: (d: Dlg) => void }) {
         </SumList>
         <div className="px-5 py-4 text-ink-950 bg-gold-gradient">
           <p className="text-sm font-medium">{t("grandTotal")}</p>
-          <p className="mt-1 font-display text-2xl">
+          <p className="mt-1 font-display text-[min(1.5rem,7vw)] leading-8">
             <MoneyText value={v.grandTotal} tone="inherit" />
           </p>
         </div>
@@ -1094,12 +1094,4 @@ function SectionsDialog({
       </div>
     </DialogContent>
   );
-}
-
-export function useLocaleDate() {
-  const locale = useLocale();
-  return new Intl.DateTimeFormat(locale === "en" ? "en-GB" : "ar-EG-u-nu-latn", {
-    dateStyle: "medium",
-    timeZone: "Africa/Cairo",
-  });
 }

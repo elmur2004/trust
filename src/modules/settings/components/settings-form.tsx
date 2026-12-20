@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { InlineError } from "@/components/trust/inline-error";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { TimeInput } from "@/components/ui/date-input";
 import { Field, Input, Textarea } from "@/components/ui/input";
 import { useActionRunner } from "@/lib/actions/use-action";
 import { normalizeNumberInput } from "@/lib/digits";
@@ -86,10 +87,18 @@ export function SettingsForm({ group, rows }: { group: string; rows: Row[] }) {
                 value={String(v[r.key] ?? "")}
                 onChange={(e) => setV({ ...v, [r.key]: e.target.value })}
               />
+            ) : r.type.kind === "time" ? (
+              <TimeInput
+                id={id}
+                label={label}
+                required
+                disabled={!r.editable}
+                value={String(v[r.key] ?? "")}
+                onValueChange={(time) => setV({ ...v, [r.key]: time })}
+              />
             ) : (
               <Input
                 id={id}
-                type={r.type.kind === "time" ? "time" : "text"}
                 dir={r.type.kind === "text" ? undefined : "ltr"}
                 inputMode={r.type.kind === "int" ? "numeric" : r.type.kind === "decimal" ? "decimal" : undefined}
                 disabled={!r.editable}

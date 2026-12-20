@@ -268,7 +268,7 @@ export function PolicyEditor({
       </fieldset>
       <InlineError error={error} />
       {canEdit ? (
-        <Button type="submit" size="lg" loading={pending}>
+        <Button type="submit" size="lg" wrap loading={pending}>
           {t("save")}
         </Button>
       ) : (

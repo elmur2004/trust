@@ -9,10 +9,12 @@ import { InlineError } from "@/components/trust/inline-error";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { DateInput } from "@/components/ui/date-input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { useActionRunner } from "@/lib/actions/use-action";
 import { formatQty } from "@/lib/money";
+import { dmy } from "@/lib/time";
 import { cancelTaskAction, createTaskAction, createTemplateAction, setTemplateActiveAction } from "../actions";
 import type { TaskRow } from "../repo";
 
@@ -39,8 +41,8 @@ export function TaskList({ tasks, canAssign, showDate }: { tasks: TaskRow[]; can
     <>
       <ul className="divide-y divide-ink-100">
         {tasks.map((task) => (
-          <li key={task.id} className="flex items-start gap-x-3 gap-y-1 py-3">
-            <div className="min-w-0 flex-1">
+          <li key={task.id} className="flex flex-wrap items-start gap-x-3 gap-y-1 py-3">
+            <div className="min-w-0 flex-1 basis-32">
               <p className={task.status === "CANCELLED" ? "text-ink-500 line-through" : "font-medium text-ink-900"}>
                 {task.title}
               </p>
@@ -225,14 +227,7 @@ export function NewTaskButton({
                 </NativeSelect>
               </Field>
               <Field id="nt-date" label={t("date")}>
-                <Input
-                  id="nt-date"
-                  type="date"
-                  dir="ltr"
-                  required
-                  value={f.workDate}
-                  onChange={(e) => set("workDate", e.target.value)}
-                />
+                <DateInput id="nt-date" required value={f.workDate} onValueChange={(v) => set("workDate", v)} />
               </Field>
               <Field id="nt-line" label={t("line")}>
                 <NativeSelect
@@ -367,7 +362,7 @@ export function TemplatesPanel({
           <p className="text-sm text-ink-500">{t("hint")}</p>
         </div>
         {canAssign ? (
-          <Button size="sm" variant="secondary" onClick={() => (setError(null), setOpen(true))}>
+          <Button size="sm" variant="secondary" wrap onClick={() => (setError(null), setOpen(true))}>
             <Repeat aria-hidden />
             {t("new")}
           </Button>
@@ -379,11 +374,13 @@ export function TemplatesPanel({
         <ul className="divide-y divide-ink-100">
           {templates.map((x) => (
             <li key={x.id} className="flex flex-wrap items-center gap-3 py-3">
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1 basis-32">
                 <p className="font-medium text-ink-900">{x.title}</p>
                 <p className="text-xs text-ink-500">
                   {describe(x.recurrence)} · {x.assignee ?? t("everyEngineer")} ·{" "}
-                  {x.endsOn ? t("period", { from: x.startsOn, to: x.endsOn }) : t("from", { from: x.startsOn })}
+                  {x.endsOn
+                    ? t("period", { from: dmy(x.startsOn), to: dmy(x.endsOn) })
+                    : t("from", { from: dmy(x.startsOn) })}
                 </p>
               </div>
               <StatusChip tone={x.isActive ? "success" : "neutral"}>
@@ -478,17 +475,10 @@ export function TemplatesPanel({
             </fieldset>
             <div className="grid grid-cols-2 gap-3">
               <Field id="tp-from" label={t("startsOn")}>
-                <Input
-                  id="tp-from"
-                  type="date"
-                  dir="ltr"
-                  required
-                  value={startsOn}
-                  onChange={(e) => setStartsOn(e.target.value)}
-                />
+                <DateInput id="tp-from" required value={startsOn} onValueChange={(v) => setStartsOn(v)} />
               </Field>
               <Field id="tp-to" label={t("endsOn")}>
-                <Input id="tp-to" type="date" dir="ltr" value={endsOn} onChange={(e) => setEndsOn(e.target.value)} />
+                <DateInput id="tp-to" value={endsOn} onValueChange={(v) => setEndsOn(v)} />
               </Field>
             </div>
             <InlineError error={error} />

@@ -334,7 +334,7 @@
     },
     "home": {
       "title": "مشاريعي",
-      "welcome": "أهلًا {name}",
+      "welcome": "أهلا {name}",
       "noProjects": "لسه مفيش مشروع مربوط بحسابك.",
       "openProject": "افتح المشروع"
     },
@@ -345,7 +345,7 @@
   },
   "dashboard": {
     "title": "الرئيسية",
-    "welcome": "أهلًا يا {name}",
+    "welcome": "أهلا يا {name}",
     "subtitle": "اللي محتاج نظرة النهارده الأول",
     "activeProjects": "مشاريع شغالة",
     "teamMembers": "مستخدمين",
@@ -1012,6 +1012,7 @@
     "noResults": "مفيش نتايج",
     "clear": "مسح",
     "remove": "شيل",
+    "dateTime": "الموعد",
     "date": "التاريخ",
     "notes": "ملاحظات",
     "phone": "الموبايل",
@@ -1034,6 +1035,17 @@
     "listSeparator": "، ",
     "selectionActions": "إجراءات على المتحدد",
     "notSet": "مش متحدد"
+  },
+  "dateField": {
+    "placeholder": "يوم‎/‎شهر‎/‎سنة",
+    "choose": "اختار التاريخ",
+    "open": "افتح التقويم",
+    "today": "النهارده",
+    "invalid": "اكتب التاريخ باليوم وبعده الشهر والسنة، زي 31/12/2026",
+    "tooEarly": "مينفعش تاريخ قبل {date}",
+    "tooLate": "مينفعش تاريخ بعد {date}",
+    "hour": "الساعة",
+    "minutes": "الدقايق"
   },
   "projectStatus": {
     "PLANNED": "لسه هيبدأ",

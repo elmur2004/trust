@@ -48,7 +48,7 @@ export async function portalGallery(ctx: Ctx, projectId: string, take = 500): Pr
   await assertPortalOpen(projectId);
   const rows = await db.mediaAsset.findMany({
     where: { projectId, kind: "PHOTO", visibility: "CLIENT_APPROVED", purgedAt: null },
-    select: { id: true, takenAt: true, caption: true, publication: { select: { caption: true } } },
+    select: { id: true, takenAt: true, publication: { select: { caption: true } } },
     orderBy: [{ takenAt: "desc" }, { id: "desc" }],
     take,
   });

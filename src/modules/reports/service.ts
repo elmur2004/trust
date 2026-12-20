@@ -7,7 +7,7 @@ import { assertCan, type Ctx } from "@/lib/auth/permissions";
 import { audit } from "@/lib/audit";
 import { db, type Tx } from "@/lib/db";
 import { Conflict, Forbidden, NotFound, Validation } from "@/lib/errors";
-import { addDays, asDbDate, cairoTimeToUtc, todayCairo, workDateOf } from "@/lib/time";
+import { addDays, asDbDate, cairoTimeToUtc, dmy, todayCairo, workDateOf } from "@/lib/time";
 import { notifyUsers } from "@/modules/notifications/service";
 import { getSettings } from "@/modules/settings/service";
 import { computeFlags, lockReportKey } from "./core";
@@ -292,7 +292,7 @@ export async function markMissing(now = new Date()) {
           await notifyUsers(tx, [s.userId], {
             type: "report.missing",
             title: "تقرير ناقص",
-            body: `مفيش تقرير يوم ${day(s.workDate)}`,
+            body: `مفيش تقرير يوم ${dmy(day(s.workDate))}`,
             url: "/field/report",
           });
         return n.count;

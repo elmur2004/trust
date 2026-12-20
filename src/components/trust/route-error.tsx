@@ -14,6 +14,7 @@ export function RouteError({ error, reset }: { error: Error & { digest?: string 
   return (
     <div role="alert" className="rounded-card bg-surface shadow-card">
       <EmptyState
+        as="h1"
         title={t("errors.INTERNAL")}
         body={error.digest ? <bdi className="text-xs text-ink-500">{error.digest}</bdi> : undefined}
         action={

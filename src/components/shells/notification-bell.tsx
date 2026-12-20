@@ -2,8 +2,9 @@
 /** The bell: unread count, a drawer with the latest rows, mark read; polls every 60 s and on focus. */
 import { Bell, CheckCheck } from "lucide-react";
 import Link from "next/link";
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { DateText } from "@/components/trust/date-text";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -14,7 +15,6 @@ type Status = "loading" | "ok" | "error";
 export function NotificationBell({ settingsHref }: { settingsHref: string }) {
   const t = useTranslations("notifications");
   const tc = useTranslations("common");
-  const locale = useLocale();
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<Status>("loading");
   const [data, setData] = useState<{ unread: number; items: Item[] }>({ unread: 0, items: [] });
@@ -53,11 +53,6 @@ export function NotificationBell({ settingsHref }: { settingsHref: string }) {
     }).catch(() => null);
     void load();
   };
-  const time = new Intl.DateTimeFormat(locale === "en" ? "en-GB" : "ar-EG-u-nu-latn", {
-    dateStyle: "short",
-    timeStyle: "short",
-    timeZone: "Africa/Cairo",
-  });
   return (
     <>
       <button
@@ -132,9 +127,7 @@ export function NotificationBell({ settingsHref }: { settingsHref: string }) {
                       <span className={`block ${n.read ? "text-ink-700" : "font-medium text-ink-900"}`}>{n.title}</span>
                     </span>
                     {n.body ? <span className="block text-sm text-ink-500">{n.body}</span> : null}
-                    <bdi dir="ltr" className="block text-xs text-ink-500">
-                      {time.format(new Date(n.at))}
-                    </bdi>
+                    <DateText value={n.at} time className="block text-xs text-ink-500" />
                   </>
                 );
                 return (

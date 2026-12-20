@@ -6,7 +6,7 @@ import { Card } from "@/components/ui/skeleton";
 import { LIST } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import { db } from "@/lib/db";
-import { asDbDate, todayCairo } from "@/lib/time";
+import { asDbDate, dmy, todayCairo } from "@/lib/time";
 import { FieldReport } from "@/modules/reports/components/field-report";
 import { ownMissing } from "@/modules/reports/repo";
 
@@ -37,7 +37,7 @@ export default async function FieldReportPage({ searchParams }: { searchParams: 
             return (
               <Button key={m.id} asChild variant="secondary" className="min-h-12 w-full justify-start">
                 <Link href={`/field/report?projectId=${m.project.id}&workDate=${d}`}>
-                  {t("writeLate", { date: d })} · {m.project.name}
+                  {t("writeLate", { date: dmy(d) })} · {m.project.name}
                 </Link>
               </Button>
             );

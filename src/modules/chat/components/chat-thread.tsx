@@ -6,9 +6,10 @@
  */
 import { ImagePlus, Lock, Pencil, Send, Trash2, WifiOff, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
+import { DateText } from "@/components/trust/date-text";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/input";
 import { formatEGP } from "@/lib/money";
@@ -63,13 +64,7 @@ export function ChatThread({
 }) {
   const t = useTranslations("chat");
   const te = useTranslations("errors");
-  const locale = useLocale();
   const router = useRouter();
-  const time = new Intl.DateTimeFormat(locale === "en" ? "en-GB" : "ar-EG-u-nu-latn", {
-    dateStyle: "short",
-    timeStyle: "short",
-    timeZone: "Africa/Cairo",
-  });
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [mode, setMode] = useState<"live" | "polling">("live");
   const [locked, setLocked] = useState(false);
@@ -261,7 +256,7 @@ export function ChatThread({
               )}
             >
               <p className={cn("text-xs", m.mine && !m.card ? "text-gold-200" : "text-ink-500")}>
-                {m.mine ? t("you") : (m.author ?? "")} · <bdi dir="ltr">{time.format(new Date(m.createdAt))}</bdi>
+                {m.mine ? t("you") : (m.author ?? "")} · <DateText value={m.createdAt} time />
                 {m.edited && !m.deleted ? ` · ${t("edited")}` : ""}
               </p>
               {m.deleted ? (

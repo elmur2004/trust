@@ -82,7 +82,7 @@ export function FieldPayslip({ p }: { p: OwnPayslipDTO }) {
     <div className="space-y-4">
       <Card className="bg-ink-950 text-cream">
         <p className="text-sm text-gold-200">{t("net")}</p>
-        <p className="font-display text-3xl">
+        <p className="font-display text-[min(1.875rem,8.5vw)]">
           <MoneyText value={p.net} />
         </p>
         <p className="mt-2 text-sm text-gold-200">

@@ -6,7 +6,7 @@
 import { Check, Download, EyeOff, Eye, Send, Undo2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
 import { InlineError } from "@/components/trust/inline-error";
@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Field, Textarea } from "@/components/ui/input";
 import { useActionRunner } from "@/lib/actions/use-action";
+import { dmy } from "@/lib/time";
 import { hideAction, publishAction, unhideAction, unpublishAction } from "../actions";
 
 export interface GalleryPhoto {
@@ -40,12 +41,7 @@ export function Gallery({
 }) {
   const t = useTranslations("gallery");
   const tc = useTranslations("common");
-  const locale = useLocale();
   const router = useRouter();
-  const fmt = new Intl.DateTimeFormat(locale === "en" ? "en-GB" : "ar-EG-u-nu-latn", {
-    dateStyle: "medium",
-    timeZone: "Africa/Cairo",
-  });
   const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const [publishing, setPublishing] = useState(false);
@@ -167,7 +163,7 @@ export function Gallery({
         <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           {photos.map((p, k) => {
             const on = picked.includes(p.id);
-            const date = p.takenAt ? fmt.format(new Date(p.takenAt)) : "";
+            const date = p.takenAt ? dmy(p.takenAt) : "";
             return (
               <li key={p.id} className="relative">
                 {selecting ? (

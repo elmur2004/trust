@@ -9,6 +9,7 @@ import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Button } from "@/components/ui/button";
+import { DateInput } from "@/components/ui/date-input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import type { ActionResult } from "@/lib/actions/define-action";
@@ -129,14 +130,12 @@ export function RecordPaymentButton({
               />
             </Field>
             <Field id="pay-date" label={t("date")}>
-              <Input
+              <DateInput
                 id="pay-date"
-                type="date"
-                dir="ltr"
                 max={today}
                 required
                 value={f.receivedAt}
-                onChange={(e) => setF({ ...f, receivedAt: e.target.value })}
+                onValueChange={(v) => setF({ ...f, receivedAt: v })}
               />
             </Field>
             <div className="sm:col-span-2">

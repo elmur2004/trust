@@ -14,6 +14,7 @@ import { StatusChip } from "@/components/trust/status-chip";
 import { RowLink, Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { DateTimeInput } from "@/components/ui/date-input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Sheet } from "@/components/ui/sheet";
@@ -100,7 +101,7 @@ export function ClientProfileScreen({
         <div className="flex flex-wrap gap-2">
           {canManage ? (
             <>
-              <Button variant="secondary" onClick={() => setDlg({ kind: "note" })}>
+              <Button variant="secondary" wrap onClick={() => setDlg({ kind: "note" })}>
                 <StickyNote aria-hidden />
                 {t("addNote")}
               </Button>
@@ -481,15 +482,15 @@ function ProfileDialog({
             <Field id="n-text" label={t("fields.nextAction")}>
               <Input id="n-text" name="nextAction" required autoFocus />
             </Field>
-            <Field id="n-at" label={tc("date")}>
-              <Input id="n-at" name="nextActionAt" type="datetime-local" required />
+            <Field id="n-at" label={tc("dateTime")}>
+              <DateTimeInput id="n-at" name="nextActionAt" label={tc("dateTime")} />
             </Field>
           </>
         ) : null}
         {dlg.kind === "visit" ? (
           <>
-            <Field id="v-at" label={tc("date")}>
-              <Input id="v-at" name="scheduledAt" type="datetime-local" required autoFocus />
+            <Field id="v-at" label={tc("dateTime")}>
+              <DateTimeInput id="v-at" name="scheduledAt" label={tc("dateTime")} autoFocus />
             </Field>
             <Field id="v-eng" label={t("visit.engineer")}>
               <NativeSelect id="v-eng" name="engineerId" defaultValue="">

@@ -11,12 +11,14 @@ import { MoneyText, QtyText } from "@/components/trust/money-text";
 import { PdfButton } from "@/components/trust/pdf-open";
 import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { Button } from "@/components/ui/button";
+import { DateInput } from "@/components/ui/date-input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Card } from "@/components/ui/skeleton";
 import type { ActionResult } from "@/lib/actions/define-action";
 import { useErrorText } from "@/lib/actions/use-action";
 import { normalizeNumberInput } from "@/lib/digits";
+import { dmy } from "@/lib/time";
 import {
   addQuotationLineAction,
   deleteQuotationLineAction,
@@ -91,7 +93,7 @@ export function QuotationEditor({
             <Link href={`/clients/${q.client.id}`} className="tap-area hover:underline">
               {q.client.name}
             </Link>
-            {q.validUntil ? <span className="tabular">· {t("validUntil", { date: q.validUntil })}</span> : null}
+            {q.validUntil ? <span className="tabular">· {t("validUntil", { date: dmy(q.validUntil) })}</span> : null}
             {q.replacedBy ? (
               <Link href={`/quotations/${q.replacedBy.id}`} className="text-gold-700 underline">
                 {t("replacedBy", { number: q.replacedBy.number })}
@@ -394,7 +396,7 @@ function HeaderForm({
           <Input id="qh-reason" name="discountReason" defaultValue={q.discountReason ?? ""} />
         </Field>
         <Field id="qh-valid" label={t("validUntilLabel")}>
-          <Input id="qh-valid" name="validUntil" type="date" defaultValue={q.validUntil ?? ""} />
+          <DateInput id="qh-valid" name="validUntil" defaultValue={q.validUntil ?? ""} />
         </Field>
         <Field id="qh-terms" label={t("terms")} className="sm:col-span-2">
           <Textarea id="qh-terms" name="terms" defaultValue={q.terms ?? ""} />

@@ -11,6 +11,7 @@ import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { SearchBox, SelectFilter, FilterBar, ListEmpty } from "@/components/trust/url-filters";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { DateInput } from "@/components/ui/date-input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/skeleton";
@@ -240,7 +241,7 @@ function RateDialog({
             />
           </Field>
           <Field id="r-from" label={t("effectiveFrom")}>
-            <Input id="r-from" name="effectiveFrom" type="date" defaultValue={today()} required />
+            <DateInput id="r-from" name="effectiveFrom" defaultValue={today()} required />
           </Field>
         </div>
         <InlineError error={error} />

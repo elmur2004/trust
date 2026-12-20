@@ -4,9 +4,10 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useState, useTransition } from "react";
 import { EmptyState } from "@/components/trust/empty-state";
-import { DateText } from "@/components/trust/date-text";
 import { Button } from "@/components/ui/button";
+import { DateInput } from "@/components/ui/date-input";
 import { Input, NativeSelect } from "@/components/ui/input";
+import { addDays } from "@/lib/time";
 import { cn } from "@/lib/utils";
 
 /** Updates one or more search params (page resets to 1 unless set). Server pages re-render from the URL. */
@@ -225,24 +226,24 @@ export function DateParam({
   nextLabel: string;
 }) {
   const { set, pending } = useUrlParams();
-  const shift = (n: number) => {
-    const d = new Date(`${value}T00:00:00Z`);
-    d.setUTCDate(d.getUTCDate() + n);
-    set({ [param]: d.toISOString().slice(0, 10) });
-  };
+  const locale = useLocale();
+  const weekday = new Intl.DateTimeFormat(locale === "en" ? "en-GB" : "ar-EG", {
+    weekday: "long",
+    timeZone: "UTC",
+  }).format(new Date(`${value}T00:00:00Z`));
+  const shift = (n: number) => set({ [param]: addDays(value, n) });
   return (
     <div className="flex flex-wrap items-center gap-1" aria-busy={pending}>
-      <DateText value={value} weekday className="me-2 text-sm font-medium text-ink-900" />
+      <p className="me-2 text-sm font-medium text-ink-900">{weekday}</p>
       <Button size="icon" variant="ghost" aria-label={prevLabel} onClick={() => shift(-1)}>
         <ChevronRight aria-hidden className="ltr:rotate-180" />
       </Button>
-      <Input
-        type="date"
-        dir="ltr"
+      <DateInput
         aria-label={label}
+        required
         className="w-40"
         value={value}
-        onChange={(e) => e.target.value && set({ [param]: e.target.value })}
+        onValueChange={(v) => v && set({ [param]: v })}
       />
       <Button size="icon" variant="ghost" aria-label={nextLabel} onClick={() => shift(1)}>
         <ChevronLeft aria-hidden className="ltr:rotate-180" />

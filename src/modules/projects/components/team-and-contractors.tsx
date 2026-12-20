@@ -12,6 +12,7 @@ import { MoneyText } from "@/components/trust/money-text";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { Button } from "@/components/ui/button";
+import { DateInput } from "@/components/ui/date-input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Card } from "@/components/ui/skeleton";
@@ -509,12 +510,7 @@ function AssignDialog({
             </Field>
           )}
           <Field id="as-start" label={t("startedAt")}>
-            <Input
-              id="as-start"
-              type="date"
-              value={f.startedAt}
-              onChange={(e) => setF({ ...f, startedAt: e.target.value })}
-            />
+            <DateInput id="as-start" value={f.startedAt} onValueChange={(v) => setF({ ...f, startedAt: v })} />
           </Field>
           <Field id="as-note" label={t("note")}>
             <Textarea
@@ -625,13 +621,7 @@ function PayDialog({
             </Field>
           </div>
           <Field id="py-date" label={t("paidAt")}>
-            <Input
-              id="py-date"
-              type="date"
-              required
-              value={f.paidAt}
-              onChange={(e) => setF({ ...f, paidAt: e.target.value })}
-            />
+            <DateInput id="py-date" required value={f.paidAt} onValueChange={(v) => setF({ ...f, paidAt: v })} />
           </Field>
           <Field id="py-note" label={t("note")}>
             <Input id="py-note" value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} maxLength={500} />

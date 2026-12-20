@@ -34,26 +34,36 @@ export const buttonVariants = cva(
   },
 );
 
+const WRAP = "h-auto min-h-10 max-w-full py-1.5 whitespace-normal pointer-coarse:h-auto pointer-coarse:min-h-11";
+
 export interface ButtonProps extends ComponentProps<"button">, VariantProps<typeof buttonVariants> {
   asChild?: boolean;
   loading?: boolean;
+  /** A long label in a narrow card may take two lines (phones with enlarged text) instead of running out of it. */
+  wrap?: boolean;
 }
 
-export function Button({ className, variant, size, asChild, loading, disabled, children, ...props }: ButtonProps) {
+export function Button({
+  className,
+  variant,
+  size,
+  asChild,
+  loading,
+  wrap,
+  disabled,
+  children,
+  ...props
+}: ButtonProps) {
+  const classes = cn(buttonVariants({ variant, size }), wrap && WRAP, className);
   if (asChild)
     // Slot needs exactly one element child (no spinner sibling)
     return (
-      <Slot.Root className={cn(buttonVariants({ variant, size }), className)} {...props}>
+      <Slot.Root className={classes} {...props}>
         {children}
       </Slot.Root>
     );
   return (
-    <button
-      className={cn(buttonVariants({ variant, size }), className)}
-      disabled={disabled || loading}
-      aria-busy={loading || undefined}
-      {...props}
-    >
+    <button className={classes} disabled={disabled || loading} aria-busy={loading || undefined} {...props}>
       {loading ? (
         <>
           {/* the label keeps its space (and its accessible name), so the button never changes size while it works */}

@@ -9,6 +9,7 @@ export default async function NotFound() {
     <main className="grid min-h-dvh place-items-center p-4">
       <div className="w-full max-w-md rounded-card bg-surface shadow-card">
         <EmptyState
+          as="h1"
           title={t("errors.NOT_FOUND")}
           action={
             <Link href="/" className={buttonVariants({ variant: "secondary" })}>

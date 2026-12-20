@@ -30,7 +30,12 @@ export function SumRow({
       )}
     >
       <dt className={strong || total ? "font-medium text-ink-900" : "text-ink-500"}>{label}</dt>
-      <dd className={cn("tabular ltr:text-end rtl:text-start", (strong || total) && "font-medium text-ink-900")}>
+      <dd
+        className={cn(
+          "text-[min(1em,4.5vw)] tabular ltr:text-end rtl:text-start",
+          (strong || total) && "font-medium text-ink-900",
+        )}
+      >
         {children}
       </dd>
     </div>

@@ -24,7 +24,7 @@ export default async function ProjectTasksPage({ params }: { params: Promise<{ i
   return (
     <div className="grid gap-4 lg:grid-cols-3">
       <Card className="space-y-2 lg:col-span-2">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="font-display text-lg text-ink-900">{t("openProjectTasks")}</h2>
             <p className="text-sm text-ink-500">{t("range")}</p>

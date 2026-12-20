@@ -12,6 +12,7 @@ import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
 import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { Button } from "@/components/ui/button";
+import { DateInput } from "@/components/ui/date-input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import {
@@ -370,10 +371,14 @@ function EditSheet({
             </Field>
             <div className="grid grid-cols-2 gap-3">
               <Field id="pe-start" label={tp("startDate")}>
-                <Input id="pe-start" type="date" value={f.startDate} onChange={set("startDate")} />
+                <DateInput id="pe-start" value={f.startDate} onValueChange={(v) => setF({ ...f, startDate: v })} />
               </Field>
               <Field id="pe-end" label={tp("plannedEndDate")}>
-                <Input id="pe-end" type="date" value={f.plannedEndDate} onChange={set("plannedEndDate")} />
+                <DateInput
+                  id="pe-end"
+                  value={f.plannedEndDate}
+                  onValueChange={(v) => setF({ ...f, plannedEndDate: v })}
+                />
               </Field>
             </div>
             <InlineError error={error} />

@@ -1,4 +1,4 @@
-import type { ComponentProps } from "react";
+import { cloneElement, type ComponentProps, isValidElement } from "react";
 import { cn } from "@/lib/utils";
 
 export const controlClass =
@@ -20,7 +20,7 @@ export function Label({ className, ...props }: ComponentProps<"label">) {
   return <label className={cn("block text-sm font-medium text-ink-900", className)} {...props} />;
 }
 
-/** Label above, helper below, inline Arabic error (design system §7 Forms). */
+/** Label above, helper below, inline Arabic error (design system §7 Forms). The helper or error is read out with the control. */
 export function Field({
   id,
   label,
@@ -36,10 +36,15 @@ export function Field({
   children: React.ReactNode;
   className?: string;
 }) {
+  const help = error ? `${id}-error` : hint ? `${id}-hint` : undefined;
+  const control =
+    help && isValidElement<{ id?: string; "aria-describedby"?: string }>(children) && children.props.id === id
+      ? cloneElement(children, { "aria-describedby": children.props["aria-describedby"] ?? help })
+      : children;
   return (
     <div className={cn("space-y-1.5", className)}>
       <Label htmlFor={id}>{label}</Label>
-      {children}
+      {control}
       {error ? (
         <p id={`${id}-error`} role="alert" className="text-sm text-danger-600">
           {error}

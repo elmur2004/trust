@@ -118,7 +118,7 @@ export function PayslipLines({ p, editable }: { p: PayslipDetailDTO; editable: b
       ))}
       <div className="flex flex-wrap items-center justify-between gap-x-3 rounded-card px-4 py-4 text-ink-950 bg-gold-gradient">
         <span className="font-display text-lg">{t("net")}</span>
-        <MoneyText value={p.net} tone="inherit" className="font-display text-2xl" />
+        <MoneyText value={p.net} tone="inherit" className="font-display text-[min(1.5rem,7vw)]" />
       </div>
       {dialog === "line" ? (
         <ManualLineDialog

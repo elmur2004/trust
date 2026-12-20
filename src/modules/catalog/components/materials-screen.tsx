@@ -14,6 +14,7 @@ import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { SearchBox, useUrlParams, FilterBar, ListEmpty } from "@/components/trust/url-filters";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { DateInput } from "@/components/ui/date-input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Field, Input, NativeSelect } from "@/components/ui/input";
 import { Sheet, SheetBody, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -542,7 +543,7 @@ function PriceDialog({
             </NativeSelect>
           </Field>
           <Field id="p-from" label={t("effectiveFrom")}>
-            <Input id="p-from" name="effectiveFrom" type="date" defaultValue={today()} required />
+            <DateInput id="p-from" name="effectiveFrom" defaultValue={today()} required />
           </Field>
         </div>
         <InlineError error={error} />
@@ -623,7 +624,7 @@ export function BulkDialog({
             />
           </Field>
           <Field id="b-from" label={t("effectiveFrom")}>
-            <Input id="b-from" name="effectiveFrom" type="date" defaultValue={today()} required />
+            <DateInput id="b-from" name="effectiveFrom" defaultValue={today()} required />
           </Field>
           <Field id="b-region" label={t("region")}>
             <NativeSelect id="b-region" name="regionId" defaultValue="">

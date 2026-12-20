@@ -24,7 +24,7 @@ const TONE = { PENDING: "warning", APPROVED: "success", REJECTED: "danger", CANC
 export function TxLine({ tx, children }: { tx: CustodyTxDTO; children?: React.ReactNode }) {
   const t = useTranslations("custody");
   return (
-    <div className="flex items-start gap-3">
+    <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
       {tx.photoId ? (
         <a href={`/api/media/${tx.photoId}`} target="_blank" rel="noreferrer" aria-label={t("photo")}>
           {/* eslint-disable-next-line @next/next/no-img-element -- authenticated media route */}
@@ -36,7 +36,7 @@ export function TxLine({ tx, children }: { tx: CustodyTxDTO; children?: React.Re
           />
         </a>
       ) : null}
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 basis-22">
         <p className="font-medium text-ink-900">
           {t(`types.${tx.type}`)}
           {tx.category ? ` · ${tx.category}` : ""}
@@ -89,7 +89,9 @@ export function CustodySheet({
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-sm text-ink-500">{t("balance")}</p>
-          <p className={`font-display text-3xl ${isNegativeMoney(balance) ? "text-danger-600" : "text-ink-900"}`}>
+          <p
+            className={`font-display text-[min(1.875rem,9vw)] ${isNegativeMoney(balance) ? "text-danger-600" : "text-ink-900"}`}
+          >
             <MoneyText value={balance} />
           </p>
           {isNegativeMoney(balance) ? <p className="text-xs text-danger-600">{t("owed")}</p> : null}
@@ -129,6 +131,7 @@ export function CustodySheet({
               <Button
                 size="sm"
                 variant="tonal"
+                wrap
                 disabled={!picked.length || busy}
                 onClick={() =>
                   run(
@@ -143,6 +146,7 @@ export function CustodySheet({
               <Button
                 size="sm"
                 variant="quiet-danger"
+                wrap
                 className="ms-2"
                 disabled={!picked.length}
                 onClick={() => setDialog("reject")}

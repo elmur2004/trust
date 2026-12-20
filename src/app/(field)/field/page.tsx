@@ -85,11 +85,11 @@ export default async function FieldToday() {
             <ul className="space-y-2">
               {projects.map((p) => (
                 <li key={p.id}>
-                  <Card className="flex min-h-14 items-center gap-3 p-4" data-testid={`project-${p.code}`}>
+                  <Card className="flex min-h-14 flex-wrap items-center gap-3 p-4" data-testid={`project-${p.code}`}>
                     <span className="grid size-10 shrink-0 place-items-center rounded-full bg-gold-50 text-gold-700">
                       <MapPin className="size-5" aria-hidden />
                     </span>
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 flex-1 basis-24">
                       <p className="truncate font-medium text-ink-900">{p.name}</p>
                       <p className="truncate text-xs text-ink-500">{p.address ?? p.regionName ?? p.code}</p>
                     </div>
