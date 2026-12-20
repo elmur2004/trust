@@ -8,9 +8,16 @@ export function toLatinDigits(input: string): string {
     .replace(EXTENDED_ARABIC_INDIC, (d) => String(d.charCodeAt(0) - 0x06f0));
 }
 
-/** "١٬٢٥٠٫٥" / "1,250.5" → "1250.5": Latin digits, Arabic decimal mark → ".", thousands separators removed. */
+const GROUPED = /^[+-]?[1-9]\d{0,2}(?:[,\u066C]\d{3})+(?:\.\d*)?%?$/;
+
+/**
+ * "١٬٢٥٠٫٥" / "1,250.5" → "1250.5": Latin digits, Arabic decimal mark → ".", thousands separators removed.
+ * A comma is a thousands separator only where it splits whole groups of three. Anything else ("12,5" typed for
+ * twelve and a half) is left as typed, so the number check refuses it instead of reading ten times the amount.
+ */
 export function normalizeNumberInput(input: string): string {
-  return toLatinDigits(input.trim())
+  const s = toLatinDigits(input.trim())
     .replace(/\u066B/g, ".")
-    .replace(/[,\u066C\s\u200e\u200f]/g, "");
+    .replace(/[\s\u200e\u200f]/g, "");
+  return GROUPED.test(s) ? s.replace(/[,\u066C]/g, "") : s;
 }

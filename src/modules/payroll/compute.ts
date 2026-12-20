@@ -49,7 +49,15 @@ export interface PayslipInputs {
   salaries: { effectiveFrom: string; base: string; allowances: string }[];
   schedule: { startTime: string; endTime: string; weekendDays: number[] } | null;
   holidays: string[];
-  days: { id: string; workDate: string; lateMinutes: number; earlyLeaveMinutes: number; overtimeMinutes: number }[];
+  days: {
+    id: string;
+    workDate: string;
+    lateMinutes: number;
+    earlyLeaveMinutes: number;
+    overtimeMinutes: number;
+    /** The day as it stands now shows the employee at work (sessions or punches), whatever an older exception says. */
+    present?: boolean;
+  }[];
   exceptions: {
     id: string;
     workDate: string;
@@ -94,7 +102,9 @@ export type Anomaly =
   | "NO_ACCOUNT"
   | "NEW_HIRE"
   | "SALARY_CHANGE"
-  | "LEAVE_AND_ABSENCE";
+  | "LEAVE_AND_ABSENCE"
+  | "ABSENCE_NOT_A_WORK_DAY"
+  | "ABSENCE_BUT_PRESENT";
 
 export interface ComputedPayslip {
   lines: ComputedLine[];
@@ -270,7 +280,12 @@ export function computePayslip(i: PayslipInputs, policy: Policy): ComputedPaysli
     for (const e of confirmed("ABSENCE"))
       if (leaveDays.has(e.workDate)) {
         if (!unpaidByDate.has(e.workDate)) anomalies.add("LEAVE_AND_ABSENCE");
-      } else
+      }
+      // what is known today wins over the day the absence was confirmed: a holiday entered later (Eid), a weekend,
+      // or punches that arrived with a later export. Nothing is deducted; the payslip is flagged for a look.
+      else if (!isWorkDay(e.workDate)) anomalies.add("ABSENCE_NOT_A_WORK_DAY");
+      else if (dayOf(e.workDate)?.present) anomalies.add("ABSENCE_BUT_PRESENT");
+      else
         deduct(
           `ABSENCE:${e.id}`,
           "ABSENCE",

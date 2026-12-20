@@ -140,7 +140,9 @@ describe("payroll runs (real Postgres)", () => {
       },
     });
     await exception(engEmp, d(5), "LATE_ARRIVAL", true);
-    const absence = await exception(engEmp, d(6), "ABSENCE", false); // still open
+    // the month is picked at random: an absence only counts on a working day, so not on its Friday
+    const absent = [6, 8].map(d).find((x) => new Date(`${x}T00:00:00Z`).getUTCDay() !== 5)!;
+    const absence = await exception(engEmp, absent, "ABSENCE", false); // still open
     await db.dailyReport.create({
       data: { projectId, authorId: eng.userId, workDate: asDbDate(d(7)), status: "MISSING" },
     });
@@ -426,5 +428,20 @@ describe("payroll runs (real Postgres)", () => {
     expect((await db.custodyAccount.findUniqueOrThrow({ where: { employeeId: engEmp } })).balance.toFixed(2)).toBe(
       "0.00",
     );
+  });
+
+  it("a month that has not ended cannot be approved: its last days would freeze before anyone is marked on them", async () => {
+    const today = new Date();
+    const y = today.getUTCFullYear();
+    const m = today.getUTCMonth() + 1;
+    const open = (await createRun(acc, { year: y, month: m })).runId;
+    await computeRun(acc, { runId: open });
+    await accountantReview(acc, { runId: open });
+    await managerReview(mgr, { runId: open });
+    expect((await status(ownerApprove(owner, { runId: open }))).code).toBe("PAYROLL_PERIOD_OPEN");
+    expect((await db.payrollRun.findUniqueOrThrow({ where: { id: open } })).status).toBe("MANAGER_REVIEWED");
+    // the day after the period ends it goes through
+    const after = new Date(Date.UTC(y, m, 1, 12));
+    expect((await ownerApprove(owner, { runId: open }, after)).status).toBe("DISPUTE_WINDOW");
   });
 });

@@ -43,11 +43,15 @@ export async function requestOvertime(ctx: Ctx, raw: unknown) {
     where: { employeeId_workDate: { employeeId: emp.id, workDate: asDbDate(i.workDate) } },
     select: { lastOut: true },
   });
-  // someone with the app checks out: overtime without a real check-out that day (none, or closed by the system)
-  // cannot be verified
+  // someone with the app checks out: overtime without a real check-out that day (none, or closed by the system
+  // or by a manager afterwards) cannot be verified
   const autoClosed = emp.userId
     ? await db.attendanceSession.count({
-        where: { userId: emp.userId, workDate: asDbDate(i.workDate), autoClosed: true },
+        where: {
+          userId: emp.userId,
+          workDate: asDbDate(i.workDate),
+          OR: [{ autoClosed: true }, { closedById: { not: null } }],
+        },
       })
     : 0;
   if (emp.userId && (!day?.lastOut || autoClosed > 0))

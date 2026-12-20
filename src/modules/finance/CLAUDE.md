@@ -6,7 +6,7 @@ Spec: `docs/modules/09-custody-finance-portal.md` (Client finance, Portal lock);
   - `service.ts`: from a quotation (phase 3); issue (number from `nextNumber`, this year, no future date, bill-to snapshot); draft edit/delete.
   - `payments.ts`: `createMilestoneInvoice` (one live invoice per milestone), `createManualInvoice`, `voidInvoice` (no live payments, no active lock showing it; reason).
 - Payments (`payments.ts`):
-  - `recordPayment`: owner/accountant; idempotent by clientMutationId. Explicit split or oldest due first; the remainder stays as credit. `applyAllocations` releases locks whose invoice becomes PAID. Posts a `payment_received` card. After the commit it re-evaluates the lock rules.
+  - `recordPayment`: owner/accountant; idempotent by clientMutationId. Explicit split, or the invoice an active portal lock shows first and then oldest due first; the remainder stays as credit (`allocateCredit` may put it back on an invoice the same payment already paid part of: allocation rows are insert-only and a pair may repeat). `applyAllocations` releases locks whose invoice becomes PAID. Posts a `payment_received` card. After the commit it re-evaluates the lock rules.
   - `allocateCredit`; `voidPayment` (a reason; reopens the invoices; never re-locks).
 - **Lock order**: payment → invoices (sorted, FOR UPDATE) → portal locks → chat card → `nextNumber`. The DB caps allocations at each invoice's open amount (`payment_allocation_invoice_cap`).
 - Lock engine (`lock.ts`):

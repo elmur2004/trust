@@ -2846,7 +2846,9 @@
       "NO_ACCOUNT": "No system account",
       "NEW_HIRE": "Hired this month",
       "SALARY_CHANGE": "Salary changed this month",
-      "LEAVE_AND_ABSENCE": "Absence on a leave day"
+      "LEAVE_AND_ABSENCE": "Absence on a leave day",
+      "ABSENCE_NOT_A_WORK_DAY": "Confirmed absence on a holiday or weekend (not deducted)",
+      "ABSENCE_BUT_PRESENT": "Confirmed absence on a day the employee was present (not deducted)"
     },
     "rules": {
       "BASE": "Base",

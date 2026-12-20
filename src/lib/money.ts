@@ -164,16 +164,28 @@ export function estimateMargin(
   return { cost: round2(cost), margin, marginPct };
 }
 
-/** Splits a total by percentages (2 dp each); the last share absorbs the rounding remainder so Σ = total. */
+/**
+ * Splits a total by percentages (2 dp each) so that Σ = total: the last share that has a percentage carries the
+ * rounding of the others (a 0 % term stays 0). No share is ever negative: on a total of a few piastres the carried
+ * rounding can be more than the share itself, and then it is taken back from the largest shares.
+ */
 export function splitByPercents(total: DecimalLike, pcts: DecimalLike[]): Decimal[] {
   const t = D(total);
-  const out: Decimal[] = [];
-  let acc = ZERO;
-  pcts.forEach((p, i) => {
-    const share = i === pcts.length - 1 ? t.minus(acc) : round2(t.times(D(p)).div(100));
-    acc = acc.plus(share);
-    out.push(share);
-  });
+  const out = pcts.map((p) => round2(t.times(D(p)).div(100)));
+  if (out.length === 0) return out;
+  let last = out.length - 1;
+  while (last > 0 && D(pcts[last]!).isZero()) last--;
+  out[last] = t.minus(sum(out.filter((_, k) => k !== last)));
+  const piastre = new Decimal("0.01");
+  while (out[last]!.isNegative() && !t.isNegative()) {
+    let donor = -1;
+    out.forEach((s, k) => {
+      if (k !== last && s.gt(0) && (donor === -1 || s.gt(out[donor]!))) donor = k;
+    });
+    if (donor === -1) break;
+    out[donor] = out[donor]!.minus(piastre);
+    out[last] = out[last]!.plus(piastre);
+  }
   return out;
 }
 
@@ -275,7 +287,10 @@ export function changeOrderTotals(
   return { lineTotals, subtotal, supervisionAmount, total: round2(subtotal.plus(supervisionAmount)) };
 }
 
-/** Base-unit cost per material of a BOM (Σ qty × price / Σ qty over the version's lines), 4 dp. */
+/**
+ * Base-unit cost per material of a BOM, 4 dp: Σ qty × price / Σ qty over the lines whose materials the company
+ * buys. A material that only the client supplies costs 0 (Q11).
+ */
 export function bomUnitCosts(
   lines: { qty: DecimalLike; clientSuppliedMaterials?: boolean; components: ComponentInput[] }[],
 ): Map<string, Decimal> {
@@ -286,9 +301,11 @@ export function bomUnitCosts(
       const q = D(l.qty)
         .times(D(c.qtyPerUnit))
         .times(ONE.plus(D(c.wastePct).div(100)));
-      qty.set(c.materialId, (qty.get(c.materialId) ?? ZERO).plus(q));
-      const price = l.clientSuppliedMaterials ? ZERO : D(c.unitPrice);
-      cost.set(c.materialId, (cost.get(c.materialId) ?? ZERO).plus(q.times(price)));
+      if (!qty.has(c.materialId)) qty.set(c.materialId, ZERO);
+      // what the client brings is not bought: it has no say in what the bought quantity costs per unit
+      if (l.clientSuppliedMaterials) continue;
+      qty.set(c.materialId, qty.get(c.materialId)!.plus(q));
+      cost.set(c.materialId, (cost.get(c.materialId) ?? ZERO).plus(q.times(D(c.unitPrice))));
     }
   }
   const out = new Map<string, Decimal>();
@@ -322,9 +339,33 @@ export const outflowValue = (qtyBase: DecimalLike, onHand: DecimalLike, value: D
   return round2(D(value).times(D(qtyBase)).div(D(onHand)));
 };
 
-/** Value of an inflow priced at the current moving average (worker returns, count adjustments); 0 when empty. */
+/** Value of an inflow priced at the current moving average (count adjustments); 0 when empty. */
 export const valueAtAverage = (qtyBase: DecimalLike, onHand: DecimalLike, value: DecimalLike) =>
   D(onHand).isZero() ? ZERO : round2(D(value).times(D(qtyBase)).div(D(onHand)));
+
+/** A part's share of an amount, by quantity (2 dp): amount × part / whole; all of it when the part is the whole. */
+export const shareByQty = (partQty: DecimalLike, wholeQty: DecimalLike, amount: DecimalLike) =>
+  D(wholeQty).lte(D(partQty)) ? round2(amount) : round2(D(amount).times(D(partQty)).div(D(wholeQty)));
+
+/**
+ * Value of what a worker brings back: its share of what is out with workers (issued − returned, at the value it
+ * left the store for), and all that is left of it when everything out comes back, so no piastre stays behind.
+ * The store's own average cannot say this: the store may be empty (everything was issued in the morning), or hold
+ * a few grams whose value is mostly rounding. When nothing is known to be out, or it left without a value, and
+ * for anything beyond what is out, `unitCost` is used (the store's average, else what its receipts cost).
+ */
+export function workerReturnValue(
+  qtyBase: DecimalLike,
+  out: { qty: DecimalLike; value: DecimalLike },
+  unitCost: DecimalLike,
+) {
+  const q = D(qtyBase);
+  const outQty = D(out.qty);
+  const outValue = D(out.value);
+  if (!outQty.gt(0) || !outValue.gt(0)) return costAt(q, unitCost);
+  if (q.lte(outQty)) return shareByQty(q, outQty, outValue);
+  return round2(outValue.plus(q.minus(outQty).times(D(unitCost))));
+}
 
 /** Stock value after a change: never below zero, and zero once nothing is on hand. */
 export const nextStockValue = (value: DecimalLike, delta: DecimalLike, onHandAfter: DecimalLike) => {
@@ -401,16 +442,19 @@ export const itemProgressPct = (doneQtys: DecimalLike[], lineQty: DecimalLike) =
 
 /** Day rate = base salary ÷ the policy's days per month, 4 dp (allowances are not part of it). */
 export const dayRate = (base: DecimalLike, daysPerMonth: number) => round4(D(base).div(daysPerMonth));
-/** Hourly rate = day rate ÷ scheduled minutes × 60, 4 dp. */
+/**
+ * Hourly rate = day rate ÷ scheduled minutes × 60, 4 dp. Multiplied first and divided once: a division in the middle
+ * is cut at 34 digits, and what is lost there can turn an exact half (…5) into …4999, which rounds the wrong way.
+ */
 export const hourlyRate = (rate: DecimalLike, scheduledMinutes: number) =>
-  round4(D(rate).div(scheduledMinutes).times(60));
+  round4(D(rate).times(60).div(scheduledMinutes));
 /** Overtime per hour = base ÷ days per month ÷ scheduled minutes × 60 × multiplier, rounded once to 4 dp. */
 export const overtimeRate = (
   base: DecimalLike,
   daysPerMonth: number,
   scheduledMinutes: number,
   multiplier: DecimalLike,
-) => round4(D(base).div(daysPerMonth).div(scheduledMinutes).times(60).times(D(multiplier)));
+) => round4(D(base).times(60).times(D(multiplier)).div(new Decimal(daysPerMonth).times(scheduledMinutes)));
 /** One payslip line: qty × rate, rounded per line (totals are sums of rounded lines). */
 export const lineAmount = (qty: DecimalLike, rate: DecimalLike) => round2(D(qty).times(D(rate)));
 /** A salary for part of a period: the daily share (4 dp) × the days; the whole period is exactly the amount. */

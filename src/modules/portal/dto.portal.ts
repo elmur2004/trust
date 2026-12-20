@@ -2,7 +2,7 @@
  * Portal DTOs: explicit whitelists, never object spread (CLAUDE.md "Authz in depth"). Anything not listed here
  * — costs, labour, contractors, margins, supervision %, internal notes, GPS fences — never reaches a client.
  */
-import { D, invoiceOpenAmount, round2 } from "@/lib/money";
+import { D, invoiceOpenAmount, round2, sum } from "@/lib/money";
 
 export interface PortalProjectDTO {
   id: string;
@@ -150,16 +150,17 @@ export interface PortalPaymentDTO {
 export function toPortalPayment(p: {
   id: string;
   receivedAt: Date;
-  amount: { toString(): string };
   method: string;
-  allocations: { invoice: { number: string | null } }[];
+  /** The payment's allocations to this project's invoices only. */
+  allocations: { amount: { toString(): string }; invoice: { number: string | null } }[];
 }): PortalPaymentDTO {
   return {
     id: p.id,
     date: p.receivedAt.toISOString().slice(0, 10),
-    amount: money(p.amount)!,
+    // this project's share: one payment can cover invoices of several projects of the same client
+    amount: money(sum(p.allocations.map((a) => a.amount.toString())))!,
     method: p.method,
-    invoices: p.allocations.map((a) => a.invoice.number ?? "").filter(Boolean),
+    invoices: [...new Set(p.allocations.map((a) => a.invoice.number ?? "").filter(Boolean))],
   };
 }
 

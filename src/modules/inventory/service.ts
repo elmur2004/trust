@@ -24,6 +24,7 @@ import { notifyUsers } from "@/modules/notifications/service";
 import {
   applyToBalance,
   assertProjectAcceptsMovement,
+  costBasis,
   movementValue,
   lockBalance,
   lockIncoming,
@@ -174,7 +175,9 @@ async function postInTx(tx: Tx, ctx: Ctx, i: ReturnType<typeof movementInput.par
       costNote = "تكلفة تقديرية من المقايسة";
     }
   }
-  const totalCost = movementValue(type, qtyBase, bal, ownCost);
+  const basis =
+    type === "RETURN_FROM_WORKER" || type === "ADJUST_IN" ? await costBasis(tx, storeId, i.materialId) : undefined;
+  const totalCost = movementValue(type, qtyBase, bal, ownCost, basis);
   const unitCost =
     totalCost === null
       ? null
@@ -227,7 +230,7 @@ async function postInTx(tx: Tx, ctx: Ctx, i: ReturnType<typeof movementInput.par
       data: {
         movementId: m.id,
         overQty: over,
-        overCost: overCostOf(over, plan?.plannedUnitCost ?? null),
+        overCost: overCostOf(over, plan?.plannedUnitCost ?? null, { totalCost, qtyBase }),
         reason: i.varianceReason!,
       },
       select: { id: true, overCost: true },
@@ -422,7 +425,7 @@ export async function confirmTransferIn(ctx: Ctx, raw: { movementId: string; var
         data: {
           movementId: m.id,
           overQty: over,
-          overCost: overCostOf(over, plan?.plannedUnitCost ?? null),
+          overCost: overCostOf(over, plan?.plannedUnitCost ?? null, { totalCost: m.totalCost, qtyBase: m.qtyBase }),
           reason: i.varianceReason,
         },
         select: { id: true, overCost: true },

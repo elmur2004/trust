@@ -20,7 +20,11 @@ import {
   toBaseQty,
   nextStockValue,
   outflowValue,
+  qtyBalance,
+  shareByQty,
   valueAtAverage,
+  weightedUnitCost,
+  workerReturnValue,
   ZERO,
   type Decimal,
   type DecimalLike,
@@ -164,14 +168,60 @@ export async function costEntry(
 
 /**
  * Value of a movement against the locked balance, decided before the row is written: outflows take the moving
- * average (all of it when the store empties); worker returns and count adjustments in come back at the average;
- * receipts and transfers in carry their own cost (null = uncosted, counted at 0).
+ * average (all of it when the store empties); a worker return comes back at what it left for (its share of what is
+ * out with workers); a count adjustment in comes at the average, or at what the receipts cost when the store is
+ * empty; receipts and transfers in carry their own cost (null = uncosted, counted at 0).
  */
-export function movementValue(type: BaseType, qtyBase: DecimalLike, locked: LockedBalance, ownCost: Decimal | null) {
+export function movementValue(
+  type: BaseType,
+  qtyBase: DecimalLike,
+  locked: LockedBalance,
+  ownCost: Decimal | null,
+  basis?: CostBasis,
+) {
   if (DIRECTION[type] === -1) return outflowValue(qtyBase, locked.onHand, locked.value);
-  if (type === "RETURN_FROM_WORKER" || type === "ADJUST_IN")
-    return valueAtAverage(qtyBase, locked.onHand, locked.value);
+  if (type === "RETURN_FROM_WORKER" || type === "ADJUST_IN") {
+    // per base unit: the store's average while it holds something, else what its receipts cost
+    const unitCost = locked.onHand.gt(0)
+      ? weightedUnitCost(locked.value, locked.onHand)
+      : weightedUnitCost(basis?.receivedCost ?? ZERO, basis?.receivedQty ?? ZERO);
+    if (type === "RETURN_FROM_WORKER")
+      return workerReturnValue(
+        qtyBase,
+        { qty: qtyBalance([locked.issuedTotal], [locked.returnedTotal]), value: basis?.outValue ?? ZERO },
+        unitCost,
+      );
+    return locked.onHand.gt(0) ? valueAtAverage(qtyBase, locked.onHand, locked.value) : costAt(qtyBase, unitCost);
+  }
   return ownCost;
+}
+
+/** Costs behind one store's stock of a material that the balance row does not hold (all net of reversals). */
+export interface CostBasis {
+  /** What is out with workers is worth: Σ issues − Σ worker returns, each at the value it moved for. */
+  outValue: Decimal;
+  /** Σ cost and Σ quantity of the costed receipts and transfers in. */
+  receivedCost: Decimal;
+  receivedQty: Decimal;
+}
+
+/** Read under the balance lock, so it is consistent with the row being changed. */
+export async function costBasis(tx: Tx, storeId: string, materialId: string): Promise<CostBasis> {
+  const rows = await tx.$queryRaw<{ outValue: string; receivedCost: string; receivedQty: string }[]>`
+    SELECT
+      COALESCE(SUM(CASE WHEN x.base = 'ISSUE' THEN x.sign * x.cost
+                        WHEN x.base = 'RETURN_FROM_WORKER' THEN -x.sign * x.cost ELSE 0 END), 0)::text AS "outValue",
+      COALESCE(SUM(CASE WHEN x.base IN ('RECEIPT', 'TRANSFER_IN') THEN x.sign * x.cost ELSE 0 END), 0)::text AS "receivedCost",
+      COALESCE(SUM(CASE WHEN x.base IN ('RECEIPT', 'TRANSFER_IN') AND x.costed THEN x.sign * x.qty ELSE 0 END), 0)::text AS "receivedQty"
+    FROM (
+      SELECT COALESCE(o."type", m."type")::text AS base,
+             CASE WHEN m."type" = 'REVERSAL' THEN -1 ELSE 1 END AS sign,
+             COALESCE(m."totalCost", 0) AS cost, m."totalCost" IS NOT NULL AS costed, m."qtyBase" AS qty
+      FROM "StockMovement" m LEFT JOIN "StockMovement" o ON o."id" = m."reversesMovementId"
+      WHERE m."storeId" = ${storeId} AND m."materialId" = ${materialId} AND m."status" = 'POSTED'
+    ) x`;
+  const r = rows[0]!;
+  return { outValue: D(r.outValue), receivedCost: D(r.receivedCost), receivedQty: D(r.receivedQty) };
 }
 
 /**
@@ -417,7 +467,20 @@ export async function rejectPendingInTx(tx: Tx, actorId: string, m: PendingRow, 
   }
 }
 
-export const overCostOf = (overQty: Decimal, plannedUnitCost: Decimal | null) =>
-  plannedUnitCost ? costAt(overQty, plannedUnitCost) : null;
+/**
+ * What the quantity over plan costs: its share of what the delivery itself cost (the price on it, or the value a
+ * transfer carries). Only a delivery without a cost is priced from the estimate, and one of a material that is not
+ * in the estimate either has no cost to show.
+ */
+export const overCostOf = (
+  overQty: Decimal,
+  plannedUnitCost: Decimal | null,
+  own: { totalCost: DecimalLike | null; qtyBase: DecimalLike },
+) =>
+  own.totalCost !== null
+    ? shareByQty(overQty, own.qtyBase, own.totalCost)
+    : plannedUnitCost
+      ? costAt(overQty, plannedUnitCost)
+      : null;
 
 export type VarianceData = Prisma.InputJsonValue;

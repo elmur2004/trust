@@ -117,12 +117,16 @@ describe("phase 7 portal DTOs", () => {
     const pay = toPortalPayment({
       id: "p1",
       receivedAt: new Date("2026-11-05T10:00:00Z"),
-      amount: "4000.00",
       method: "INSTAPAY",
-      allocations: [{ invoice: { number: "INV-2026-0001" } }],
-      ...({ recordedById: "u2", reference: "internal-ref" } as object),
+      // 9000 was received; 4000 of it went to this project's invoice (twice: 3000, then 1000 of its credit)
+      allocations: [
+        { amount: "3000.00", invoice: { number: "INV-2026-0001" } },
+        { amount: "1000.00", invoice: { number: "INV-2026-0001" } },
+      ],
+      ...({ amount: "9000.00", recordedById: "u2", reference: "internal-ref" } as object),
     } as Parameters<typeof toPortalPayment>[0]);
     expect(Object.keys(pay).sort()).toEqual(["amount", "date", "id", "invoices", "method"]);
+    expect([pay.amount, pay.invoices]).toEqual(["4000.00", ["INV-2026-0001"]]);
     const lock = toPortalLock({
       invoice: { id: "i1", number: "INV-2026-0001", total: "10000.00", paidAmount: "4000.00", dueDate: null },
       message: "برجاء السداد",

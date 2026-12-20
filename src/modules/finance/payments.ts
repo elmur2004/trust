@@ -1,7 +1,8 @@
 /**
  * Client finance writes (docs/modules/09 "Client finance"; defaults docs/plans/phase-7.md Q5–Q10): invoices from a
- * payment milestone or manual lines, voiding, payments allocated oldest-due-first (or as chosen), credit allocated
- * later, payment voids. A payment that makes a lock's invoice PAID releases the portal lock at once.
+ * payment milestone or manual lines, voiding, payments allocated to the invoice a portal lock shows first and then
+ * oldest-due-first (or as chosen), credit allocated later, payment voids. A payment that makes a lock's invoice PAID
+ * releases the portal lock at once.
  *
  * Lock order (as phase 0 guards): payment → invoices sorted by id → portal locks → client chat → nextNumber last.
  */
@@ -191,7 +192,7 @@ const paymentInput = z.object({
   reference: z.string().trim().max(120).optional().nullable(),
   receivedAt: z.iso.date(),
   receiptAssetId: id.optional().nullable(),
-  /** Explicit split; omitted → oldest due first across the client's open invoices; the rest stays as credit. */
+  /** Explicit split; omitted → the locked invoice, then oldest due first across the client's open invoices; the rest stays as credit. */
   allocations: z
     .array(z.object({ invoiceId: id, amount: zMoneyPositive }))
     .max(50)
@@ -202,7 +203,11 @@ const paymentInput = z.object({
 
 type Alloc = { invoiceId: string; amount: ReturnType<typeof round2> };
 
-/** Locks the client's open invoices (sorted by id) and returns them oldest due first with their open amounts. */
+/**
+ * Locks the client's open invoices (sorted by id) and returns them in the order money is applied when nobody chose a
+ * split: the invoice an active portal lock shows comes first, so paying what the lock card asks for opens the portal
+ * (docs/modules/09 acceptance) even when an older invoice is still open; then oldest due first.
+ */
 async function openInvoices(tx: Tx, clientId: string) {
   const ids = await tx.$queryRaw<{ id: string }[]>`
     SELECT "id" FROM "Invoice" WHERE "clientId" = ${clientId} AND "status" IN ('ISSUED', 'PARTIALLY_PAID')
@@ -211,10 +216,16 @@ async function openInvoices(tx: Tx, clientId: string) {
     where: { id: { in: ids.map((r) => r.id) } },
     select: { id: true, number: true, total: true, paidAmount: true, dueDate: true, issueDate: true, projectId: true },
   });
+  const locks = await tx.portalLock.findMany({
+    where: { invoiceId: { in: rows.map((r) => r.id) }, releasedAt: null },
+    select: { invoiceId: true },
+  });
+  const shown = new Set(locks.map((l) => l.invoiceId));
   return rows
     .map((r) => ({ ...r, open: invoiceOpenAmount(r.total, r.paidAmount) }))
     .sort(
       (a, b) =>
+        Number(shown.has(b.id)) - Number(shown.has(a.id)) ||
         (a.dueDate?.getTime() ?? Infinity) - (b.dueDate?.getTime() ?? Infinity) ||
         (a.issueDate?.getTime() ?? 0) - (b.issueDate?.getTime() ?? 0) ||
         (a.number ?? "").localeCompare(b.number ?? ""),
@@ -297,7 +308,7 @@ export async function recordPayment(ctx: Ctx, raw: unknown) {
     throw Validation("تاريخ الدفعة في المستقبل", [{ path: ["receivedAt"], message: "FUTURE_DATE" }]);
   const r = await db
     .$transaction(async (tx) => {
-      const client = await tx.client.findUnique({ where: { id: i.clientId }, select: { id: true } });
+      const client = await tx.client.findUnique({ where: { id: i.clientId }, select: { id: true, name: true } });
       if (!client) throw NotFound("العميل");
       if (i.receiptAssetId) {
         const m = await tx.mediaAsset.findUnique({
@@ -367,6 +378,7 @@ export async function recordPayment(ctx: Ctx, raw: unknown) {
           released,
         },
       });
+      await notifyPayment(tx, ctx.userId, i.amount, client.name);
       return { paymentId: payment.id, replay: false, released, allocated: allocated.toFixed(2) };
     })
     .catch(async (e: unknown) => {
@@ -380,7 +392,10 @@ export async function recordPayment(ctx: Ctx, raw: unknown) {
   return r;
 }
 
-/** Allocate a payment's unallocated credit (oldest due first unless chosen). */
+/**
+ * Allocate a payment's unallocated credit (the locked invoice, then oldest due first, unless chosen). The invoice may
+ * be one this payment already paid part of: it reopened when another payment on it was voided.
+ */
 export async function allocateCredit(ctx: Ctx, raw: unknown) {
   assertCan(ctx, "finance.manage");
   const i = z
@@ -403,14 +418,12 @@ export async function allocateCredit(ctx: Ctx, raw: unknown) {
     const credit = round2(D(p.amount).minus(D(used._sum.amount?.toString() ?? "0")));
     if (!credit.gt(0)) throw Conflict("NO_CREDIT", "مفيش رصيد متبقي في الدفعة دي");
     const open = await openInvoices(tx, p.clientId);
-    const already = await tx.paymentAllocation.findMany({
-      where: { paymentId: i.paymentId },
-      select: { invoiceId: true },
-    });
-    const candidates = open.filter((x) => !already.some((a) => a.invoiceId === x.id));
+    const candidates = open.filter((x) => x.open.gt(0));
     let allocs: Alloc[];
     if (i.allocations?.length) {
       allocs = i.allocations.map((a) => ({ invoiceId: a.invoiceId, amount: round2(a.amount) }));
+      if (new Set(allocs.map((a) => a.invoiceId)).size !== allocs.length)
+        throw Validation("فاتورة متكررة في التوزيع", [{ message: "ALLOCATION_DUPLICATE" }]);
       let left = credit;
       for (const a of allocs) {
         const inv = candidates.find((x) => x.id === a.invoiceId);
@@ -474,7 +487,7 @@ export async function voidPayment(ctx: Ctx, raw: unknown) {
       action: "payment.void",
       entityType: "ClientPayment",
       entityId: i.paymentId,
-      after: { reason: i.reason, invoices: allocs.map((a) => a.invoiceId) },
+      after: { reason: i.reason, invoices: [...new Set(allocs.map((a) => a.invoiceId))] },
     });
     return { paymentId: i.paymentId };
   });
@@ -493,11 +506,17 @@ async function afterMoney(paymentId: string) {
     await evaluateProject(p).catch(() => undefined);
 }
 
-/** Notify the office that a payment arrived (used by the record dialog). */
-export async function notifyPayment(tx: Tx, amount: string, clientName: string) {
-  await notifyRoles(tx, ["OWNER", "ACCOUNTANT"], {
-    type: "payment.recorded",
-    title: "دفعة اتسجلت",
-    body: `${clientName} — ${formatEGP(amount)}`,
-  });
+/** Tells the rest of the office that a payment arrived (docs/modules/11 "payment recorded"); not the one who typed it. */
+async function notifyPayment(tx: Tx, actorId: string, amount: string, clientName: string) {
+  await notifyRoles(
+    tx,
+    ["OWNER", "ACCOUNTANT"],
+    {
+      type: "payment.recorded",
+      title: "دفعة اتسجلت",
+      body: `${clientName} — ${formatEGP(amount)}`,
+      url: "/finance/payments",
+    },
+    { exceptUserId: actorId },
+  );
 }

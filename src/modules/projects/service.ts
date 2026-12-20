@@ -282,6 +282,11 @@ export async function setProjectStatus(ctx: Ctx, raw: { projectId: string; to: P
       });
       if (outgoing)
         throw Conflict("PENDING_MOVEMENTS", "في تحويلات خارجة لسه الموقع التاني ما استلمهاش؛ خلّصها قبل قفل المشروع");
+      // a spend still waiting would land on a closed project's costs, or leave the engineer's custody unsettled
+      const spends = await tx.custodyTransaction.count({
+        where: { projectId: p.id, type: "SPEND", status: "PENDING" },
+      });
+      if (spends) throw Conflict("PENDING_CUSTODY", "في مصاريف عهدة مستنية مراجعة؛ خلّصها قبل قفل المشروع");
     }
     await tx.project.update({
       where: { id: p.id },

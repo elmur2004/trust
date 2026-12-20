@@ -527,6 +527,10 @@ export async function ownerApprove(ctx: Ctx, raw: unknown, now = new Date()) {
   return db.$transaction(async (tx) => {
     const run = await lockRun(tx, runId);
     if (run.status !== "MANAGER_REVIEWED") throw Conflict("RUN_STATE", "الكشف لسه ماخلصش المراجعة");
+    // approval freezes every day of the period. Days that have not happened yet would be frozen before anyone is
+    // marked late or absent on them, and a flagged check-in on such a day would be refused by the freeze.
+    if (dateOnly(run.periodTo) >= todayCairo(now))
+      throw Conflict("PAYROLL_PERIOD_OPEN", "الشهر لسه مخلصش؛ الكشف بيتعتمد بعد آخر يوم فيه");
     await assertFresh(tx, run);
     await assertNoOpenComments(tx, runId);
     const hours = run.windowHours ?? 48;

@@ -195,4 +195,42 @@ describe("fingerprint normalisation", () => {
     ]);
     expect(punchProblems(day!, schedule).sort()).toEqual(["EARLY_LEAVE", "OUT_WITHOUT_IN"]);
   });
+
+  describe("a day with one punch", () => {
+    const schedule = { startTime: "09:00", endTime: "17:00", graceMinutes: 15, weekendDays: [5] };
+    const d = "2026-11-29";
+    const at = (hhmm: string) => cairoTimeToUtc(d, hhmm);
+
+    it("a lone OUT punch is a departure: the arrival is unknown, so nobody is 8 hours late", () => {
+      const day = deriveDay({
+        workDate: d,
+        schedule,
+        sessions: [],
+        punches: [{ at: at("17:05"), direction: "OUT" }],
+        leave: null,
+        holiday: false,
+      });
+      expect(day).toMatchObject({ status: "INCOMPLETE", firstIn: null, lateMinutes: 0, earlyLeaveMinutes: 0 });
+      expect(day.lastOut?.toISOString()).toBe(at("17:05").toISOString());
+      const [n] = normalizePunches([{ ref: "3", at: at("17:05"), direction: "OUT" }]);
+      expect(punchProblems(n!, schedule)).toEqual(["MISSING_IN"]);
+      // leaving early is still seen
+      const [e] = normalizePunches([{ ref: "3", at: at("15:00"), direction: "OUT" }]);
+      expect(punchProblems(e!, schedule).sort()).toEqual(["EARLY_LEAVE", "MISSING_IN"]);
+    });
+
+    it("a lone IN punch, or one the device gives no direction for, is still an arrival", () => {
+      for (const direction of ["IN", null] as const) {
+        const day = deriveDay({
+          workDate: d,
+          schedule,
+          sessions: [],
+          punches: [{ at: at("09:40"), direction }],
+          leave: null,
+          holiday: false,
+        });
+        expect(day).toMatchObject({ status: "INCOMPLETE", lateMinutes: 40 });
+      }
+    });
+  });
 });

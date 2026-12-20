@@ -145,8 +145,6 @@ async function pricedLine(tx: Tx, projectId: string, i: ReturnType<typeof change
     const p = await tx.project.findUniqueOrThrow({ where: { id: projectId }, select: { acceptedVersionId: true } });
     if (!line || line.versionId !== p.acceptedVersionId)
       throw Validation("البند مش من مقايسة المشروع المعتمدة", [{ message: "INVALID_REFERENCE" }]);
-    if (qtyDelta.isNegative() && qtyDelta.abs().gt(line.qty))
-      throw Validation("مينفعش تشيل أكتر من كمية البند في المقايسة", [{ message: "QTY_BELOW_ZERO" }]);
     const unitPrice = i.unitPrice ? D(i.unitPrice) : (line.overrideUnitPrice ?? line.computedUnitPrice);
     return {
       estimateLineId: i.estimateLineId,
@@ -174,6 +172,12 @@ async function pricedLine(tx: Tx, projectId: string, i: ReturnType<typeof change
     const p = await tx.project.findUniqueOrThrow({ where: { id: projectId }, select: { regionId: true } });
     const cost = await resolveItemCost(tx, i.catalogItemId, { regionId: p.regionId, at: todayCairo() });
     if (!cost) throw NotFound("البند");
+    // same rule as an estimate (catalog rule 4): an item with a price missing is never added at 0 without anyone
+    // noticing; a typed price is a decision
+    if (cost.missingPrice && !i.unitPrice)
+      throw Validation("البند ده ناقصه سعر في الكتالوج: اكتب السعر أو كمّل الأسعار الأول", [
+        { path: ["unitPrice"], message: "MISSING_PRICES" },
+      ]);
     const computed = lineUnitPrice({
       qty: qtyDelta.abs(),
       materialUnitCost: cost.materialUnitCost,
@@ -207,6 +211,45 @@ async function pricedLine(tx: Tx, projectId: string, i: ReturnType<typeof change
   };
 }
 
+/**
+ * What is left of each estimate line this order touches, once the order is counted: the line's quantity, plus
+ * everything approved orders already added or removed on it, plus this order's own lines. Below zero means the
+ * order removes work that is not there (it was never in the estimate, or an earlier order already took it out),
+ * so the client would be credited twice. The estimate lines are locked first: two orders decided at the same
+ * moment are checked one after the other. The lock is NO KEY UPDATE: a change-order line just inserted by another
+ * transaction holds a key-share lock on its estimate line (the foreign key), which a plain FOR UPDATE would wait
+ * for, and two such transactions would wait for each other.
+ */
+async function assertRemovalsFit(tx: Tx, changeOrderId: string) {
+  const own = await tx.changeOrderLine.findMany({
+    where: { changeOrderId, estimateLineId: { not: null } },
+    select: { estimateLineId: true, qtyDelta: true },
+  });
+  const lineIds = [...new Set(own.map((l) => l.estimateLineId!))].sort();
+  if (lineIds.length === 0) return;
+  await tx.$queryRaw`SELECT "id" FROM "EstimateLine" WHERE "id" = ANY(${lineIds}) ORDER BY "id" FOR NO KEY UPDATE`;
+  const [lines, approved] = await Promise.all([
+    tx.estimateLine.findMany({ where: { id: { in: lineIds } }, select: { id: true, qty: true } }),
+    tx.changeOrderLine.findMany({
+      where: {
+        estimateLineId: { in: lineIds },
+        changeOrderId: { not: changeOrderId },
+        changeOrder: { status: "APPROVED" },
+      },
+      select: { estimateLineId: true, qtyDelta: true },
+    }),
+  ]);
+  for (const line of lines) {
+    const of = (rows: { estimateLineId: string | null; qtyDelta: Decimal }[]) =>
+      rows.filter((r) => r.estimateLineId === line.id).map((r) => r.qtyDelta);
+    const left = qtyBalance([line.qty, ...of(approved), ...of(own)], []);
+    if (left.isNegative())
+      throw Validation("مينفعش تشيل أكتر من اللي فاضل من كمية البند في المقايسة", [
+        { path: ["qtyDelta"], message: "QTY_BELOW_ZERO", overBy: left.neg().toFixed(3) },
+      ]);
+  }
+}
+
 export async function addChangeOrderLine(ctx: Ctx, raw: ChangeOrderLineInput & { projectId?: string }) {
   assertCan(ctx, "changeOrder.manage");
   const i = changeOrderLineInput.parse(raw);
@@ -230,6 +273,7 @@ export async function addChangeOrderLine(ctx: Ctx, raw: ChangeOrderLineInput & {
       },
       select: { id: true },
     });
+    await assertRemovalsFit(tx, co.id);
     const t = await recompute(tx, co.id, co.supervisionPct);
     return { lineId: row.id, total: t.total.toFixed(2) };
   });
@@ -252,6 +296,7 @@ export async function updateChangeOrderLine(
       where: { id: i.lineId },
       data: { qtyDelta, ...(i.unitPrice ? { unitPrice: D(i.unitPrice) } : {}) },
     });
+    await assertRemovalsFit(tx, co.id);
     const t = await recompute(tx, co.id, co.supervisionPct);
     return { total: t.total.toFixed(2) };
   });
@@ -281,6 +326,8 @@ export async function submitChangeOrder(ctx: Ctx, changeOrderId: string, project
     draftOnly(co.status);
     const n = await tx.changeOrderLine.count({ where: { changeOrderId } });
     if (n === 0) throw Validation("ضيف بند واحد على الأقل", [{ message: "CHANGE_ORDER_EMPTY" }]);
+    // deleting a line can leave the others removing more than is there: the client never gets such an order
+    await assertRemovalsFit(tx, co.id);
     await tx.changeOrder.update({ where: { id: co.id }, data: { status: "PENDING_CLIENT", submittedAt: new Date() } });
     await audit(tx, { actorId: ctx.userId, action: "changeOrder.submit", entityType: "ChangeOrder", entityId: co.id });
     return { status: "PENDING_CLIENT" as const };
@@ -354,6 +401,8 @@ export async function recordChangeOrderDecision(
     const now = new Date();
     const applied: { materialId: string; delta: string }[] = [];
     if (i.decision === "APPROVED") {
+      // an order written before another one was approved may now remove work that is already gone
+      await assertRemovalsFit(tx, co.id);
       const lines = await tx.changeOrderLine.findMany({
         where: { changeOrderId: co.id },
         select: { qtyDelta: true, componentsSnapshot: true },

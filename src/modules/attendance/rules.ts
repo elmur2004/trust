@@ -140,7 +140,8 @@ export interface DayInput {
   workDate: string;
   schedule: ScheduleLike | null;
   sessions: { checkInAt: Date; checkOutAt: Date | null; projectId?: string }[];
-  punches: Date[];
+  /** Fingerprint punches; with the direction when the device tells it (a lone OUT is a departure, not an arrival). */
+  punches: (Date | { at: Date; direction?: string | null })[];
   leave: "ANNUAL" | "SICK" | "MISSION" | "UNPAID" | null;
   holiday: boolean;
   /** Travel between sites: capped, and counted as work when the setting says so (phase 5 Q12). */
@@ -180,7 +181,12 @@ export function deriveDay(i: DayInput): DayResult {
     travelMinutes: 0,
   };
   const sessions = [...i.sessions].sort((a, b) => a.checkInAt.getTime() - b.checkInAt.getTime());
-  const punches = [...i.punches].sort((a, b) => a.getTime() - b.getTime());
+  const marked = i.punches
+    .map((p) => (p instanceof Date ? { at: p, direction: null } : { at: p.at, direction: p.direction ?? null }))
+    .sort((a, b) => a.at.getTime() - b.at.getTime());
+  const punches = marked.map((p) => p.at);
+  // the only punch of the day says OUT: when the employee arrived is not known
+  const onlyOut = marked.length === 1 && marked[0]!.direction === "OUT";
   const source: DayResult["source"] = sessions.length ? "FIELD" : punches.length ? "FINGERPRINT" : "MANUAL";
   const weekend = (i.schedule?.weekendDays ?? DEFAULT_WEEKEND).includes(weekdayOf(i.workDate));
 
@@ -192,7 +198,7 @@ export function deriveDay(i: DayInput): DayResult {
     return { status: "ABSENT", ...empty, source };
   }
 
-  let firstIn: Date;
+  let firstIn: Date | null;
   let lastOut: Date | null;
   let worked = 0;
   let travel = 0;
@@ -214,14 +220,14 @@ export function deriveDay(i: DayInput): DayResult {
     if (i.travelCountsAsWork) worked += travel;
     // an office punch earlier/later than the site sessions counts for arrival/departure
     if (punches.length) {
-      if (punches[0]! < firstIn) firstIn = punches[0]!;
+      if (!onlyOut && punches[0]! < firstIn) firstIn = punches[0]!;
       const lastPunch = punches.at(-1)!;
       if (lastOut && lastPunch > lastOut) lastOut = lastPunch;
     }
   } else {
-    firstIn = punches[0]!;
-    lastOut = punches.length > 1 ? punches.at(-1)! : null;
-    if (!lastOut) incomplete = true;
+    firstIn = onlyOut ? null : punches[0]!;
+    lastOut = onlyOut ? punches[0]! : punches.length > 1 ? punches.at(-1)! : null;
+    if (!firstIn || !lastOut) incomplete = true;
     else worked = minutes(firstIn, lastOut);
   }
 
@@ -230,7 +236,7 @@ export function deriveDay(i: DayInput): DayResult {
   if (i.schedule && !weekend && !i.holiday) {
     const start = cairoTimeToUtc(i.workDate, i.schedule.startTime);
     const end = cairoTimeToUtc(i.workDate, i.schedule.endTime);
-    const lateBy = minutes(start, firstIn);
+    const lateBy = firstIn ? minutes(start, firstIn) : 0;
     late = lateBy > i.schedule.graceMinutes ? lateBy : 0;
     if (lastOut && lastOut < end) early = minutes(lastOut, end);
   }
@@ -296,9 +302,9 @@ export function punchProblems(
   if (schedule) {
     const start = cairoTimeToUtc(day.workDate, schedule.startTime);
     const end = cairoTimeToUtc(day.workDate, schedule.endTime);
-    const first = ps[0]!.at;
-    if (minutes(start, first) > schedule.graceMinutes) out.push("LATE_ARRIVAL");
-    const last = ps.length > 1 ? ps.at(-1)!.at : null;
+    const onlyOut = ps.length === 1 && ps[0]!.direction === "OUT";
+    if (!onlyOut && minutes(start, ps[0]!.at) > schedule.graceMinutes) out.push("LATE_ARRIVAL");
+    const last = ps.length > 1 || onlyOut ? ps.at(-1)!.at : null;
     if (last && last < end) out.push("EARLY_LEAVE");
   }
   return [...new Set(out)];

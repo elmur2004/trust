@@ -77,16 +77,29 @@ export async function loadRunInputs(tx: Tx, run: RunRow): Promise<EmployeeInputs
   const ids = emps.map((e) => e.id);
   const userIds = emps.map((e) => e.userId).filter((x): x is string => !!x);
   const autoClosed = await tx.attendanceSession.findMany({
-    where: { autoClosed: true, workDate: { gte: from, lte: to }, user: { employee: { id: { in: ids } } } },
+    where: {
+      OR: [{ autoClosed: true }, { closedById: { not: null } }],
+      workDate: { gte: from, lte: to },
+      user: { employee: { id: { in: ids } } },
+    },
     select: { workDate: true, user: { select: { employee: { select: { id: true } } } } },
   });
-  // a forgotten check-out closed by the system is never overtime
+  // a forgotten check-out closed by the system, or by a manager afterwards, is never overtime: nobody saw the
+  // employee leave at that time
   const forgot = new Set(autoClosed.map((s) => `${s.user.employee?.id}|${dateOnly(s.workDate)}`));
   const [holidays, days, exceptions, leaves, reports, overtime, manual, adjustments] = await Promise.all([
     tx.holiday.findMany({ where: { date: { gte: from, lte: to } }, select: { date: true } }),
     tx.attendanceDay.findMany({
       where: { employeeId: { in: ids }, workDate: { gte: from, lte: to } },
-      select: { id: true, employeeId: true, workDate: true, lateMinutes: true, earlyLeaveMinutes: true, lastOut: true },
+      select: {
+        id: true,
+        employeeId: true,
+        workDate: true,
+        lateMinutes: true,
+        earlyLeaveMinutes: true,
+        lastOut: true,
+        status: true,
+      },
     }),
     tx.attendanceException.findMany({
       where: {
@@ -172,6 +185,7 @@ export async function loadRunInputs(tx: Tx, run: RunRow): Promise<EmployeeInputs
             lateMinutes: d.lateMinutes,
             earlyLeaveMinutes: d.earlyLeaveMinutes,
             overtimeMinutes: after,
+            present: d.status === "PRESENT" || d.status === "LATE" || d.status === "INCOMPLETE",
           };
         }),
       exceptions: exceptions

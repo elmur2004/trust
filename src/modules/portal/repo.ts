@@ -218,9 +218,12 @@ export async function portalInvoices(ctx: Ctx, projectId: string) {
     select: {
       id: true,
       receivedAt: true,
-      amount: true,
       method: true,
-      allocations: { where: { invoice: { projectId } }, select: { invoice: { select: { number: true } } } },
+      // only what went to this project's invoices: the client may have other projects on the same payment
+      allocations: {
+        where: { invoice: { projectId } },
+        select: { amount: true, invoice: { select: { number: true } } },
+      },
     },
   });
   return { invoices: invoices.map(toPortalInvoice), payments: payments.map(toPortalPayment) };

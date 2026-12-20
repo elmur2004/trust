@@ -78,7 +78,7 @@ describe("phase 9: dashboards, inbox, notifications, settings, audit, search (re
 
   const cost = (amount: string, at: Date, pid = projectId) =>
     db.projectCostEntry.create({
-      data: { projectId: pid, source: "STOCK", sourceId: `t_${randomUUID()}`, amount, occurredAt: at, note: "test" },
+      data: { projectId: pid, source: "OTHER", sourceId: `t_${randomUUID()}`, amount, occurredAt: at, note: "test" },
     });
 
   it("owner board: position, receivables and this month's collected/spent match the ledgers (Cairo months)", async () => {

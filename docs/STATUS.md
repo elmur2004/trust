@@ -6,6 +6,28 @@ _Update at the end of every task._
 
 **All phases (0–9) done** (2026-11-29). Phase 9 — Dashboards, notifications, settings and hardening: done. Defaults applied without owner answers are in `docs/00-requirements.md` §5 (Phase 0–9 decisions — owner to confirm). Git on `main`, pushed to `origin` = `https://github.com/elmur2004/trust.git` (first commit 2026-11-29).
 
+## Business-logic and money audit (2026-12-20)
+
+Every stored figure and business rule was tested against the specs; each bug below has a test that failed before its fix. Decisions and the 15 questions it raised for the owner: `docs/00-requirements.md` §5 "Business-logic and money audit".
+
+**How it was tested**
+
+- `src/lib/money.oracle.test.ts`: every formula in `money.ts` recomputed with exact integer arithmetic (BigInt) on random inputs (line totals, estimate totals, BOM, quotations, change orders, payment terms, allocations, custody, stock value, over-plan, unit conversions, payroll rates/proration/totals, margin, formatting).
+- `src/test/ledger-reconcile.ts`: recomputes every stored total from its rows (estimates, sections, BOM, quotations, change orders, invoices and allocations, payslips and runs, stock movements/balances/plans/variances/cost entries, custody balances and settlements, contractor payments). It runs after **every** integration test file (`src/test/setup.int.ts`) and fails the file on any mismatch. It also passes on a fresh seed and on the database after the whole e2e run.
+- Four `ledger-money-reviewer` passes (estimates/change orders, stock, payroll/attendance, finance/custody), then one more on the fixes; `schema-guardian` on the migration.
+
+**Fixed (22)**
+
+- Money: hourly/overtime rate lost a piastre at an exact half (multiply first, divide once); a 0% payment term could get a negative amount; "12,5" was read as 125 and "0,500" as 500 (now refused; "1,250" still 1250).
+- Estimates and change orders: editing a line, several lines, or several orders could remove more than an estimate line has (now capped across approved orders, on add, edit, submit and approval); a catalog item with no regional price was added at 0; an expired estimate could be recorded as accepted; two managers on the same estimate line could deadlock (`FOR NO KEY UPDATE`).
+- Stock: a worker return into an emptied store came back at 0 (now at what it left for); the variance request showed the estimate's price instead of the delivery's cost; an approved overrun vanished from the store tab; the planned unit cost was diluted by client-supplied lines.
+- Payroll and attendance: an absence on a weekend, holiday or attended day was deducted; a manager-closed session counted as a real check-out for overtime; the owner could approve a month before it ended; a lone check-out was a "late arrival".
+- Finance and custody: paying the lock card's amount could leave the portal locked (the locked invoice is now paid first); the portal showed the whole payment instead of the project's share; credit could not return to an invoice the same payment had touched (migration `20261220120000_allocation_repeat_pair`: the unique pair became a plain index); an open lock suggestion kept a stale amount; the "payment recorded" notification was never sent; a custody spend was accepted on a site that has not started or is closed, and a project could be closed with spends pending.
+
+**Checks on the final code**: `pnpm typecheck` ✓ · `pnpm lint` ✓ · `pnpm test` 897 ✓ · `pnpm test:int` 189 ✓ (with the ledger check after each of the 21 files) · `pnpm test:pdf` 5 ✓ · `pnpm build` ✓ · `pnpm test:e2e` 46 ✓ on the production build against a fresh seeded database (the three one-shot specs were rerun on a second fresh database after the last fixes).
+
+**After deploy**: a payroll run that is in review when this ships must be recomputed once (the inputs hash now includes "attended that day").
+
 ## UI/UX overhaul of the whole product (done 2026-12-20)
 
 Every screen of the three shells was captured, measured and reworked on shared pieces; rules are in
@@ -464,6 +486,9 @@ Requirements, architecture, roadmap, module specs, screens, design system, Prism
 - Existing Excel price lists to import in Phase 1.
 
 ## Known gaps
+
+- From the 2026-12-20 audit, not built and not listed before: two of the three owner charts in docs/modules/11 ("estimates sent vs accepted" and "stock variance by project"; only "collected vs spent" exists); confirming or rejecting a transfer takes no `clientMutationId` (a repeat is refused by the movement's status, not replayed); the late-grace setting `attendance.graceLateMin` is not read (question 1 in §5).
+- The local demo database (`trust`) holds leftovers of old e2e runs (cement receipts of 888,888 t and 999,999 t), so its dashboards show absurd figures; reseed it before a demo.
 
 - **`.env` must be edited by the owner** (Claude is not allowed to edit it): set `DATABASE_URL` to port **5433**, add `TEST_DATABASE_URL`, and fill `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` (push is skipped without them) — see `.env.example`. Until then commands need `DATABASE_URL=… pnpm …`.
 - The first push to GitHub is done; CI is green there since 2026-12-20. `.gitignore` keeps out `.env*` (except the two examples) and build output.

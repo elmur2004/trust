@@ -355,6 +355,49 @@ Details: `docs/plans/phase-9.md` §Defaults (Q1–Q17).
 
 - Which offsite storage provider holds the backups.
 
+### Business-logic and money audit (2026-12-20) — defaults applied, **owner to confirm**
+
+Found by testing every stored figure and rule against the specs; each one has a test that failed before the change. Where the spec was silent, the default below was applied.
+
+**Corrections that follow from the specs (no new rule)**
+
+- Paying the amount on the portal lock card opens the portal: with no chosen split, a payment goes first to the invoice an active lock shows, then oldest due first (it used to go to an older invoice and leave the portal locked).
+- The client portal shows each project its own share of a payment, not the whole payment.
+- Credit left on a payment can return to an invoice that payment already paid part of (after another payment on it is voided).
+- An open lock suggestion shows today's open amount and days overdue.
+- The owner and the other accountants get the "payment recorded" notification (it was defined and never sent).
+- A material returned by workers to an emptied store comes back at the value it was issued for (it came back at 0). The cost on a variance request is the delivery's own cost (the estimate's price was used). An approved overrun stays visible on the store tab.
+- The hourly and overtime rates multiply first and divide once (one piastre could be lost in 1 of 10,000 at an exact half).
+- A payment term of 0% never gets a negative amount from the rounding remainder.
+- "12,5" or "0,500" typed as a number is refused instead of being read as 125 or 500; "1,250" and "١٬٢٥٠" still mean 1250.
+- A lone check-out with no check-in is an incomplete day, not a late arrival at the check-out time.
+
+**Defaults applied where the spec was silent**
+
+- Change orders: all the removals from one estimate line (approved orders plus the order being edited or approved) can never exceed the line's quantity; an order that does is not sent to the client. A catalog item with no price in the project's region needs a typed price; it is never added at 0.
+- An estimate past its validity date cannot be recorded as accepted; send a new version.
+- Payroll: a confirmed absence on a weekend, a holiday or a day the employee attended is not deducted (it is flagged for the accountant). A session a manager closed by hand, like one the system closed, is not a real check-out for overtime. The owner cannot approve a month before its last day has ended.
+- The planned unit cost of a material averages only the estimate lines where the company buys it.
+- Custody: a spend is refused on a site that has not started or is closed; a handed-over site still takes spends until it is closed. A project with a spend waiting for review cannot be closed.
+
+**Questions the audit raised (nothing was changed; the owner decides)**
+
+1. Late grace: the setting `attendance.graceLateMin` is never read; the grace on each work schedule (which a manager can edit) is what counts. Which one should rule?
+2. Work on a weekend or a holiday is never paid as overtime. The meeting notes suggest it should be. At which rate?
+3. Unpaid and sick leave cannot be recorded: an absence resolved as leave is always paid annual leave.
+4. Is there a limit on deductions in one day or one month?
+5. An approved change order does not change the contract value or the payment schedule. Should it add a payment milestone or an invoice?
+6. Contractor payments have no agreed total and no "still due" figure, so nothing stops paying more than agreed.
+7. Client credit is not applied by itself to the next invoice, and a client who paid in advance can still get a lock suggestion for a negative position.
+8. A return to the supplier is valued at the store average, not at the price of the delivery it came from.
+9. A count adjustment that adds stock adds stock value with no project cost. Is that right?
+10. A manual custody return can be larger than the balance (the office then owes the engineer). Allowed?
+11. After the accountant opens the portal by hand, the same suggestion can come back the next night. Snooze it as a dismissal does?
+12. An employee who left with a negative carried adjustment blocks the whole payroll run until it is cleared.
+13. A draft estimate keeps its old prices when the project's region changes.
+14. The margin report counts free-text and pass-through lines as 100% margin.
+15. Should quantities and prices have a sanity limit (a typo of 888,888 tons is accepted today)?
+
 ### Client estimate layout (2026-11-29) — from the company's current files, applied
 
 Source: the owner's current estimate files ("مقايسة سباكة وعزل - م احمد قمحاوي.pdf", "محارة.xlsx"), shared during phase 7. The client PDFs now follow that layout: landscape detailed sheet with the columns م · بيان الأعمال · الوحدة · الكمية · الفئة · إجمالي · ملاحظات; sections headed "أولاً : … / ثانياً : …" with lines numbered inside each section and a "إجمالي <القسم>" row; totals worded "الإجمالي العام للبنود" → "مستحق نسبة الإشراف (n%)" (hidden when the version charges 0 %) → "الإجمالي العام للمقايسة"; footer with "تاريخ تحرير المقايسة" (dd/mm/yyyy), "اسم العميل", "عنوان الموقع", "اشتراطات عامة" (one bullet per line of the version's terms) and the highlighted line "شركة TRUST For Construction & Decoration هي صاحبة الحق في تمديد صلاحية العرض أو تعديل الأسعار" (setting `estimate.pdfFooterNote`). The summary PDF adds "نسبة البند" per section (as in their "جدول إجمالى القيم"). New per-line **client note** (`EstimateLine.clientNote`, the "ملاحظات" column) with a one-tap insert of their usual sentence "السعر يختلف بناءً على تعديل اختيار الخامات من قبل العميل أو المهندس المسئول" (setting `estimate.materialsNote`). Defaults taken from the same files: `estimate.defaultTerms` = their three general terms; `estimate.validityDays` = 90 ("سارية لمدة 3 شهور"). Owner to confirm: the company name on PDFs (their files say "TRUST For Construction & Decoration"; the system setting `company.name` says "TRUST للمقاولات والتصميم الداخلي"), and whether the area-based cost-per-m² summary of their tower sheet ("تنسيب المساحات") is needed.

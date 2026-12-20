@@ -129,7 +129,14 @@ export async function listPayments(ctx: Ctx, f: { clientId?: string } = {}) {
       receiptAssetId: p.receiptAssetId,
       allocated: allocated.toFixed(2),
       credit: p.voidedAt ? "0.00" : invoiceOpenAmount(p.amount.toString(), allocated).toFixed(2),
-      invoices: p.allocations.map((a) => ({ id: a.invoice.id, number: a.invoice.number, amount: a.amount.toFixed(2) })),
+      // a payment may reach the same invoice twice (credit allocated later): one entry per invoice
+      invoices: [...new Map(p.allocations.map((a) => [a.invoice.id, a.invoice])).values()].map((inv) => ({
+        id: inv.id,
+        number: inv.number,
+        amount: round2(
+          sum(p.allocations.filter((a) => a.invoice.id === inv.id).map((a) => a.amount.toString())),
+        ).toFixed(2),
+      })),
     };
   });
 }

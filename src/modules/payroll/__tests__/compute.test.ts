@@ -347,4 +347,54 @@ describe("payroll compute (pure)", () => {
     );
     expect(ded(ot, "OVERTIME")[0]).toMatchObject({ rate: "43.7500", amount: "43.75" });
   });
+
+  it("a confirmed absence is not deducted on a holiday, a weekend, or a day the employee turned out to be present", () => {
+    const absent = (workDate: string) => ({
+      id: `ab-${workDate}`,
+      workDate,
+      kind: "ABSENCE" as const,
+      status: "CONFIRMED" as const,
+    });
+    // the holiday was entered after the day had been closed as absent (Eid is known late)
+    const holiday = computePayslip(base({ holidays: ["2026-10-06"], exceptions: [absent("2026-10-06")] }), policy);
+    expect(ded(holiday, "ABSENCE")).toEqual([]);
+    expect(holiday.anomalies).toContain("ABSENCE_NOT_A_WORK_DAY");
+    expect(holiday.net).toBe("9000.00");
+    // 2026-10-09 is a Friday
+    const friday = computePayslip(base({ exceptions: [absent("2026-10-09")] }), policy);
+    expect(ded(friday, "ABSENCE")).toEqual([]);
+    expect(friday.anomalies).toContain("ABSENCE_NOT_A_WORK_DAY");
+    // the punches arrived with a later fingerprint export
+    const present = computePayslip(
+      base({
+        days: [
+          { id: "d1", workDate: "2026-10-05", lateMinutes: 0, earlyLeaveMinutes: 0, overtimeMinutes: 0, present: true },
+        ],
+        exceptions: [absent("2026-10-05")],
+      }),
+      policy,
+    );
+    expect(ded(present, "ABSENCE")).toEqual([]);
+    expect(present.anomalies).toContain("ABSENCE_BUT_PRESENT");
+    expect(present.net).toBe("9000.00");
+    // an ordinary working day with nobody there is still a day's pay
+    const real = computePayslip(
+      base({
+        days: [
+          {
+            id: "d1",
+            workDate: "2026-10-05",
+            lateMinutes: 0,
+            earlyLeaveMinutes: 0,
+            overtimeMinutes: 0,
+            present: false,
+          },
+        ],
+        exceptions: [absent("2026-10-05")],
+      }),
+      policy,
+    );
+    expect(ded(real, "ABSENCE")[0]).toMatchObject({ amount: "300.00" });
+    expect(real.anomalies).not.toContain("ABSENCE_BUT_PRESENT");
+  });
 });

@@ -7,7 +7,7 @@ import { assertCan, assertCanInProject, can, scopedStoreWhere, type Ctx } from "
 import { db } from "@/lib/db";
 import { Forbidden, NotFound } from "@/lib/errors";
 import { normalizeArabic } from "@/lib/arabic";
-import { belowPercentOf, D, planPercent, planProgress, ZERO } from "@/lib/money";
+import { belowPercentOf, D, planPercent, planProgress, qtyBalance, ZERO } from "@/lib/money";
 import { netReceived } from "./ledger";
 
 export interface StoreSummary {
@@ -64,10 +64,11 @@ export interface StoreRow {
 export async function storeRows(ctx: Ctx, projectId: string, filter: StoreFilter = "all"): Promise<StoreRow[]> {
   const store = await storeFor(ctx, projectId);
   const money = can(ctx, "finance.view");
-  const [plans, balances] = await Promise.all([
+  const [plans, balances, approvedOver] = await Promise.all([
     db.stockPlan.findMany({
       where: { projectId },
       select: {
+        id: true,
         materialId: true,
         plannedQty: true,
         revisedQty: true,
@@ -79,7 +80,13 @@ export async function storeRows(ctx: Ctx, projectId: string, filter: StoreFilter
       where: { storeId: store.id },
       include: { material: { select: { nameAr: true, baseUnit: { select: { nameAr: true } } } } },
     }),
+    db.stockPlanRevision.groupBy({
+      by: ["planId"],
+      where: { plan: { projectId }, source: "VARIANCE" },
+      _sum: { delta: true },
+    }),
   ]);
+  const approvedBy = new Map(approvedOver.map((r) => [r.planId, r._sum.delta ?? ZERO]));
   const byMaterial = new Map(balances.map((b) => [b.materialId, b]));
   const ids = new Set([...plans.map((p) => p.materialId), ...balances.map((b) => b.materialId)]);
   const planBy = new Map(plans.map((p) => [p.materialId, p]));
@@ -91,7 +98,14 @@ export async function storeRows(ctx: Ctx, projectId: string, filter: StoreFilter
     const received = b ? netReceived(b) : ZERO;
     const onHand = b?.onHand ?? ZERO;
     const prog = p ? planProgress({ revisedQty: p.revisedQty, netReceived: received }) : null;
-    const over = p ? prog!.variance.gt(0) : received.gt(0);
+    // "over the estimate" is measured against the estimate and its change orders. An approved variance raises the
+    // revised plan (so the same quantity is not asked about twice), but it is still a variance and stays visible.
+    // (a change order can take the plan below what a variance added: the estimate then holds none of it, not less)
+    const net = p ? qtyBalance([p.revisedQty], [approvedBy.get(p.id) ?? ZERO]) : ZERO;
+    const agreed = net.isNegative() ? ZERO : net;
+    const variance = p ? planProgress({ revisedQty: agreed, netReceived: received }).variance : null;
+    const inPlan = !!p && !(p.plannedQty.isZero() && agreed.isZero());
+    const over = variance ? variance.gt(0) : received.gt(0);
     const low = !!p && p.revisedQty.gt(0) && belowPercentOf(onHand, p.revisedQty, "10") && prog!.remaining.gt(0);
     rows.push({
       materialId,
@@ -104,9 +118,9 @@ export async function storeRows(ctx: Ctx, projectId: string, filter: StoreFilter
       returned: (b?.returnedTotal ?? ZERO).toFixed(3),
       onHand: onHand.toFixed(3),
       remaining: prog?.remaining.toFixed(3) ?? null,
-      variance: prog?.variance.toFixed(3) ?? null,
+      variance: variance?.toFixed(3) ?? null,
       percent: p ? (planPercent(received, p.revisedQty)?.toFixed(1) ?? null) : null,
-      inPlan: !!p,
+      inPlan,
       over,
       low,
       plannedUnitCost: money ? (p?.plannedUnitCost?.toFixed(4) ?? null) : null,

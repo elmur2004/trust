@@ -122,7 +122,7 @@ export async function deriveDayInTx(
     workDate,
     schedule,
     sessions,
-    punches: punches.map((p) => p.punchedAt),
+    punches: punches.map((p) => ({ at: p.punchedAt, direction: p.direction })),
     leave: (leave?.type as "ANNUAL" | "SICK" | "MISSION" | "UNPAID" | undefined) ?? null,
     holiday: !!holiday,
     travelCapMin: Number(s["attendance.travelCapMin"]),

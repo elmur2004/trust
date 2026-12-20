@@ -18,6 +18,10 @@ import { projectPosition } from "./position";
 
 const id = z.string().min(1).max(64);
 
+/** A suggestion's detail as comparable text (jsonb does not keep the key order it was written in). */
+const flat = (detail: unknown) =>
+  JSON.stringify(Object.entries((detail ?? {}) as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)));
+
 /**
  * Re-evaluate one project's rules (nightly 02:30 and after every payment): opens missing suggestions, resolves the
  * ones whose condition cleared. Skips a project that is already locked and rules snoozed by a dismissal.
@@ -54,7 +58,7 @@ export async function evaluateProject(projectId: string, now = new Date()) {
     const locked = await tx.portalLock.findFirst({ where: { projectId, releasedAt: null }, select: { id: true } });
     const open = await tx.lockSuggestion.findMany({
       where: { projectId, status: "OPEN" },
-      select: { id: true, rule: true, invoiceId: true },
+      select: { id: true, rule: true, invoiceId: true, detail: true },
     });
     const key = (r: string, inv: string | null) => `${r}:${inv ?? ""}`;
     const want = new Set(wanted.map((w) => key(w.rule, w.invoiceId)));
@@ -65,6 +69,12 @@ export async function evaluateProject(projectId: string, now = new Date()) {
           where: { id: o.id, status: "OPEN" },
           data: { status: "RESOLVED", closedAt: now },
         });
+    // conditions that still hold: the card shows today's amount and days, not the ones of the first evaluation
+    for (const o of open) {
+      const w = wanted.find((x) => key(x.rule, x.invoiceId) === key(o.rule, o.invoiceId));
+      if (w && flat(o.detail) !== flat(w.detail))
+        await tx.lockSuggestion.updateMany({ where: { id: o.id, status: "OPEN" }, data: { detail: w.detail } });
+    }
     if (locked) return;
     for (const w of wanted) {
       if (open.some((o) => key(o.rule, o.invoiceId) === key(w.rule, w.invoiceId))) continue;

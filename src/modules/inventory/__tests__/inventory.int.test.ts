@@ -445,16 +445,15 @@ describe("projects + inventory (real Postgres)", () => {
       /immutable/,
     );
 
-    // a removal larger than the plan is clamped at zero
+    // the first order already took 4 of the line's 100: only 96 are left to remove (the added 10 are their own line)
     const c2 = await co.createChangeOrder(manager, { projectId: x.projectId, title: "إلغاء" });
-    await co.addChangeOrderLine(manager, {
-      changeOrderId: c2.changeOrderId,
-      estimateLineId: line.id,
-      qtyDelta: "-100",
-    });
+    const remove = (qtyDelta: string) =>
+      co.addChangeOrderLine(manager, { changeOrderId: c2.changeOrderId, estimateLineId: line.id, qtyDelta });
+    expect((await problem(remove("-100"))).status).toBe(422);
+    await remove("-96");
     await co.submitChangeOrder(manager, c2.changeOrderId);
     await co.recordChangeOrderDecision(manager, { changeOrderId: c2.changeOrderId, decision: "APPROVED" });
-    expect((await plan(x.projectId, cement.id))!.revisedQty.toFixed(3)).toBe("0.180");
+    expect((await plan(x.projectId, cement.id))!.revisedQty.toFixed(3)).toBe("0.300"); // 3.18 − 96 × 0.03
   });
 
   it("purchase request: over the remaining plan needs a reason; manager approves in the inbox", async () => {

@@ -1300,6 +1300,11 @@ export async function recordClientDecision(ctx: Ctx, input: DecisionInput) {
     const v = await lockVersion(tx, input.versionId);
     if (v.status !== "SENT") throw Conflict("NOT_SENT", "القرار بيتسجل على نسخة متبعتة بس");
     if (input.decision === "ACCEPTED") {
+      // same rule as a quotation: past its validity date the prices are no longer offered, whether or not the
+      // nightly job has marked the version EXPIRED yet
+      const valid = await tx.estimateVersion.findUniqueOrThrow({ where: { id: v.id }, select: { validUntil: true } });
+      if (valid.validUntil && dateOnly(valid.validUntil) < todayCairo())
+        throw Conflict("ESTIMATE_EXPIRED", "صلاحية المقايسة خلصت؛ اعمل نسخة جديدة بأسعار النهارده");
       // a newer open version would be orphaned (it could never be sent): a draft is discarded, one in review blocks
       const open = await tx.estimateVersion.findMany({
         where: {

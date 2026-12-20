@@ -47,8 +47,13 @@ vi.mock("next/headers", async () => {
 afterAll(async () => {
   const g = globalThis as unknown as { prisma?: { $disconnect(): Promise<void> } };
   await g.prisma?.$disconnect();
+  // every scenario of this file is also a check that the books still add up (see ledger-reconcile.ts)
+  const { reconcileLedgers } = await import("./ledger-reconcile");
+  const wrong = await reconcileLedgers(process.env.DATABASE_URL!);
   const c = new pg.Client({ connectionString: adminUrl });
   await c.connect();
   await c.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
   await c.end();
+  if (wrong.length)
+    throw new Error(`Stored figures do not reconcile after this file:\n${wrong.slice(0, 20).join("\n")}`);
 });

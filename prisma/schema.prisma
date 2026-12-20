@@ -2481,8 +2481,9 @@ model PaymentAllocation {
 
   // trigger (raw SQL): insert-only (no UPDATE/DELETE: void the payment and record it again); the invoice is
   // ISSUED or PARTIALLY_PAID and belongs to the payment's client, the payment is not voided, and the
-  // payment's allocations never exceed its amount
-  @@unique([paymentId, invoiceId])
+  // payment's allocations never exceed its amount. A pair may repeat: credit left on a payment can return to an
+  // invoice it already paid part of (rows are insert-only, so the first one cannot be raised)
+  @@index([paymentId, invoiceId])
   @@index([invoiceId])
 }
 

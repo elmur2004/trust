@@ -64,7 +64,11 @@ const spendInput = z.object({
   capturedAt: z.iso.datetime({ offset: true }).optional().nullable(),
 });
 
-/** A site engineer records a spend from their custody (PENDING). Idempotent by clientMutationId. */
+/**
+ * A site engineer records a spend from their custody (PENDING). Idempotent by clientMutationId. The site must be
+ * running (docs/plans/phase-7.md Q4): not one that has not started, and not a closed one, whose costs are final.
+ * A handed-over site still takes the last small jobs until it is closed.
+ */
 export async function recordSpend(ctx: Ctx, raw: unknown) {
   const i = spendInput.parse(raw);
   assertCan(ctx, "custody.spend", { projectId: i.projectId, ownerUserId: ctx.userId });
@@ -100,6 +104,12 @@ export async function recordSpend(ctx: Ctx, raw: unknown) {
     ]);
   return db
     .$transaction(async (tx) => {
+      // shared lock: closing the project (FOR UPDATE) waits for this spend, then sees it as pending and refuses
+      const site = await tx.$queryRaw<{ status: string }[]>`
+        SELECT "status"::text AS "status" FROM "Project" WHERE "id" = ${i.projectId} FOR SHARE`;
+      if (!site[0]) throw NotFound("المشروع");
+      if (site[0].status === "CLOSED") throw Conflict("PROJECT_CLOSED", "المشروع مقفول؛ مفيش مصاريف جديدة عليه");
+      if (site[0].status === "PLANNED") throw Conflict("PROJECT_NOT_ACTIVE", "المشروع لسه ما بدأش");
       const acc = await accountOf(tx, emp.id);
       const t = await tx.custodyTransaction.create({
         data: {
