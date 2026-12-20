@@ -60,6 +60,9 @@ export default function GeofenceMap({
             <Marker
               position={center}
               icon={pin}
+              title={label}
+              alt={label}
+              keyboard={!readOnly}
               draggable={!readOnly}
               eventHandlers={{
                 dragend: (e) => {
@@ -71,7 +74,8 @@ export default function GeofenceMap({
             <Circle
               center={center}
               radius={radiusM}
-              pathOptions={{ className: "geofence-circle", weight: 2, fillOpacity: 0.12 }}
+              className="geofence-circle"
+              pathOptions={{ weight: 2, fillOpacity: 0.12 }}
             />
           </>
         ) : null}

@@ -4,14 +4,18 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
+import { todayCairo } from "@/lib/time";
+import { useConfirm } from "@/components/trust/confirm";
+import { DateText } from "@/components/trust/date-text";
+import { MoreMenu } from "@/components/trust/more-menu";
 import { EmptyState } from "@/components/trust/empty-state";
 import { HeroKpiCard } from "@/components/trust/kpi-card";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText, QtyText } from "@/components/trust/money-text";
 import { PdfButton } from "@/components/trust/pdf-open";
 import { StatusChip } from "@/components/trust/status-chip";
-import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
-import { Pager, SelectFilter } from "@/components/trust/url-filters";
+import { RowLink, Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
+import { Pager, SelectFilter, FilterBar, ListEmpty } from "@/components/trust/url-filters";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/skeleton";
@@ -40,6 +44,22 @@ type Row = {
   quotation: { id: string; number: string } | null;
 };
 
+/** Issued, not fully paid, and past its due date (Cairo today). */
+const isOverdue = (i: { status: string; dueDate: string | null }) =>
+  (i.status === "ISSUED" || i.status === "PARTIALLY_PAID") && i.dueDate !== null && i.dueDate < todayCairo();
+
+/** "Overdue" already says the invoice was issued; money that has arrived (partly paid) is never hidden by it. */
+function InvoiceState({ inv }: { inv: { status: string; dueDate: string | null } }) {
+  const t = useTranslations("invoices");
+  if (!isOverdue(inv)) return <InvoiceStatusChip status={inv.status} />;
+  return (
+    <span className="inline-flex flex-wrap gap-1 max-md:justify-end">
+      <StatusChip tone="danger">{t("overdue")}</StatusChip>
+      {inv.status === "PARTIALLY_PAID" ? <InvoiceStatusChip status={inv.status} /> : null}
+    </span>
+  );
+}
+
 export function InvoicesList({
   page,
   pageNo,
@@ -51,7 +71,7 @@ export function InvoicesList({
   const tc = useTranslations("common");
   return (
     <>
-      <div className="mb-4 flex flex-wrap gap-2">
+      <FilterBar>
         <SelectFilter
           param="status"
           label={t("statusLabel")}
@@ -61,12 +81,14 @@ export function InvoicesList({
             label: t(`status.${s}`),
           }))}
         />
-      </div>
-      <Card className="overflow-hidden p-0 md:p-0">
+      </FilterBar>
+      <Card className="overflow-clip p-0 md:p-0">
         {page.rows.length === 0 ? (
-          <EmptyState title={t("empty")} />
+          <ListEmpty>
+            <EmptyState title={t("empty")} />
+          </ListEmpty>
         ) : (
-          <Table caption={t("title")}>
+          <Table stack caption={t("title")}>
             <THead>
               <tr>
                 <Th>{t("number")}</Th>
@@ -79,24 +101,26 @@ export function InvoicesList({
             <TBody>
               {page.rows.map((i) => (
                 <Tr key={i.id}>
-                  <Td>
-                    <Link href={`/finance/invoices/${i.id}`} className="font-medium text-ink-900 hover:underline">
+                  <Td lead>
+                    <RowLink href={`/finance/invoices/${i.id}`}>
                       {i.number ? <bdi dir="ltr">{i.number}</bdi> : t("draft")}
-                    </Link>
+                    </RowLink>
                     {i.quotation ? (
                       <span className="block text-xs text-ink-500">
                         <bdi dir="ltr">{i.quotation.number}</bdi>
                       </span>
                     ) : null}
                   </Td>
-                  <Td>{i.client.name}</Td>
-                  <Td>
-                    <InvoiceStatusChip status={i.status} />
+                  <Td label={t("client")}>{i.client.name}</Td>
+                  <Td side>
+                    <InvoiceState inv={i} />
                   </Td>
-                  <Td numeric>
+                  <Td numeric label={t("total")}>
                     <MoneyText value={i.total} />
                   </Td>
-                  <Td className="text-ink-500 tabular">{i.dueDate ?? "—"}</Td>
+                  <Td className={isOverdue(i) ? "text-danger-600" : "text-ink-500"} label={t("dueDate")}>
+                    <DateText value={i.dueDate} />
+                  </Td>
                 </Tr>
               ))}
             </TBody>
@@ -115,16 +139,17 @@ export function InvoicesList({
 
 export function InvoiceDetail({ inv, canManage }: { inv: InvoiceDto; canManage: boolean }) {
   const t = useTranslations("invoices");
-  const tc = useTranslations("common");
   const router = useRouter();
   const { run, pending, error } = useActionRunner();
-  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Africa/Cairo" });
+  const [ask, confirmDialog] = useConfirm();
+  const today = todayCairo();
+  const overdue = isOverdue(inv);
   return (
     <>
       <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-sm text-ink-500">
-            <Link href="/finance/invoices" className="hover:underline">
+            <Link href="/finance/invoices" className="tap-area hover:underline">
               {t("title")}
             </Link>
           </p>
@@ -132,23 +157,54 @@ export function InvoiceDetail({ inv, canManage }: { inv: InvoiceDto; canManage: 
             {inv.number ? <bdi dir="ltr">{inv.number}</bdi> : t("draft")}
           </h1>
           <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-ink-500">
-            <InvoiceStatusChip status={inv.status} />
-            <Link href={`/clients/${inv.client.id}`} className="hover:underline">
+            <InvoiceState inv={inv} />
+            <Link href={`/clients/${inv.client.id}`} className="tap-area hover:underline">
               {inv.client.name}
             </Link>
             {inv.quotation ? (
-              <Link href={`/quotations/${inv.quotation.id}`} className="hover:underline">
+              <Link href={`/quotations/${inv.quotation.id}`} className="tap-area hover:underline">
                 · <bdi dir="ltr">{inv.quotation.number}</bdi>
               </Link>
             ) : null}
-            {inv.issueDate ? <span className="tabular">· {inv.issueDate}</span> : null}
+            {inv.issueDate ? (
+              <>
+                · <DateText value={inv.issueDate} />
+              </>
+            ) : null}
           </div>
         </div>
-        <PdfButton url={`/api/pdf/invoice/${inv.id}`} label={t("pdf")} />
+        <div className="flex items-center gap-2">
+          <PdfButton url={`/api/pdf/invoice/${inv.id}`} label={t("pdf")} />
+          {inv.status === "DRAFT" && canManage ? (
+            <MoreMenu
+              items={[
+                {
+                  label: t("deleteDraft"),
+                  icon: <Trash2 aria-hidden />,
+                  danger: true,
+                  onSelect: async () => {
+                    const ok = await ask({
+                      title: t("deleteDraftConfirm"),
+                      body: t("deleteDraftConfirmBody", { client: inv.client.name }),
+                      action: t("deleteDraft"),
+                      danger: true,
+                    });
+                    if (ok)
+                      run(
+                        () => deleteDraftInvoiceAction({ invoiceId: inv.id }),
+                        () => router.push("/finance/invoices"),
+                      );
+                  },
+                },
+              ]}
+            />
+          ) : null}
+          {confirmDialog}
+        </div>
       </header>
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
-        <Card className="overflow-hidden p-0 md:p-0">
-          <Table caption={t("lines")}>
+      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_20rem] xl:gap-6">
+        <Card className="overflow-clip p-0 md:p-0">
+          <Table stack caption={t("lines")}>
             <THead>
               <tr>
                 <Th>{t("description")}</Th>
@@ -160,14 +216,14 @@ export function InvoiceDetail({ inv, canManage }: { inv: InvoiceDto; canManage: 
             <TBody>
               {inv.lines.map((l) => (
                 <Tr key={l.id}>
-                  <Td>{l.description}</Td>
-                  <Td numeric>
+                  <Td lead>{l.description}</Td>
+                  <Td numeric label={t("qty")}>
                     <QtyText value={l.qty} />
                   </Td>
-                  <Td numeric>
+                  <Td numeric label={t("unitPrice")}>
                     <MoneyText value={l.unitPrice} currency={false} />
                   </Td>
-                  <Td numeric>
+                  <Td numeric label={t("total")}>
                     <MoneyText value={l.lineTotal} />
                   </Td>
                 </Tr>
@@ -179,7 +235,13 @@ export function InvoiceDetail({ inv, canManage }: { inv: InvoiceDto; canManage: 
           <HeroKpiCard
             label={t("total")}
             value={<MoneyText value={inv.total} />}
-            body={inv.discount !== "0.00" ? `${t("discount")}: ${inv.discount}` : undefined}
+            body={
+              inv.discount !== "0.00" ? (
+                <>
+                  {t("discount")}: <MoneyText value={inv.discount} />
+                </>
+              ) : undefined
+            }
           />
           {inv.status === "DRAFT" && canManage ? (
             <Card>
@@ -207,25 +269,9 @@ export function InvoiceDetail({ inv, canManage }: { inv: InvoiceDto; canManage: 
                   <Input id="i-due" name="dueDate" type="date" />
                 </Field>
                 <InlineError error={error} />
-                <div className="flex justify-between gap-2">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    className="text-danger-600"
-                    onClick={() =>
-                      run(
-                        () => deleteDraftInvoiceAction({ invoiceId: inv.id }),
-                        () => router.push("/finance/invoices"),
-                      )
-                    }
-                  >
-                    <Trash2 aria-hidden />
-                    {tc("remove")}
-                  </Button>
-                  <Button type="submit" loading={pending}>
-                    {t("issue")}
-                  </Button>
-                </div>
+                <Button type="submit" className="w-full" loading={pending}>
+                  {t("issue")}
+                </Button>
               </form>
             </Card>
           ) : null}
@@ -235,8 +281,8 @@ export function InvoiceDetail({ inv, canManage }: { inv: InvoiceDto; canManage: 
               <p className="font-medium text-ink-900">{inv.billTo.name}</p>
               {inv.billTo.phone ? <bdi dir="ltr">{inv.billTo.phone}</bdi> : null}
               {inv.dueDate ? (
-                <p className="mt-2 text-ink-500 tabular">
-                  {t("dueDate")}: {inv.dueDate}
+                <p className={`mt-2 tabular ${overdue ? "text-danger-600" : "text-ink-500"}`}>
+                  {t("dueDate")}: <DateText value={inv.dueDate} />
                 </p>
               ) : null}
             </Card>

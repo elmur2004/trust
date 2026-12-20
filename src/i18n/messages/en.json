@@ -87,7 +87,9 @@
     "mainNav": "Main navigation",
     "openMenu": "Open menu",
     "online": "Online",
-    "offline": "Offline"
+    "offline": "Offline",
+    "waiting": "Waiting for you",
+    "skipToContent": "Skip to content"
   },
   "field": {
     "nav": {
@@ -102,8 +104,7 @@
       "myProjects": "My sites",
       "noProjects": "No site is assigned to you yet. The manager will add you to a site.",
       "checkIn": "Check in",
-      "checkInSoon": "Check-in will be enabled soon",
-      "storekeeperHint": "Following every store from one place is coming soon",
+      "storekeeperHint": "Pick a store below to record a receipt or an issue",
       "custody": "Your custody balance",
       "payslipHint": "Your payslip is ready; check it and dispute if needed",
       "greetingEvening": "Good evening, {name}"
@@ -215,9 +216,11 @@
       "sent": "Site status sent",
       "queued": "Saved; it will send when you're online",
       "queuedNoPhoto": "Saved without the photo (photos need a connection); it will send when online",
-      "photoFailed": "The photo didn't upload. Send the status without it?",
+      "photoFailed": "The photo didn't upload",
       "retake": "Retake",
-      "removePhoto": "Remove the photo"
+      "removePhoto": "Remove the photo",
+      "photoFailedBody": "You can go back and try again, or send the site status without it.",
+      "sendWithoutPhoto": "Send without the photo"
     },
     "onboarding": {
       "title": "Set up this phone",
@@ -326,7 +329,8 @@
       "progress": "Progress",
       "gallery": "Photos",
       "chat": "Chat",
-      "invoices": "Invoices"
+      "invoices": "Invoices",
+      "estimate": "Estimate"
     },
     "home": {
       "title": "My projects",
@@ -346,10 +350,6 @@
     "activeProjects": "Active projects",
     "teamMembers": "Users",
     "openExceptions": "Open exceptions",
-    "phaseCard": "Current phase",
-    "phaseName": "Phase 0 — Foundation",
-    "phaseBody": "Sign-in and permissions, the three shells, the audit log and background jobs.",
-    "exceptionsSoon": "Arrives with attendance",
     "pendingApprovals": "Approvals waiting",
     "overdueFollowUps": "Overdue follow-ups",
     "pipeline": "Clients by stage",
@@ -360,14 +360,13 @@
       "spent": "Spent this month",
       "receivables": "Owed by clients",
       "pipeline": "Sent estimates awaiting an answer",
-      "pipelineCount": "{n} estimates",
-      "exceptionsToday": "Attendance exceptions today"
+      "pipelineCount": "{n, plural, =1 {1 estimate} other {# estimates}}"
     },
     "hero": {
       "label": "Projects cash position",
       "body": "Collected from clients minus everything spent on the projects",
-      "month": "This month: {amount}",
-      "prev": "Last month: {amount}",
+      "month": "This month",
+      "prev": "Last month",
       "negative": "Negative position"
     },
     "risk": {
@@ -396,17 +395,14 @@
       "title": "Needs your decision",
       "empty": "Nothing waits for you",
       "payroll": "Payroll {month} awaits your approval",
-      "approvals": "Approvals at your step: {n}",
       "variance": "Over-plan {material} — {project}"
     },
     "inbox": {
-      "title": "Approvals inbox",
       "approvals": "Approvals",
       "reports": "Reports to review",
       "exceptions": "Open attendance exceptions",
       "custody": "Custody spends waiting",
-      "overtime": "Overtime waiting",
-      "empty": "The inbox is empty"
+      "overtime": "Overtime waiting"
     },
     "today": {
       "title": "Sites today",
@@ -993,8 +989,6 @@
     "loading": "Loading…",
     "empty": "No data",
     "retry": "Try again",
-    "comingSoon": "Coming soon",
-    "comingSoonBody": "This page arrives in {phase}.",
     "back": "Back",
     "optional": "Optional",
     "required": "Required",
@@ -1026,18 +1020,20 @@
     "history": "History",
     "selected": "{n} selected",
     "total": "Total",
-    "confirm": "Confirm"
-  },
-  "phases": {
-    "1": "phase 1 (catalog & prices)",
-    "2": "phase 2 (estimates)",
-    "3": "phase 3 (clients & quotations)",
-    "4": "phase 4 (projects & stores)",
-    "5": "phase 5 (field app & attendance)",
-    "6": "phase 6 (tasks, reports & photos)",
-    "7": "phase 7 (custody, finance, portal & chat)",
-    "8": "phase 8 (payroll)",
-    "9": "phase 9 (dashboards)"
+    "confirm": "Confirm",
+    "noMatches": "Nothing matches these filters",
+    "noMatchesBody": "Change the search or the filter, or clear them to see the whole list.",
+    "clearFilters": "Clear filters",
+    "goBack": "Go back",
+    "clearSelection": "Clear the selection",
+    "recordAccepted": "Record the approval",
+    "recordRejected": "Record the refusal",
+    "showTyped": "Show what I typed",
+    "prevMonth": "Previous month",
+    "nextMonth": "Next month",
+    "listSeparator": ", ",
+    "selectionActions": "Actions on the selection",
+    "notSet": "Not set"
   },
   "projectStatus": {
     "PLANNED": "Planned",
@@ -1150,7 +1146,8 @@
       "noPrice": "No price",
       "trend": "Price trend",
       "saved": "Material saved",
-      "perBase": "per {unit}"
+      "perBase": "per {unit}",
+      "bulkApply": "Apply the change"
     },
     "labor": {
       "title": "Labour rates",
@@ -1308,11 +1305,12 @@
       "total": "Approx. total",
       "use": "Use template",
       "delete": "Delete template",
-      "confirmDelete": "Delete this template? Estimates made from it are not affected.",
+      "confirmDelete": "Delete the template “{name}”?",
       "deleted": "Template deleted",
       "saveTitle": "Save as template",
       "saveHint": "Sections, items and quantities are saved; prices are recalculated when used.",
-      "saved": "Template saved"
+      "saved": "Template saved",
+      "confirmDeleteBody": "Estimates made from it are not affected."
     },
     "editor": {
       "title": "Estimate",
@@ -1320,7 +1318,6 @@
       "validUntil": "Valid until {date}",
       "versions": "Versions",
       "submitted": "Sent for review",
-      "projectPhase4": "Creating a project from the estimate comes with the projects phase",
       "drift": "{n} lines have new prices since they were priced. Refresh prices?",
       "refresh": "Refresh prices",
       "refreshed": "Prices refreshed",
@@ -1339,7 +1336,8 @@
       "decision": "Record client decision",
       "newVersion": "New version",
       "createProject": "Create project",
-      "saveTemplate": "Save as template"
+      "saveTemplate": "Save as template",
+      "openProject": "Open the project"
     },
     "pdf": {
       "menu": "PDF",
@@ -1358,7 +1356,7 @@
       "subtotal": "Section total",
       "rename": "Rename",
       "customLine": "Custom line",
-      "confirmDeleteSection": "Delete this section and its lines?",
+      "confirmDeleteSection": "Delete the section “{name}”?",
       "deleteSection": "Delete section",
       "item": "Item",
       "unit": "Unit",
@@ -1369,7 +1367,7 @@
       "total": "Total",
       "contractor": "Contractor",
       "emptySection": "No lines in this section",
-      "confirmDeleteLine": "Delete this line?",
+      "confirmDeleteLine": "Delete the line “{name}”?",
       "pasted": "{n} quantities pasted",
       "overridePrice": "Edit price",
       "noContractor": "Region rate",
@@ -1387,7 +1385,8 @@
       "clientNote": "Note for the client",
       "clientNoteHint": "Shown in the “Notes” column of the client estimate",
       "materialsNote": "Price depends on materials",
-      "clearNote": "Clear the note"
+      "clearNote": "Clear the note",
+      "confirmDeleteSectionBody": "All of its lines ({n}) are removed from this estimate."
     },
     "flags": {
       "missingLabor": "No labour price",
@@ -1418,7 +1417,8 @@
       "termsHint": "Terms must total 100%. Amounts follow the estimate total.",
       "termLabel": "Term",
       "termPercent": "Percent",
-      "addTerm": "+ Term"
+      "addTerm": "+ Term",
+      "breakdown": "Total breakdown"
     },
     "override": {
       "title": "Edit line price",
@@ -1691,7 +1691,9 @@
       "PARTIALLY_PAID": "Partly paid",
       "PAID": "Paid",
       "VOID": "Void"
-    }
+    },
+    "markLost": "Mark as lost",
+    "editClient": "Edit client details"
   },
   "quotations": {
     "title": "Quotations",
@@ -1767,7 +1769,7 @@
   },
   "invoices": {
     "title": "Invoices",
-    "subtitle": "Client invoices. Collections and portal locks come with the finance phase.",
+    "subtitle": "Every client invoice, with the overdue ones marked",
     "detailTitle": "Invoice",
     "statusLabel": "Status",
     "allStatuses": "All statuses",
@@ -1794,7 +1796,11 @@
       "PARTIALLY_PAID": "Partly paid",
       "PAID": "Paid",
       "VOID": "Void"
-    }
+    },
+    "overdue": "Overdue",
+    "deleteDraft": "Delete draft",
+    "deleteDraftConfirm": "Delete this draft invoice?",
+    "deleteDraftConfirmBody": "The draft for {client} has no number yet. Deleting it cannot be undone."
   },
   "projects": {
     "title": "Projects",
@@ -1997,8 +2003,9 @@
     "statusLabel": "Status",
     "newDescription": "Write a title and the reason; lines are added next.",
     "addLineDescription": "From the catalog, an accepted-estimate line, or a free priced line.",
-    "deleteConfirm": "Delete this draft?",
-    "cancelConfirm": "Cancel this change order? This cannot be undone."
+    "deleteConfirm": "Delete the draft change order {number}?",
+    "cancelConfirm": "Cancel change order {number}?",
+    "cancelConfirmBody": "This cannot be undone."
   },
   "stock": {
     "title": "Site store",
@@ -2253,7 +2260,15 @@
     "sheet": {
       "title": "Month sheet",
       "noData": "No data",
-      "legend": "✓ present · ت late · غ absent · إ leave · م mission · ع holiday · · weekend · ? incomplete · red dot = exception"
+      "exceptions": "{n} exceptions",
+      "exceptionMark": "Has an exception",
+      "marks": {
+        "LATE": "L",
+        "ABSENT": "A",
+        "LEAVE": "V",
+        "MISSION": "M",
+        "HOLIDAY": "H"
+      }
     },
     "fingerprint": {
       "file": "Fingerprint export (Excel or CSV)",
@@ -2513,7 +2528,8 @@
     "offline": "No connection — chat needs the internet to send",
     "confirmDelete": "Delete this message?",
     "removeAttachment": "Remove photo",
-    "systemCard": "System update"
+    "systemCard": "System update",
+    "messages": "Messages"
   },
   "custody": {
     "title": "Custody",
@@ -2703,7 +2719,6 @@
     "progress": "Progress",
     "progressUnknown": "Shown once reports are accepted",
     "nextPayment": "Next payment",
-    "openInvoices": "Due invoices",
     "noOpen": "Nothing due",
     "invoicesTitle": "Invoices and payments",
     "payments": "Payments",
@@ -2737,7 +2752,13 @@
     "chatTitle": "Chat with the project team",
     "total": "Total",
     "chatEmpty": "Chat is not open for this project yet",
-    "back": "Back"
+    "back": "Back",
+    "changeOrdersWaiting": "{n, plural, =1 {A change to your estimate is waiting for your answer} other {# changes to your estimate are waiting for your answer}}",
+    "reviewChangeOrders": "Review the changes",
+    "allInvoices": "All invoices and payments",
+    "latestPhotos": "Latest photos",
+    "allPhotos": "All photos",
+    "pdf": "PDF"
   },
   "payroll": {
     "title": "Payroll",
@@ -3064,14 +3085,15 @@
   },
   "search": {
     "title": "Search",
-    "hint": "Clients, projects, estimates, items — type at least two letters",
-    "placeholder": "Search a client, project or estimate…",
+    "hint": "Type a client, project or estimate, or the name of a page",
+    "placeholder": "Find a client, project or page…",
     "empty": "No results",
     "kinds": {
       "client": "Client",
       "project": "Project",
       "estimate": "Estimate",
-      "item": "Item"
+      "item": "Item",
+      "page": "Page"
     },
     "loading": "Searching…",
     "error": "Search failed, try again",

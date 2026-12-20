@@ -3,6 +3,7 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { PasswordInput } from "@/components/trust/password-input";
 import { Field, Input } from "@/components/ui/input";
 import { authClient } from "@/lib/auth/client";
 
@@ -50,15 +51,7 @@ export function LoginForm({ next }: { next: string | null }) {
         />
       </Field>
       <Field id="password" label={t("password")}>
-        <Input
-          id="password"
-          name="password"
-          type="password"
-          autoComplete="current-password"
-          required
-          dir="ltr"
-          className="text-start"
-        />
+        <PasswordInput id="password" name="password" autoComplete="current-password" required />
       </Field>
       {error ? (
         <p role="alert" className="rounded-control bg-danger-50 px-4 py-3 text-sm text-danger-600">

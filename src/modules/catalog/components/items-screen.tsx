@@ -2,14 +2,15 @@
 import { AlertTriangle, Plus, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import { toast } from "sonner";
+import { DateText } from "@/components/trust/date-text";
 import { EmptyState } from "@/components/trust/empty-state";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
-import { Pager, SearchBox, SelectFilter, useUrlParams } from "@/components/trust/url-filters";
+import { Pager, SearchBox, SelectFilter, useUrlParams, FilterBar, ListEmpty } from "@/components/trust/url-filters";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Combobox, type ComboOption } from "@/components/ui/combobox";
@@ -65,8 +66,8 @@ export function ItemsScreen(p: Props) {
 
   return (
     <div className="grid gap-6 lg:grid-cols-[15rem_minmax(0,1fr)]">
-      <aside aria-label={t("category")} className="min-w-0">
-        <Card className="p-2 md:p-2">
+      <aside aria-label={t("category")} className="hidden min-w-0 lg:block">
+        <Card className="sticky top-20 max-h-[calc(100dvh-6rem)] overflow-y-auto p-2 md:p-2">
           <ul className="space-y-0.5 text-sm">
             <li>
               <CatLink active={!p.filter.categoryId} onClick={() => set({ categoryId: null })}>
@@ -105,8 +106,31 @@ export function ItemsScreen(p: Props) {
       </aside>
 
       <div className="min-w-0 space-y-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <SearchBox placeholder={t("items.searchPlaceholder")} />
+        <FilterBar
+          below
+          search={<SearchBox placeholder={t("items.searchPlaceholder")} />}
+          action={
+            p.canEdit ? (
+              <Button onClick={() => setOpen({ id: null })}>
+                <Plus aria-hidden />
+                {t("items.new")}
+              </Button>
+            ) : null
+          }
+        >
+          {/* the category tree beside the list has no room here: the same filter as a list */}
+          <SelectFilter
+            param="categoryId"
+            label={t("category")}
+            allLabel={t("items.allCategories")}
+            className="lg:hidden"
+            options={tops.flatMap((top) => [
+              { value: top.id, label: top.nameAr },
+              ...p.categories
+                .filter((c) => c.parentId === top.id)
+                .map((c) => ({ value: c.id, label: `${top.nameAr} — ${c.nameAr}` })),
+            ])}
+          />
           <SelectFilter
             param="supplierId"
             label={t("supplier")}
@@ -126,26 +150,22 @@ export function ItemsScreen(p: Props) {
             options={p.regions.map((r) => ({ value: r.id, label: `${t("items.costIn")}: ${r.nameAr}` }))}
           />
           <Button
-            variant={missingOn ? "primary" : "secondary"}
+            variant={missingOn ? "tonal" : "secondary"}
             aria-pressed={missingOn}
             onClick={() => set({ missing: missingOn ? null : "true" })}
           >
             <AlertTriangle aria-hidden />
             {t("items.missingFilter")}
           </Button>
-          {p.canEdit ? (
-            <Button onClick={() => setOpen({ id: null })}>
-              <Plus aria-hidden />
-              {t("items.new")}
-            </Button>
-          ) : null}
-        </div>
+        </FilterBar>
 
-        <Card className="overflow-hidden p-0 md:p-0">
+        <Card className="overflow-clip p-0 md:p-0">
           {p.page.rows.length === 0 ? (
-            <EmptyState title={t("items.empty")} body={t("items.emptyBody")} />
+            <ListEmpty>
+              <EmptyState title={t("items.empty")} body={t("items.emptyBody")} />
+            </ListEmpty>
           ) : (
-            <Table caption={t("items.title")}>
+            <Table stack caption={t("items.title")} style={{ "--stack-cols": 3 } as CSSProperties}>
               <THead>
                 <tr>
                   <Th>{t("items.title")}</Th>
@@ -167,7 +187,7 @@ export function ItemsScreen(p: Props) {
                     onClick={() => setOpen({ id: r.id })}
                     data-testid={`item-row-${r.code ?? r.id}`}
                   >
-                    <Td className="min-w-56">
+                    <Td className="min-w-56" lead>
                       <button type="button" className="text-start font-medium text-ink-900 hover:underline">
                         {r.nameAr}
                       </button>
@@ -179,15 +199,21 @@ export function ItemsScreen(p: Props) {
                         ) : null}
                       </span>
                     </Td>
-                    <Td className="text-ink-500">{r.categoryName}</Td>
-                    <Td className="text-ink-500">{r.unit.nameAr}</Td>
-                    <Td numeric>{r.cost ? <MoneyText value={r.cost.materialUnitCost} currency={false} /> : null}</Td>
-                    <Td numeric>
+                    <Td className="text-ink-500" label={t("category")}>
+                      {r.categoryName}
+                    </Td>
+                    <Td className="text-ink-500" label={t("unit")}>
+                      {r.unit.nameAr}
+                    </Td>
+                    <Td numeric wideOnly>
+                      {r.cost ? <MoneyText value={r.cost.materialUnitCost} currency={false} /> : null}
+                    </Td>
+                    <Td numeric wideOnly>
                       {r.cost && r.pricingMode !== "FIXED" ? (
                         <MoneyText value={r.cost.laborUnitCost} currency={false} />
                       ) : null}
                     </Td>
-                    <Td numeric className="font-medium text-ink-900">
+                    <Td numeric className="font-medium text-ink-900" label={t("items.unitCost")}>
                       {r.cost ? <MoneyText value={r.cost.unitCost} /> : null}
                     </Td>
                     <Td>
@@ -240,7 +266,7 @@ function CatLink({
     >
       <span className="min-w-0 truncate">{children}</span>
       {count !== undefined ? (
-        <span className={cn("text-xs tabular", active ? "text-cream" : "text-ink-400")}>{count}</span>
+        <span className={cn("text-xs tabular", active ? "text-cream" : "text-ink-500")}>{count}</span>
       ) : null}
     </button>
   );
@@ -740,7 +766,7 @@ function LaborPanel({
           </div>
         </form>
       ) : null}
-      <Table caption={t("items.laborRates")}>
+      <Table stack caption={t("items.laborRates")}>
         <THead>
           <tr>
             <Th>{t("region")}</Th>
@@ -752,12 +778,14 @@ function LaborPanel({
         <TBody>
           {item.laborRates.map((r) => (
             <Tr key={r.id} className={r.id === item.cost?.laborRateId ? "bg-gold-50" : undefined}>
-              <Td>{r.regionName ?? t("global")}</Td>
-              <Td>{r.contractorName ?? "—"}</Td>
-              <Td numeric>
+              <Td lead>{r.regionName ?? t("global")}</Td>
+              <Td label={t("contractor")}>{r.contractorName ?? "—"}</Td>
+              <Td numeric label={t("items.unitRate")}>
                 <MoneyText value={r.unitRate} />
               </Td>
-              <Td className="text-ink-500 tabular">{r.effectiveFrom}</Td>
+              <Td className="text-ink-500 tabular" label={t("effectiveFrom")}>
+                <DateText value={r.effectiveFrom} />
+              </Td>
             </Tr>
           ))}
         </TBody>
@@ -771,7 +799,7 @@ function CostBreakdown({ cost }: { cost: CostDto | null }) {
   if (!cost) return null;
   return (
     <div className="space-y-3">
-      <Table caption={t("items.costBreakdown")}>
+      <Table stack caption={t("items.costBreakdown")}>
         <THead>
           <tr>
             <Th>{t("materials.title")}</Th>
@@ -782,14 +810,18 @@ function CostBreakdown({ cost }: { cost: CostDto | null }) {
         </THead>
         <TBody>
           {cost.components.map((c) => (
-            <Tr key={c.materialId} className={c.isOptional ? "text-ink-400" : undefined}>
-              <Td>
+            <Tr key={c.materialId} className={c.isOptional ? "text-ink-500" : undefined}>
+              <Td lead>
                 {c.nameAr}
                 {c.isOptional ? <span className="ms-2 text-xs">({t("items.optional")})</span> : null}
               </Td>
-              <Td numeric>{c.qtyPerUnit}</Td>
-              <Td numeric>{c.wastePct}%</Td>
-              <Td numeric>
+              <Td numeric label={t("items.qtyPerUnit")}>
+                {c.qtyPerUnit}
+              </Td>
+              <Td numeric label={t("items.waste")}>
+                {c.wastePct}%
+              </Td>
+              <Td numeric label={t("price")}>
                 {c.unitPrice ? (
                   <MoneyText value={c.unitPrice} />
                 ) : (
@@ -821,7 +853,7 @@ function CostBreakdown({ cost }: { cost: CostDto | null }) {
         </div>
       </dl>
       <CostFlags cost={cost} />
-      <p className="text-xs text-ink-400">
+      <p className="text-xs text-ink-500">
         <Link href="/catalog/materials" className="underline">
           {t("tabs.materials")}
         </Link>

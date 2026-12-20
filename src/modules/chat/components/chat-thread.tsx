@@ -245,7 +245,12 @@ export function ChatThread({
       <p className="mb-2 text-xs text-ink-500" role="status">
         {mode === "live" ? t("live") : t("polling")}
       </p>
-      <ol className="min-h-48 flex-1 space-y-3 overflow-y-auto pe-1" aria-live="polite">
+      <ol
+        tabIndex={0} // the arrow keys scroll the conversation even when no message has a link
+        aria-label={t("messages")}
+        className="min-h-48 flex-1 space-y-3 overflow-y-auto rounded-panel pe-1 focus-visible:outline-2 focus-visible:outline-gold-500"
+        aria-live="polite"
+      >
         {msgs.length === 0 ? <li className="text-sm text-ink-500">{t("empty")}</li> : null}
         {msgs.map((m) => (
           <li key={m.id} className={cn("flex", m.mine ? "justify-start" : "justify-end")}>

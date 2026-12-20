@@ -79,7 +79,7 @@ export function QuotationEditor({
       <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-sm text-ink-500">
-            <Link href="/quotations" className="hover:underline">
+            <Link href="/quotations" className="tap-area hover:underline">
               {t("title")}
             </Link>
           </p>
@@ -88,7 +88,7 @@ export function QuotationEditor({
           </h1>
           <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-ink-500">
             <QuotationStatusChip status={q.status} />
-            <Link href={`/clients/${q.client.id}`} className="hover:underline">
+            <Link href={`/clients/${q.client.id}`} className="tap-area hover:underline">
               {q.client.name}
             </Link>
             {q.validUntil ? <span className="tabular">· {t("validUntil", { date: q.validUntil })}</span> : null}
@@ -117,11 +117,7 @@ export function QuotationEditor({
               {t("send")}
             </Button>
           ) : null}
-          {q.status === "SENT" ? (
-            <Button variant="gold" onClick={() => setDlg("decision")}>
-              {t("decision")}
-            </Button>
-          ) : null}
+          {q.status === "SENT" ? <Button onClick={() => setDlg("decision")}>{t("decision")}</Button> : null}
           {q.status !== "DRAFT" ? (
             <Button
               variant="secondary"
@@ -147,8 +143,8 @@ export function QuotationEditor({
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
         <div className="min-w-0 space-y-4">
-          <Card className="overflow-hidden p-0 md:p-0">
-            <Table caption={t("lines")}>
+          <Card className="overflow-clip p-0 md:p-0">
+            <Table stack caption={t("lines")}>
               <THead>
                 <tr>
                   <Th>{t("description")}</Th>
@@ -165,8 +161,8 @@ export function QuotationEditor({
               <TBody>
                 {q.lines.map((l) => (
                   <Tr key={`${l.id}-${l.qty}-${l.unitPrice}`} data-testid="quotation-line">
-                    <Td>{l.description}</Td>
-                    <Td numeric>
+                    <Td lead>{l.description}</Td>
+                    <Td numeric label={t("qty")}>
                       {draft ? (
                         <Input
                           aria-label={`${t("qty")} — ${l.description}`}
@@ -184,7 +180,7 @@ export function QuotationEditor({
                         <QtyText value={l.qty} />
                       )}
                     </Td>
-                    <Td numeric>
+                    <Td numeric label={t("unitPrice")}>
                       {draft ? (
                         <Input
                           aria-label={`${t("unitPrice")} — ${l.description}`}
@@ -204,7 +200,7 @@ export function QuotationEditor({
                         <MoneyText value={l.unitPrice} currency={false} />
                       )}
                     </Td>
-                    <Td numeric className="font-medium text-ink-900">
+                    <Td numeric className="font-medium text-ink-900" label={t("total")}>
                       <MoneyText value={l.lineTotal} />
                     </Td>
                     {draft ? (
@@ -231,7 +227,7 @@ export function QuotationEditor({
             <HeaderForm q={q} busy={busy} onSave={(fn) => mutate(fn, () => toast.success(tc("saved")))} />
           ) : null}
         </div>
-        <aside className="space-y-4 xl:sticky xl:top-4 xl:self-start">
+        <aside className="space-y-4 xl:sticky xl:top-20 xl:self-start">
           <HeroKpiCard label={t("total")} value={<MoneyText value={q.total} />} />
           <Card>
             <dl className="space-y-2 text-sm">
@@ -453,7 +449,7 @@ function DecisionDialog({
         <InlineError error={err} />
         <div className="flex justify-end">
           <Button type="submit" loading={busy}>
-            {tc("confirm")}
+            {d === "REJECTED" ? tc("recordRejected") : tc("recordAccepted")}
           </Button>
         </div>
       </form>

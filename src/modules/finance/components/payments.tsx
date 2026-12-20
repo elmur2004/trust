@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { DateText } from "@/components/trust/date-text";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
 import { StatusChip } from "@/components/trust/status-chip";
@@ -184,7 +185,7 @@ export function PaymentsList({ rows, canManage }: { rows: PaymentRow[]; canManag
             <div className="min-w-0 flex-1">
               <p className="font-medium text-ink-900">{p.client.name}</p>
               <p className="text-xs text-ink-500">
-                <bdi dir="ltr">{p.receivedAt.split("-").reverse().join("/")}</bdi> · {t(`methods.${p.method}`)}
+                <DateText value={p.receivedAt} /> · {t(`methods.${p.method}`)}
                 {p.reference ? (
                   <>
                     {" · "}
@@ -210,7 +211,7 @@ export function PaymentsList({ rows, canManage }: { rows: PaymentRow[]; canManag
             </div>
             {p.voided ? <StatusChip tone="neutral">{t("voided")}</StatusChip> : null}
             {canManage && !p.voided ? (
-              <div className="flex gap-1">
+              <div className="flex flex-wrap gap-1">
                 {Number(p.credit) > 0 ? (
                   <Button
                     size="sm"

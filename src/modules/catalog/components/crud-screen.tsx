@@ -3,11 +3,12 @@ import { Archive, ArchiveRestore, Pencil, Plus } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/trust/empty-state";
 import { InlineError } from "@/components/trust/inline-error";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
-import { SearchBox } from "@/components/trust/url-filters";
+import { SearchBox, FilterBar, ListEmpty } from "@/components/trust/url-filters";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
@@ -64,7 +65,7 @@ export function CrudScreen({
   defaults = {},
 }: {
   kind: CrudKind;
-  labels: { new: string; empty: string; saved: string; editTitle?: string };
+  labels: { title: string; new: string; empty: string; saved: string; editTitle?: string };
   columns: { label: string; numeric?: boolean; ltr?: boolean }[];
   rows: CrudRow[];
   fields: FieldDef[];
@@ -101,20 +102,24 @@ export function CrudScreen({
 
   return (
     <>
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        {searchPlaceholder ? <SearchBox placeholder={searchPlaceholder} /> : <div className="flex-1" />}
-        {canEdit ? (
-          <Button onClick={() => open({ form: { ...defaults } })}>
-            <Plus aria-hidden />
-            {labels.new}
-          </Button>
-        ) : null}
-      </div>
-      <Card className="overflow-hidden p-0 md:p-0">
+      <FilterBar
+        search={searchPlaceholder ? <SearchBox placeholder={searchPlaceholder} /> : undefined}
+        action={
+          canEdit ? (
+            <Button onClick={() => open({ form: { ...defaults } })}>
+              <Plus aria-hidden />
+              {labels.new}
+            </Button>
+          ) : null
+        }
+      />
+      <Card className="overflow-clip p-0 md:p-0">
         {rows.length === 0 ? (
-          <EmptyState title={labels.empty} />
+          <ListEmpty ignore={["tab"]}>
+            <EmptyState title={labels.empty} />
+          </ListEmpty>
         ) : (
-          <Table>
+          <Table stack caption={labels.title}>
             <THead>
               <tr>
                 {columns.map((c) => (
@@ -131,9 +136,15 @@ export function CrudScreen({
               {rows.map((r) => (
                 <Tr key={r.id} className={r.active ? undefined : "opacity-60"} data-testid={`row-${r.id}`}>
                   {r.cells.map((c, i) => (
-                    <Td key={i} numeric={columns[i]?.numeric} className={i === 0 && r.indent ? "ps-10" : undefined}>
+                    <Td
+                      key={i}
+                      numeric={columns[i]?.numeric}
+                      lead={i === 0}
+                      label={i === 0 ? undefined : columns[i]?.label}
+                      className={cn(i === 0 && "text-ink-900 max-sm:pe-20!", i === 0 && r.indent && "ps-10")}
+                    >
                       {c === null || c === "" ? (
-                        <span className="text-ink-400">—</span>
+                        <span className="text-ink-500">—</span>
                       ) : columns[i]?.ltr ? (
                         <bdi dir="ltr">{c}</bdi>
                       ) : (
@@ -146,7 +157,7 @@ export function CrudScreen({
                       ) : null}
                     </Td>
                   ))}
-                  <Td className="text-end whitespace-nowrap">
+                  <Td corner className="text-end whitespace-nowrap">
                     {canEdit ? (
                       <>
                         <Button

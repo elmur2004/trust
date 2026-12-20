@@ -1,22 +1,26 @@
 "use client";
 /**
- * Ctrl+K (⌘K): search clients, projects, estimates and items the user may see. The shortcut uses the key's code
- * (KeyK), so it works on an Arabic keyboard layout too. Arrow keys move, Enter opens, Escape closes. Phones get an
- * icon button (no keyboard shortcut there).
+ * Ctrl+K (⌘K): jump to a page, or search the clients, projects, estimates and items the user may see. Opening it
+ * lists the role's pages; typing narrows them (any Arabic spelling) and adds the matching records. The shortcut uses
+ * the key's code (KeyK), so it works on an Arabic keyboard layout too. Arrow keys move, Enter opens, Escape closes.
+ * Phones get an icon button (no keyboard shortcut there).
  */
-import { Search } from "lucide-react";
+import { CornerDownLeft, Search } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { normalizeArabic } from "@/lib/arabic";
+import { cn } from "@/lib/utils";
 
 type Hit = { kind: string; id: string; title: string; sub: string | null; href: string };
+export type PalettePage = { key: string; href: string; label: string };
 type Status = "idle" | "loading" | "ok" | "error";
 
 const noop = () => () => undefined;
 const isApple = () => /Mac|iPhone|iPad/.test(navigator.platform);
 
-export function CommandPalette() {
+export function CommandPalette({ pages = [] }: { pages?: PalettePage[] }) {
   const t = useTranslations("search");
   const tc = useTranslations("common");
   const router = useRouter();
@@ -27,6 +31,15 @@ export function CommandPalette() {
   const [active, setActive] = useState(0);
   const apple = useSyncExternalStore(noop, isApple, () => false);
   const query = q.trim();
+  const options = useMemo<Hit[]>(() => {
+    const n = normalizeArabic(query);
+    const match = pages.filter((p) => !n || normalizeArabic(p.label).includes(n));
+    // records first once there are any: people who type a name are looking for that client or project
+    return [
+      ...(query.length < 2 ? [] : hits),
+      ...match.map((p) => ({ kind: "page", id: p.key, title: p.label, sub: null, href: p.href })),
+    ];
+  }, [pages, query, hits]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -66,9 +79,9 @@ export function CommandPalette() {
 
   // keep the highlighted option visible while moving with the arrow keys
   useEffect(() => {
-    const h = hits[active];
+    const h = options[active];
     if (h) document.getElementById(`cmdk-${h.kind}-${h.id}`)?.scrollIntoView({ block: "nearest" });
-  }, [active, hits]);
+  }, [active, options]);
 
   const onOpenChange = (next: boolean) => {
     setOpen(next);
@@ -76,6 +89,7 @@ export function CommandPalette() {
       setQ("");
       setHits([]);
       setStatus("idle");
+      setActive(0);
     }
   };
 
@@ -90,8 +104,8 @@ export function CommandPalette() {
       : status === "error"
         ? t("error")
         : status === "ok"
-          ? hits.length
-            ? t("count", { n: hits.length })
+          ? options.length
+            ? t("count", { n: options.length })
             : t("empty")
           : "";
 
@@ -134,16 +148,23 @@ export function CommandPalette() {
                 role="combobox"
                 aria-autocomplete="list"
                 aria-haspopup="listbox"
-                aria-expanded={hits.length > 0}
+                aria-expanded={options.length > 0}
                 aria-controls="cmdk-list"
-                aria-activedescendant={hits[active] ? `cmdk-${hits[active]!.kind}-${hits[active]!.id}` : undefined}
+                aria-activedescendant={
+                  options[active] ? `cmdk-${options[active]!.kind}-${options[active]!.id}` : undefined
+                }
                 value={q}
-                onChange={(e) => setQ(e.target.value)}
+                onChange={(e) => {
+                  setQ(e.target.value);
+                  setActive(0);
+                }}
                 onKeyDown={(e) => {
-                  if (!hits.length) return;
-                  if (e.key === "ArrowDown") (e.preventDefault(), setActive((a) => Math.min(a + 1, hits.length - 1)));
+                  // an Arabic or CJK input method uses Enter to commit its own text
+                  if (!options.length || e.nativeEvent.isComposing) return;
+                  if (e.key === "ArrowDown")
+                    (e.preventDefault(), setActive((a) => Math.min(a + 1, options.length - 1)));
                   if (e.key === "ArrowUp") (e.preventDefault(), setActive((a) => Math.max(a - 1, 0)));
-                  if (e.key === "Enter" && hits[active]) (e.preventDefault(), go(hits[active]!));
+                  if (e.key === "Enter" && options[active]) (e.preventDefault(), go(options[active]!));
                 }}
                 placeholder={t("placeholder")}
                 className="h-12 w-full rounded-full border border-ink-200 bg-surface ps-9 pe-4 placeholder:text-ink-500 focus-visible:outline-2 focus-visible:outline-gold-500"
@@ -154,27 +175,45 @@ export function CommandPalette() {
             </p>
             {status === "loading" && !hits.length ? <p className="px-2 text-sm text-ink-500">{t("loading")}</p> : null}
             {status === "error" ? <p className="px-2 text-sm text-danger-600">{t("error")}</p> : null}
-            {status === "ok" && hits.length === 0 ? <p className="px-2 text-sm text-ink-500">{t("empty")}</p> : null}
-            <ul id="cmdk-list" role="listbox" aria-label={t("title")} className="max-h-80 overflow-y-auto">
-              {hits.map((h, k) => (
+            {status === "ok" && options.length === 0 ? <p className="px-2 text-sm text-ink-500">{t("empty")}</p> : null}
+            <ul
+              id="cmdk-list"
+              role="listbox"
+              aria-label={t("title")}
+              className="max-h-[50dvh] overflow-y-auto overscroll-contain sm:max-h-96"
+            >
+              {options.map((h, k) => (
                 <li
                   key={`${h.kind}-${h.id}`}
                   id={`cmdk-${h.kind}-${h.id}`}
                   role="option"
                   aria-selected={k === active}
-                  className={`flex min-h-12 cursor-pointer items-center gap-3 rounded-2xl px-3 ${k === active ? "bg-ink-100" : ""}`}
+                  className={cn(
+                    "flex min-h-11 cursor-pointer items-center gap-3 rounded-control px-3 text-sm",
+                    k === active && "bg-ink-100",
+                  )}
                   onMouseEnter={() => setActive(k)}
                   onClick={() => go(h)}
                 >
-                  <span className="rounded-full bg-gold-50 px-2 py-0.5 text-xs text-gold-700">
-                    {t(`kinds.${h.kind}`)}
-                  </span>
                   <span className="min-w-0 flex-1 truncate text-ink-900">{h.title}</span>
                   {h.sub ? (
                     <bdi dir="ltr" className="text-xs text-ink-500">
                       {h.sub}
                     </bdi>
                   ) : null}
+                  <span
+                    className={cn(
+                      "shrink-0 rounded-full px-2 py-0.5 text-xs",
+                      h.kind === "page" ? "bg-ink-100 text-ink-500" : "bg-gold-50 text-gold-700",
+                      k === active && h.kind === "page" && "bg-surface",
+                    )}
+                  >
+                    {t(`kinds.${h.kind}`)}
+                  </span>
+                  <CornerDownLeft
+                    className={cn("hidden size-4 text-ink-400 sm:block ltr:-scale-x-100", k !== active && "invisible")}
+                    aria-hidden
+                  />
                 </li>
               ))}
             </ul>

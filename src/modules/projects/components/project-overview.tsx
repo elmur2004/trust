@@ -3,11 +3,12 @@ import { Crosshair, MapPin, Pencil } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { SumList, SumRow } from "@/components/trust/sum-list";
+import { DateText } from "@/components/trust/date-text";
 import { InlineError } from "@/components/trust/inline-error";
-import { KpiCard } from "@/components/trust/kpi-card";
 import { MoneyText } from "@/components/trust/money-text";
 import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { Button } from "@/components/ui/button";
@@ -48,68 +49,127 @@ export function ProjectOverview({
   const t = useTranslations("projects.overview");
   const tp = useTranslations("projects");
   const te = useTranslations("errors");
-  const locale = useLocale();
   const [editing, setEditing] = useState(false);
   const [moving, setMoving] = useState<string | null>(null);
   const [linking, setLinking] = useState(false);
-  const df = new Intl.DateTimeFormat(locale === "en" ? "en-GB" : "ar-EG-u-nu-latn", {
-    dateStyle: "medium",
-    timeZone: "UTC",
-  });
-  const day = (d: string | null) => (d ? df.format(new Date(d)) : "—");
   const myVersions = versions.filter((v) => v.clientId === p.client.id);
 
   return (
-    <div className="grid gap-4 lg:grid-cols-3">
-      <div className="space-y-4 lg:col-span-2">
-        <Card>
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <h2 className="font-medium text-ink-900">{t("details")}</h2>
-            {canManage && p.status !== "CLOSED" ? (
-              <Button size="sm" variant="secondary" onClick={() => setEditing(true)}>
-                <Pencil aria-hidden />
-                {t("edit")}
-              </Button>
-            ) : null}
-          </div>
-          <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
-            <Row label={tp("address")} value={p.address ?? "—"} />
-            <Row label={tp("region")} value={p.region?.nameAr ?? "—"} />
-            <Row label={tp("startDate")} value={<span className="tabular">{day(p.startDate)}</span>} />
-            <Row label={tp("plannedEndDate")} value={<span className="tabular">{day(p.plannedEndDate)}</span>} />
-            <Row
-              label={t("estimate")}
-              value={
-                p.estimate ? (
-                  <Link
-                    href={`/estimates/${p.estimate.id}/v/${p.estimate.versionNo ?? 1}`}
-                    className="text-gold-700 underline"
-                  >
-                    <bdi dir="ltr">{p.estimate.number}</bdi> · {t("estimateVersion", { v: p.estimate.versionNo ?? 1 })}
-                  </Link>
-                ) : (
-                  <span className="flex flex-wrap items-center gap-2">
-                    {t("noEstimate")}
-                    {canManage && myVersions.length ? (
-                      <Button size="sm" variant="secondary" onClick={() => setLinking(true)}>
-                        {t("linkPlan")}
-                      </Button>
-                    ) : null}
-                  </span>
-                )
-              }
-            />
-            <Row
-              label={t("pendingMovements")}
-              value={
-                <Link href={`/projects/${p.id}/store`} className="tabular hover:underline">
-                  {p.counts.pendingMovements}
+    <div className="grid gap-4 lg:grid-cols-3 lg:grid-rows-[auto_1fr]">
+      <Card className="lg:col-span-2">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-medium text-ink-900">{t("details")}</h2>
+          {canManage && p.status !== "CLOSED" ? (
+            <Button size="sm" variant="secondary" onClick={() => setEditing(true)}>
+              <Pencil aria-hidden />
+              {t("edit")}
+            </Button>
+          ) : null}
+        </div>
+        <dl className="phone-pair gap-x-4 gap-y-3 text-sm sm:grid-cols-2 sm:gap-x-6">
+          <Row label={tp("address")} value={p.address ?? "—"} wide />
+          <Row label={tp("region")} value={p.region?.nameAr ?? "—"} />
+          <Row label={tp("startDate")} value={<DateText value={p.startDate} />} />
+          <Row label={tp("plannedEndDate")} value={<DateText value={p.plannedEndDate} />} />
+          <Row
+            label={t("estimate")}
+            value={
+              p.estimate ? (
+                <Link
+                  href={`/estimates/${p.estimate.id}/v/${p.estimate.versionNo ?? 1}`}
+                  className="text-ink-900 underline decoration-ink-300 underline-offset-4 hover:decoration-ink-900"
+                >
+                  <bdi dir="ltr">{p.estimate.number}</bdi> · {t("estimateVersion", { v: p.estimate.versionNo ?? 1 })}
                 </Link>
-              }
-            />
-          </dl>
-        </Card>
+              ) : (
+                <span className="flex flex-wrap items-center gap-2">
+                  {t("noEstimate")}
+                  {canManage && myVersions.length ? (
+                    <Button size="sm" variant="secondary" onClick={() => setLinking(true)}>
+                      {t("linkPlan")}
+                    </Button>
+                  ) : null}
+                </span>
+              )
+            }
+          />
+          <Row
+            label={t("pendingMovements")}
+            value={
+              <Link
+                href={`/projects/${p.id}/store`}
+                className="tap-area tabular underline decoration-ink-300 underline-offset-4 hover:decoration-ink-900"
+              >
+                {p.counts.pendingMovements}
+              </Link>
+            }
+          />
+        </dl>
+      </Card>
 
+      <div className="space-y-4 lg:row-span-2">
+        {canManage && p.nextStatuses.length ? (
+          <Card>
+            <h2 className="mb-3 font-medium text-ink-900">{t("statusActions")}</h2>
+            {p.activationBlockers.length ? (
+              <div className="mb-3 rounded-xl bg-warning-50 p-3 text-sm text-warning-700">
+                <p className="font-medium">{t("blockers")}</p>
+                <ul className="mt-1 list-disc ps-5">
+                  {p.activationBlockers.map((b) => (
+                    <li key={b}>{te(b)}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            <div className="flex flex-wrap gap-2">
+              {p.nextStatuses.map((s) => (
+                <Button
+                  key={s}
+                  variant={s === "ACTIVE" || s === "HANDED_OVER" ? "primary" : "secondary"}
+                  disabled={s === "ACTIVE" && p.activationBlockers.length > 0}
+                  onClick={() => setMoving(s)}
+                >
+                  {t(`moveTo.${s}`)}
+                </Button>
+              ))}
+            </div>
+          </Card>
+        ) : null}
+        {p.contractValue || p.approvedChangeOrders.total !== null ? (
+          <Card>
+            <SumList>
+              {p.contractValue ? (
+                <SumRow label={t("contractValue")} strong>
+                  <MoneyText value={p.contractValue} />
+                </SumRow>
+              ) : null}
+              {p.approvedChangeOrders.total !== null ? (
+                <SumRow label={`${t("approvedChangeOrders")} (${p.approvedChangeOrders.count})`}>
+                  <MoneyText value={p.approvedChangeOrders.total} />
+                </SumRow>
+              ) : null}
+            </SumList>
+          </Card>
+        ) : null}
+        {p.costs ? (
+          <Card>
+            <h2 className="mb-2 font-medium text-ink-900">{t("costs")}</h2>
+            {p.costs.length === 0 ? (
+              <p className="text-sm text-ink-500">{t("noCosts")}</p>
+            ) : (
+              <SumList>
+                {p.costs.map((c) => (
+                  <SumRow key={c.source} label={t(`costSource.${c.source}`)}>
+                    <MoneyText value={c.amount} />
+                  </SumRow>
+                ))}
+              </SumList>
+            )}
+          </Card>
+        ) : null}
+      </div>
+
+      <div className="space-y-4 lg:col-span-2">
         <Card>
           <h2 className="mb-3 flex items-center gap-2 font-medium text-ink-900">
             <MapPin aria-hidden className="size-4 text-gold-700" />
@@ -131,9 +191,9 @@ export function ProjectOverview({
         </Card>
 
         {p.milestones.length ? (
-          <Card className="overflow-hidden p-0 md:p-0">
-            <h2 className="px-5 pt-4 font-medium text-ink-900">{t("milestones")}</h2>
-            <Table caption={t("milestones")}>
+          <Card className="overflow-clip p-0 md:p-0">
+            <h2 className="px-4 pt-4 pb-3 font-medium text-ink-900">{t("milestones")}</h2>
+            <Table stack caption={t("milestones")}>
               <THead>
                 <tr>
                   <Th>{t("milestone")}</Th>
@@ -144,73 +204,17 @@ export function ProjectOverview({
               <TBody>
                 {p.milestones.map((m) => (
                   <Tr key={m.id}>
-                    <Td>{m.label}</Td>
-                    <Td numeric className="tabular">
+                    <Td lead>{m.label}</Td>
+                    <Td numeric className="tabular" label={t("percent")}>
                       {m.percent ? formatPct(m.percent) : "—"}
                     </Td>
-                    <Td numeric>
+                    <Td numeric label={t("amount")}>
                       <MoneyText value={m.amount} />
                     </Td>
                   </Tr>
                 ))}
               </TBody>
             </Table>
-          </Card>
-        ) : null}
-      </div>
-
-      <div className="space-y-4">
-        {canManage && p.nextStatuses.length ? (
-          <Card>
-            <h2 className="mb-3 font-medium text-ink-900">{t("statusActions")}</h2>
-            {p.activationBlockers.length ? (
-              <div className="mb-3 rounded-xl bg-warning-50 p-3 text-sm text-warning-700">
-                <p className="font-medium">{t("blockers")}</p>
-                <ul className="mt-1 list-disc ps-5">
-                  {p.activationBlockers.map((b) => (
-                    <li key={b}>{te(b)}</li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
-            <div className="flex flex-wrap gap-2">
-              {p.nextStatuses.map((s) => (
-                <Button
-                  key={s}
-                  variant={s === "ACTIVE" || s === "HANDED_OVER" ? "gold" : "secondary"}
-                  disabled={s === "ACTIVE" && p.activationBlockers.length > 0}
-                  onClick={() => setMoving(s)}
-                >
-                  {t(`moveTo.${s}`)}
-                </Button>
-              ))}
-            </div>
-          </Card>
-        ) : null}
-        {p.contractValue ? <KpiCard label={t("contractValue")} value={<MoneyText value={p.contractValue} />} /> : null}
-        {p.approvedChangeOrders.total !== null ? (
-          <KpiCard
-            label={`${t("approvedChangeOrders")} (${p.approvedChangeOrders.count})`}
-            value={<MoneyText value={p.approvedChangeOrders.total} />}
-          />
-        ) : null}
-        {p.costs ? (
-          <Card>
-            <h2 className="mb-2 font-medium text-ink-900">{t("costs")}</h2>
-            {p.costs.length === 0 ? (
-              <p className="text-sm text-ink-500">{t("noCosts")}</p>
-            ) : (
-              <dl className="space-y-1 text-sm">
-                {p.costs.map((c) => (
-                  <div key={c.source} className="flex justify-between gap-2">
-                    <dt className="text-ink-500">{t(`costSource.${c.source}`)}</dt>
-                    <dd>
-                      <MoneyText value={c.amount} />
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            )}
           </Card>
         ) : null}
       </div>
@@ -222,9 +226,9 @@ export function ProjectOverview({
   );
 }
 
-function Row({ label, value }: { label: string; value: React.ReactNode }) {
+function Row({ label, value, wide }: { label: string; value: React.ReactNode; wide?: boolean }) {
   return (
-    <div>
+    <div className={wide ? "max-sm:col-span-full" : undefined}>
       <dt className="text-ink-500">{label}</dt>
       <dd className="mt-0.5 text-ink-900">{value}</dd>
     </div>
@@ -423,7 +427,7 @@ function StatusDialog({ projectId, to, onClose }: { projectId: string; to: strin
               {tc("cancel")}
             </Button>
             <Button type="submit" loading={pending}>
-              {tc("confirm")}
+              {action}
             </Button>
           </div>
         </form>
@@ -483,7 +487,7 @@ function LinkPlanDialog({
               {tc("cancel")}
             </Button>
             <Button type="submit" loading={pending}>
-              {tc("confirm")}
+              {t("linkPlan")}
             </Button>
           </div>
         </form>

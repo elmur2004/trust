@@ -45,16 +45,21 @@ export function VisitsScreen({ visits }: { visits: Visit[] }) {
               <li key={v.id}>
                 <Card className="space-y-1 text-sm">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-ink-900 tabular">{time.format(new Date(v.scheduledAt))}</span>
+                    <span className="text-ink-500 tabular">{time.format(new Date(v.scheduledAt))}</span>
                     <StatusChip tone={v.status === "DONE" ? "success" : v.status === "CANCELLED" ? "neutral" : "info"}>
                       {t(`visit.statuses.${v.status}`)}
                     </StatusChip>
                   </div>
-                  <Link href={`/clients/${v.client.id}`} className="block font-medium text-ink-900 hover:underline">
+                  <Link
+                    href={`/clients/${v.client.id}`}
+                    className="block text-base font-medium text-ink-900 hover:underline"
+                  >
                     {v.client.name}
                   </Link>
                   <p className="text-ink-500">
-                    <bdi dir="ltr">{v.client.phone}</bdi>
+                    <a href={`tel:${v.client.phone}`} className="tap-area hover:underline">
+                      <bdi dir="ltr">{v.client.phone}</bdi>
+                    </a>
                     {v.address ? ` · ${v.address}` : ""}
                   </p>
                   <p className="text-ink-500">

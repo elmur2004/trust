@@ -1,9 +1,11 @@
 import { Download } from "lucide-react";
 import { getTranslations } from "next-intl/server";
+import { DateText } from "@/components/trust/date-text";
 import { EmptyState } from "@/components/trust/empty-state";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/skeleton";
 import { requirePortalCtx } from "@/lib/auth/session";
+import { dmy } from "@/lib/time";
 import { portalGallery } from "@/modules/portal/repo";
 
 /** Approved photos of the project (watermarked by /api/media/:id), grouped by day, with "تنزيل الكل". */
@@ -32,10 +34,10 @@ export default async function PortalProjectGallery({ params }: { params: Promise
         </Card>
       ) : (
         days.map((d) => (
-          <section key={d} aria-label={d ? d.split("-").reverse().join("/") : t("title")} className="space-y-2">
+          <section key={d} aria-label={d ? dmy(d) : t("title")} className="space-y-2">
             {d ? (
               <h2 className="text-sm font-medium text-ink-700">
-                <bdi dir="ltr">{d.split("-").reverse().join("/")}</bdi>
+                <DateText value={d} />
               </h2>
             ) : null}
             <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
@@ -52,7 +54,7 @@ export default async function PortalProjectGallery({ params }: { params: Promise
                       {/* eslint-disable-next-line @next/next/no-img-element -- authenticated media route */}
                       <img
                         src={`/api/media/${m.id}?thumb=1`}
-                        alt={t("photoAlt", { date: m.takenOn ? m.takenOn.split("-").reverse().join("/") : "" })}
+                        alt={t("photoAlt", { date: m.takenOn ? dmy(m.takenOn) : "" })}
                         loading="lazy"
                         className="aspect-square w-full object-cover"
                       />

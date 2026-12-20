@@ -88,6 +88,30 @@ describe("client finance, portal lock, portal (real Postgres)", () => {
     ).id;
   });
 
+  it("portal home: an invoiced milestone is an open invoice, not a second 'next payment'", async () => {
+    // its own client, so the payments of the other tests never reach this invoice
+    const user = await buildUser(db, { role: "CLIENT" });
+    const p = await buildProject(db, { members: [{ userId: user.id, role: "CLIENT" }] });
+    await db.client.update({ where: { id: p.client.id }, data: { portalUserId: user.id } });
+    const ctx: Ctx = { userId: user.id, role: "CLIENT", clientId: p.client.id, projectIds: [p.project.id] };
+    const [first] = await db.paymentMilestone.createManyAndReturn({
+      data: [
+        { projectId: p.project.id, label: "دفعة التعاقد", amount: "10000.00", sortOrder: 1 },
+        { projectId: p.project.id, label: "دفعة المحارة", amount: "5000.00", sortOrder: 2 },
+      ],
+    });
+    expect((await portalHome(ctx, p.project.id)).nextMilestone?.label).toBe("دفعة التعاقد");
+    const { invoiceId } = await createMilestoneInvoice(acc, { milestoneId: first!.id });
+    // a draft is internal: the client still sees the milestone as upcoming
+    expect((await portalHome(ctx, p.project.id)).nextMilestone?.label).toBe("دفعة التعاقد");
+    await issue(invoiceId, addDays(today, 7));
+    const home = await portalHome(ctx, p.project.id);
+    expect(home.openInvoices.map((i) => i.id)).toEqual([invoiceId]);
+    expect(home.nextMilestone?.label).toBe("دفعة المحارة");
+    expect(home.waitingChangeOrders).toBe(0);
+    expect(home.photos).toEqual([]);
+  });
+
   it("milestone invoices: one live invoice per milestone; manual invoices; void only without payments", async () => {
     const a = (await createMilestoneInvoice(acc, { milestoneId: m1 })).invoiceId;
     expect((await status(createMilestoneInvoice(acc, { milestoneId: m1 }))).code).toBe("MILESTONE_INVOICED");

@@ -97,7 +97,15 @@ test.describe("attendance @390px (phase 5)", () => {
     });
     expect(c.status()).toBe(201);
     const nonce = (await c.json()).data.nonce as string;
-    const png = await sharp({ create: { width: 64, height: 48, channels: 3, background: "#777", noise: { type: "gaussian", mean: 120, sigma: 50 } } })
+    const png = await sharp({
+      create: {
+        width: 64,
+        height: 48,
+        channels: 3,
+        background: "#777",
+        noise: { type: "gaussian", mean: 120, sigma: 50 },
+      },
+    })
       .png()
       .toBuffer();
     const attempt = (cmid: string) =>

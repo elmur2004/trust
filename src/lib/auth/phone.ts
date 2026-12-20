@@ -13,5 +13,4 @@ export function normalizeEgyptPhone(input: string): string | null {
   return /^01[0125]\d{8}$/.test(s) ? s : null;
 }
 
-export const looksLikePhone = (input: string) =>
-  normalizeEgyptPhone(input) !== null;
+export const looksLikePhone = (input: string) => normalizeEgyptPhone(input) !== null;

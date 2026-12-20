@@ -71,7 +71,8 @@ describe("portal safety scanner", () => {
 
 describe("phase 7 portal DTOs", () => {
   it("invoice, payment, lock card, message and cards carry only whitelisted fields", async () => {
-    const { toPortalInvoice, toPortalPayment, toPortalLock, toPortalMessage, toPortalCard } = await import("../dto.portal");
+    const { toPortalInvoice, toPortalPayment, toPortalLock, toPortalMessage, toPortalCard } =
+      await import("../dto.portal");
     const inv = toPortalInvoice({
       id: "i1",
       number: "INV-2026-0001",

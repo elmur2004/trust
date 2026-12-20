@@ -1,8 +1,11 @@
 "use client";
 import { Check, Copy, KeyRound, LogOut, MoreHorizontal, Power, ShieldCheck, UserPlus } from "lucide-react";
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { useState, useTransition } from "react";
 import { toast } from "sonner";
+import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
+import { FilterBar } from "@/components/trust/url-filters";
+import { DateText } from "@/components/trust/date-text";
 import { EmptyState } from "@/components/trust/empty-state";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Button } from "@/components/ui/button";
@@ -52,15 +55,9 @@ export function UsersScreen({
 }) {
   const t = useTranslations("users");
   const tRoot = useTranslations();
-  const locale = useLocale();
   const [dlg, setDlgState] = useState<Dlg>(null);
   const [dlgError, setDlgError] = useState<string | null>(null);
   const [pending, start] = useTransition();
-  const dt = new Intl.DateTimeFormat(locale === "en" ? "en-GB" : "ar-EG-u-nu-latn", {
-    dateStyle: "medium",
-    timeStyle: "short",
-    timeZone: "Africa/Cairo",
-  });
 
   const setDlg = (d: Dlg) => {
     setDlgError(null);
@@ -88,122 +85,127 @@ export function UsersScreen({
 
   return (
     <>
-      <div className="mb-4 flex justify-end">
-        <Button onClick={() => setDlg({ kind: "create" })}>
-          <UserPlus aria-hidden />
-          {t("create")}
-        </Button>
-      </div>
+      <FilterBar
+        action={
+          <Button onClick={() => setDlg({ kind: "create" })}>
+            <UserPlus aria-hidden />
+            {t("create")}
+          </Button>
+        }
+      />
 
-      <Card className="overflow-hidden p-0 md:p-0">
+      <Card className="overflow-clip p-0 md:p-0">
         {users.length === 0 ? (
           <EmptyState title={t("empty")} />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <caption className="sr-only">{t("title")}</caption>
-              <thead className="bg-ink-100 text-ink-500">
-                <tr>
-                  <th className="px-4 py-3 text-start font-medium">{t("name")}</th>
-                  <th className="px-4 py-3 text-start font-medium">{t("username")}</th>
-                  <th className="px-4 py-3 text-start font-medium">{t("phone")}</th>
-                  <th className="px-4 py-3 text-start font-medium">{t("role")}</th>
-                  <th className="px-4 py-3 text-start font-medium">{t("status")}</th>
-                  <th className="px-4 py-3 text-start font-medium">{t("lastLogin")}</th>
-                  <th className="px-4 py-3 text-end font-medium">
-                    <span className="sr-only">{t("actions")}</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-ink-200">
-                {users.map((u) => (
-                  <tr key={u.id} className="hover:bg-surface-2" data-testid={`user-row-${u.username}`}>
-                    <td className="px-4 py-3 text-ink-900">
-                      {u.name}
-                      {u.id === meId ? <span className="ms-2 text-xs text-gold-700">({t("you")})</span> : null}
-                      {u.clientName ? <span className="block text-xs text-ink-500">{u.clientName}</span> : null}
-                    </td>
-                    <td className="px-4 py-3 text-ink-700">
-                      <bdi>{u.username}</bdi>
-                    </td>
-                    <td className="px-4 py-3 text-ink-700 tabular">{u.phone ? <bdi>{u.phone}</bdi> : "—"}</td>
-                    <td className="px-4 py-3">{tRoot(`roles.${u.role}`)}</td>
-                    <td className="px-4 py-3">
-                      <StatusChip tone={u.active ? "success" : "neutral"}>
-                        {u.active ? t("active") : t("inactive")}
-                      </StatusChip>
-                    </td>
-                    <td className="px-4 py-3 text-ink-500 tabular">
-                      {u.lastLoginAt ? dt.format(new Date(u.lastLoginAt)) : t("never")}
-                    </td>
-                    <td className="px-4 py-3 text-end">
-                      {manageable(u) ? (
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              aria-label={`${t("actions")} — ${u.name}`}
-                              disabled={pending}
-                            >
-                              <MoreHorizontal aria-hidden />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            {u.role !== "CLIENT" ? (
-                              <DropdownMenuItem onSelect={() => setDlg({ kind: "role", user: u })}>
-                                <ShieldCheck aria-hidden />
-                                {t("changeRole")}
-                              </DropdownMenuItem>
-                            ) : null}
+          <Table stack caption={t("title")}>
+            <THead>
+              <tr>
+                <Th>{t("name")}</Th>
+                <Th>{t("username")}</Th>
+                <Th>{t("phone")}</Th>
+                <Th>{t("role")}</Th>
+                <Th>{t("status")}</Th>
+                <Th>{t("lastLogin")}</Th>
+                <Th>
+                  <span className="sr-only">{t("actions")}</span>
+                </Th>
+              </tr>
+            </THead>
+            <TBody>
+              {users.map((u) => (
+                <Tr key={u.id} data-testid={`user-row-${u.username}`}>
+                  <Td lead className="font-medium text-ink-900">
+                    {u.name}
+                    {u.id === meId ? (
+                      <span className="ms-2 text-xs font-normal text-gold-700">({t("you")})</span>
+                    ) : null}
+                    {u.clientName ? (
+                      <span className="block text-xs font-normal text-ink-500">{u.clientName}</span>
+                    ) : null}
+                  </Td>
+                  <Td className="text-ink-700" label={t("username")}>
+                    <bdi>{u.username}</bdi>
+                  </Td>
+                  <Td className="text-ink-700 tabular" label={t("phone")}>
+                    {u.phone ? <bdi>{u.phone}</bdi> : "—"}
+                  </Td>
+                  <Td label={t("role")}>{tRoot(`roles.${u.role}`)}</Td>
+                  <Td label={t("status")}>
+                    <StatusChip tone={u.active ? "success" : "neutral"}>
+                      {u.active ? t("active") : t("inactive")}
+                    </StatusChip>
+                  </Td>
+                  <Td full className="text-ink-500" label={t("lastLogin")}>
+                    {u.lastLoginAt ? <DateText value={u.lastLoginAt} time /> : t("never")}
+                  </Td>
+                  <Td corner className="text-end">
+                    {manageable(u) ? (
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`${t("actions")} — ${u.name}`}
+                            disabled={pending}
+                          >
+                            <MoreHorizontal aria-hidden />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          {u.role !== "CLIENT" ? (
+                            <DropdownMenuItem onSelect={() => setDlg({ kind: "role", user: u })}>
+                              <ShieldCheck aria-hidden />
+                              {t("changeRole")}
+                            </DropdownMenuItem>
+                          ) : null}
+                          <DropdownMenuItem
+                            onSelect={() =>
+                              run(
+                                () => resetPasswordAction({ userId: u.id }),
+                                (d) => setDlg({ kind: "otp", user: u, password: d.oneTimePassword }),
+                              )
+                            }
+                          >
+                            <KeyRound aria-hidden />
+                            {t("resetPassword")}
+                          </DropdownMenuItem>
+                          {canRevoke ? (
                             <DropdownMenuItem
                               onSelect={() =>
                                 run(
-                                  () => resetPasswordAction({ userId: u.id }),
-                                  (d) => setDlg({ kind: "otp", user: u, password: d.oneTimePassword }),
+                                  () => revokeSessionsAction({ userId: u.id }),
+                                  () => toast.success(t("sessionsRevoked")),
                                 )
                               }
                             >
-                              <KeyRound aria-hidden />
-                              {t("resetPassword")}
+                              <LogOut aria-hidden className="rtl:-scale-x-100" />
+                              {t("revokeSessions")}
                             </DropdownMenuItem>
-                            {canRevoke ? (
-                              <DropdownMenuItem
-                                onSelect={() =>
-                                  run(
-                                    () => revokeSessionsAction({ userId: u.id }),
-                                    () => toast.success(t("sessionsRevoked")),
-                                  )
-                                }
-                              >
-                                <LogOut aria-hidden className="rtl:-scale-x-100" />
-                                {t("revokeSessions")}
-                              </DropdownMenuItem>
-                            ) : null}
-                            <DropdownMenuSeparator />
-                            {u.active ? (
-                              <DropdownMenuItem
-                                className="text-danger-600"
-                                onSelect={() => setDlg({ kind: "deactivate", user: u })}
-                              >
-                                <Power aria-hidden />
-                                {t("deactivate")}
-                              </DropdownMenuItem>
-                            ) : (
-                              <DropdownMenuItem onSelect={() => setDlg({ kind: "activate", user: u })}>
-                                <Power aria-hidden />
-                                {t("activate")}
-                              </DropdownMenuItem>
-                            )}
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      ) : null}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                          ) : null}
+                          <DropdownMenuSeparator />
+                          {u.active ? (
+                            <DropdownMenuItem
+                              className="text-danger-600"
+                              onSelect={() => setDlg({ kind: "deactivate", user: u })}
+                            >
+                              <Power aria-hidden />
+                              {t("deactivate")}
+                            </DropdownMenuItem>
+                          ) : (
+                            <DropdownMenuItem onSelect={() => setDlg({ kind: "activate", user: u })}>
+                              <Power aria-hidden />
+                              {t("activate")}
+                            </DropdownMenuItem>
+                          )}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    ) : null}
+                  </Td>
+                </Tr>
+              ))}
+            </TBody>
+          </Table>
         )}
       </Card>
 

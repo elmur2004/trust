@@ -10,6 +10,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/skeleton";
+import { dmy } from "@/lib/time";
 import { useActionRunner } from "@/lib/actions/use-action";
 import { normalizeNumberInput } from "@/lib/digits";
 import { addHolidayAction, removeHolidayAction, saveScheduleAction } from "../actions";
@@ -33,7 +34,6 @@ export function CalendarEditor({ holidays, schedules }: { holidays: Holiday[]; s
   const [d, setD] = useState("");
   const [n, setN] = useState("");
   const [removing, setRemoving] = useState<Holiday | null>(null);
-  const dmy = (x: string) => x.split("-").reverse().join("/");
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       <Card className="space-y-3">
@@ -51,7 +51,7 @@ export function CalendarEditor({ holidays, schedules }: { holidays: Holiday[]; s
             );
           }}
         >
-          <Field id="hol-date" label={t("date")} className="w-44">
+          <Field id="hol-date" label={t("date")} className="w-44 max-w-full">
             <Input id="hol-date" type="date" dir="ltr" required value={d} onChange={(e) => setD(e.target.value)} />
           </Field>
           <Field id="hol-name" label={t("name")} className="min-w-40 flex-1">
@@ -64,7 +64,7 @@ export function CalendarEditor({ holidays, schedules }: { holidays: Holiday[]; s
               onChange={(e) => setN(e.target.value)}
             />
           </Field>
-          <Button type="submit" loading={pending} className="min-h-11">
+          <Button type="submit" variant="tonal" loading={pending} className="min-h-11">
             <Plus aria-hidden />
             {t("add")}
           </Button>

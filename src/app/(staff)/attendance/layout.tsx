@@ -12,7 +12,7 @@ export default async function AttendanceLayout({ children }: { children: React.R
       <SubNav
         label={t("title")}
         items={[
-          { href: "/attendance", label: t("tabs.board"), exact: true },
+          { href: "/attendance", label: t("tabs.board") },
           { href: "/attendance/exceptions", label: t("tabs.exceptions") },
           { href: "/attendance/sheet", label: t("tabs.sheet") },
           { href: "/attendance/fingerprint", label: t("tabs.fingerprint") },

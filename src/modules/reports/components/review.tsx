@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { DateText } from "@/components/trust/date-text";
 import { InlineError } from "@/components/trust/inline-error";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Button } from "@/components/ui/button";
@@ -84,9 +85,9 @@ export function ReviewQueue({ rows, canReview }: { rows: QueueRow[]; canReview: 
       ) : null}
       <ul className="divide-y divide-ink-100">
         {rows.map((r) => (
-          <li key={r.id} className={`flex flex-wrap items-center gap-3 p-3 ${r.needsLook ? "bg-warning-50/40" : ""}`}>
+          <li key={r.id} className={`flex items-start gap-2 p-3 md:gap-3 ${r.needsLook ? "bg-warning-50/40" : ""}`}>
             {canReview && !r.needsLook ? (
-              <label className="grid size-11 cursor-pointer place-items-center">
+              <label className="grid size-11 shrink-0 cursor-pointer place-items-center">
                 <Checkbox
                   aria-label={`${r.project.name} — ${r.author.name} — ${r.workDate}`}
                   checked={picked.includes(r.id)}
@@ -94,20 +95,26 @@ export function ReviewQueue({ rows, canReview }: { rows: QueueRow[]; canReview: 
                 />
               </label>
             ) : (
-              <span className="size-11" aria-hidden />
+              <span className="size-11 shrink-0 max-md:hidden" aria-hidden />
             )}
             <div className="min-w-0 flex-1">
               <Link href={`/reports/${r.id}`} className="font-medium text-ink-900 hover:underline">
                 {r.project.name} · {r.author.name}
               </Link>
               <p className="text-xs text-ink-500">
-                <bdi dir="ltr">{r.workDate}</bdi> · {r._count.tasks} {t("columns.tasks")} · {r._count.media}{" "}
+                <DateText value={r.workDate} /> · {r._count.tasks} {t("columns.tasks")} · {r._count.media}{" "}
                 {t("columns.photos")}
                 {r.summary ? ` · ${r.summary.slice(0, 80)}` : ""}
               </p>
+              <span className="mt-2 flex flex-wrap gap-1 md:hidden">
+                <ReportStatus status={r.status} />
+                <FlagChips flags={r.flags} />
+              </span>
             </div>
-            <FlagChips flags={r.flags} />
-            <ReportStatus status={r.status} />
+            <span className="flex max-w-[50%] flex-wrap justify-end gap-1 max-md:hidden">
+              <FlagChips flags={r.flags} />
+              <ReportStatus status={r.status} />
+            </span>
           </li>
         ))}
       </ul>
@@ -162,7 +169,7 @@ export function ReviewForm({ reportId, status }: { reportId: string; status: str
           {missing ? t("excuse") : t("accept")}
         </Button>
         {!missing ? (
-          <Button variant="danger" loading={pending} onClick={() => decide("REJECT")}>
+          <Button variant="quiet-danger" className="ms-auto" loading={pending} onClick={() => decide("REJECT")}>
             <X aria-hidden />
             {t("reject")}
           </Button>

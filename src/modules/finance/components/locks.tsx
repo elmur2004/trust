@@ -44,8 +44,6 @@ export interface LockRow {
   open: string | null;
 }
 
-const dmy = (iso: string) => cairoDmy(iso);
-
 export function LockBoard({
   suggestions,
   locks,
@@ -67,7 +65,7 @@ export function LockBoard({
   return (
     <div className="space-y-6">
       <section className="space-y-3" aria-labelledby="sug-h">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="sug-h" className="font-display text-lg text-ink-900">
             {t("suggestions")}
           </h2>
@@ -92,7 +90,7 @@ export function LockBoard({
         <div className="grid gap-3 md:grid-cols-2">
           {suggestions.map((s) => (
             <Card key={s.id} className="space-y-2" aria-label={`${s.project.name} — ${t(`rules.${s.rule}`)}`}>
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="font-medium text-ink-900">{s.project.name}</p>
                 <StatusChip tone={s.rule === "NEGATIVE_POSITION" ? "danger" : "warning"}>
                   {t(`rules.${s.rule}`)}
@@ -112,8 +110,8 @@ export function LockBoard({
                 )}
               </p>
               {canLock ? (
-                <div className="flex flex-wrap gap-2">
-                  <Button size="sm" onClick={() => setLocking(s)}>
+                <div className="flex flex-wrap justify-between gap-2 pt-1">
+                  <Button size="sm" variant="tonal" onClick={() => setLocking(s)}>
                     <Lock aria-hidden />
                     {t("lock")}
                   </Button>
@@ -133,13 +131,13 @@ export function LockBoard({
           {t("active")}
         </h2>
         {locks.length === 0 ? <p className="text-sm text-ink-500">{t("noActive")}</p> : null}
-        <ul className="divide-y divide-ink-100 rounded-card border border-ink-200 bg-surface">
+        <ul className="divide-y divide-ink-100 rounded-card bg-surface shadow-card">
           {locks.map((l) => (
             <li key={l.id} className="flex flex-wrap items-center gap-3 p-4">
               <div className="min-w-0 flex-1">
                 <p className="font-medium text-ink-900">{l.project.name}</p>
                 <p className="text-xs text-ink-500">
-                  {t(`rules.${l.rule}`)} · {t("since", { date: dmy(l.lockedAt) })}
+                  {t(`rules.${l.rule}`)} · {t("since", { date: cairoDmy(l.lockedAt) })}
                   {l.invoiceNumber ? (
                     <>
                       {" · "}
@@ -148,12 +146,12 @@ export function LockBoard({
                   ) : null}
                 </p>
                 {l.overrideUntil ? (
-                  <StatusChip tone="gold">{t("overrideActive", { date: dmy(l.overrideUntil) })}</StatusChip>
+                  <StatusChip tone="gold">{t("overrideActive", { date: cairoDmy(l.overrideUntil) })}</StatusChip>
                 ) : null}
               </div>
               {l.open ? <MoneyText value={l.open} /> : null}
               {canLock ? (
-                <div className="flex gap-1">
+                <div className="flex flex-wrap gap-1">
                   <Button size="sm" variant="secondary" onClick={() => setOverriding(l)}>
                     <CalendarClock aria-hidden />
                     {t("override")}
@@ -303,11 +301,11 @@ function OverrideDialog({ l, today, onClose }: { l: LockRow; today: string; onCl
             />
           </Field>
           <InlineError error={error} />
-          <div className="flex justify-between gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             {l.overrideUntil ? (
               <Button
                 type="button"
-                variant="ghost"
+                variant="secondary"
                 onClick={() =>
                   run(
                     () => overrideAction({ projectId: l.project.id, until: null }),
@@ -317,9 +315,7 @@ function OverrideDialog({ l, today, onClose }: { l: LockRow; today: string; onCl
               >
                 {t("overrideClear")}
               </Button>
-            ) : (
-              <span />
-            )}
+            ) : null}
             <Button type="submit" loading={pending} disabled={!until}>
               {tc("save")}
             </Button>

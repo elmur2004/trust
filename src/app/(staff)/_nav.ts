@@ -1,7 +1,7 @@
 /**
- * Staff sidebar config, grouped like the design system §5 (الرئيسية، المبيعات، المقايسات، المشاريع، المخازن،
- * الموارد البشرية، المالية، الإعدادات). An item shows when the role has ANY of its actions. `ready: false` items
- * render disabled with a "قريبًا" chip until their phase lands.
+ * Staff sidebar config, grouped by who does the work (design system §5): home, sales (a client from first call to
+ * estimate), projects (site work and stores), HR, finance, settings. An item shows when the role has ANY of its
+ * actions. `ready: false` items render disabled with a "قريبًا" chip.
  */
 import { roleAllows, type Action, type Role } from "@/lib/auth/permissions";
 
@@ -14,6 +14,7 @@ export type NavIcon =
   | "book"
   | "building"
   | "check"
+  | "visit"
   | "report"
   | "box"
   | "clock"
@@ -50,13 +51,8 @@ export const NAV: NavGroup[] = [
     key: "sales",
     items: [
       { key: "clients", href: "/clients", icon: "users", actions: ["client.view"], ready: true },
-      { key: "visits", href: "/visits", icon: "check", actions: ["client.view"], ready: true },
+      { key: "visits", href: "/visits", icon: "visit", actions: ["client.view"], ready: true },
       { key: "quotations", href: "/quotations", icon: "file", actions: ["quotation.manage"], ready: true },
-    ],
-  },
-  {
-    key: "estimates",
-    items: [
       { key: "estimates", href: "/estimates", icon: "calculator", actions: ["estimate.view"], ready: true },
       { key: "catalog", href: "/catalog/items", icon: "book", actions: ["catalog.view"], ready: true },
     ],
@@ -73,11 +69,8 @@ export const NAV: NavGroup[] = [
       },
       { key: "tasks", href: "/tasks", icon: "check", actions: ["task.assign"], ready: true },
       { key: "reports", href: "/reports", icon: "report", actions: ["report.review"], ready: true },
+      { key: "inventory", href: "/inventory", icon: "box", actions: ["inventory.view"], ready: true },
     ],
-  },
-  {
-    key: "stores",
-    items: [{ key: "inventory", href: "/inventory", icon: "box", actions: ["inventory.view"], ready: true }],
   },
   {
     key: "hr",

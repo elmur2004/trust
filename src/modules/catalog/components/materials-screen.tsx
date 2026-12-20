@@ -3,13 +3,15 @@ import { Archive, ArchiveRestore, Percent, Plus, Trash2 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { SelectionBar } from "@/components/trust/selection-bar";
+import { DateText } from "@/components/trust/date-text";
 import { EmptyState } from "@/components/trust/empty-state";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
 import { Sparkline } from "@/components/trust/sparkline";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
-import { SearchBox, useUrlParams } from "@/components/trust/url-filters";
+import { SearchBox, useUrlParams, FilterBar, ListEmpty } from "@/components/trust/url-filters";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -55,44 +57,44 @@ export function MaterialsScreen({
 
   return (
     <>
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <SearchBox placeholder={t("materials.searchPlaceholder")} />
-        <label className="flex items-center gap-2 text-sm text-ink-700">
-          <Checkbox checked={showArchived} onChange={(e) => set({ archived: e.target.checked ? "true" : null })} />
-          {tc("showArchived")}
-        </label>
-        {canEdit ? (
-          <>
-            <Button variant="secondary" disabled={sel.size === 0} onClick={() => setBulk(true)}>
-              <Percent aria-hidden />
-              {t("materials.bulk")}
-              {sel.size ? <span className="tabular">({sel.size})</span> : null}
-            </Button>
+      <FilterBar
+        search={<SearchBox placeholder={t("materials.searchPlaceholder")} />}
+        action={
+          canEdit ? (
             <Button onClick={() => setSheet("new")}>
               <Plus aria-hidden />
               {t("materials.new")}
             </Button>
-          </>
-        ) : null}
-      </div>
+          ) : null
+        }
+      >
+        <label className="flex items-center gap-2 text-sm text-ink-700 pointer-coarse:min-h-11">
+          <Checkbox checked={showArchived} onChange={(e) => set({ archived: e.target.checked ? "true" : null })} />
+          {tc("showArchived")}
+        </label>
+      </FilterBar>
 
-      <Card className="overflow-hidden p-0 md:p-0">
+      <Card className="overflow-clip p-0 md:p-0">
         {rows.length === 0 ? (
-          <EmptyState title={t("materials.empty")} />
+          <ListEmpty>
+            <EmptyState title={t("materials.empty")} />
+          </ListEmpty>
         ) : (
           <Table caption={t("materials.title")}>
             <THead>
               <tr>
                 {canEdit ? (
                   <Th className="w-10">
-                    <Checkbox
-                      aria-label={tc("selectAll")}
-                      checked={allSelected}
-                      onChange={(e) => setSel(e.target.checked ? new Set(rows.map((r) => r.id)) : new Set())}
-                    />
+                    <label className="-m-2 grid size-9 cursor-pointer place-items-center pointer-coarse:size-11">
+                      <Checkbox
+                        aria-label={tc("selectAll")}
+                        checked={allSelected}
+                        onChange={(e) => setSel(e.target.checked ? new Set(rows.map((r) => r.id)) : new Set())}
+                      />
+                    </label>
                   </Th>
                 ) : null}
-                <Th>{t("materials.title")}</Th>
+                <Th pin>{t("materials.title")}</Th>
                 <Th>{t("materials.baseUnit")}</Th>
                 <Th numeric>{t("materials.defaultWaste")}</Th>
                 <Th numeric>{t("global")}</Th>
@@ -116,19 +118,21 @@ export function MaterialsScreen({
                 >
                   {canEdit ? (
                     <Td>
-                      <Checkbox
-                        aria-label={m.nameAr}
-                        checked={sel.has(m.id)}
-                        onChange={(e) => {
-                          const n = new Set(sel);
-                          if (e.target.checked) n.add(m.id);
-                          else n.delete(m.id);
-                          setSel(n);
-                        }}
-                      />
+                      <label className="-m-2 grid size-9 cursor-pointer place-items-center pointer-coarse:size-11">
+                        <Checkbox
+                          aria-label={m.nameAr}
+                          checked={sel.has(m.id)}
+                          onChange={(e) => {
+                            const n = new Set(sel);
+                            if (e.target.checked) n.add(m.id);
+                            else n.delete(m.id);
+                            setSel(n);
+                          }}
+                        />
+                      </label>
                     </Td>
                   ) : null}
-                  <Td className="min-w-48">
+                  <Td pin className="min-w-44">
                     <button
                       type="button"
                       className="text-start font-medium text-ink-900 hover:underline"
@@ -151,7 +155,7 @@ export function MaterialsScreen({
                           <MoneyText value={m.current[rid]!.price} currency={false} />
                         </span>
                       ) : (
-                        <span className="text-ink-300">—</span>
+                        <span className="text-ink-500">—</span>
                       )}
                     </Td>
                   ))}
@@ -161,7 +165,7 @@ export function MaterialsScreen({
                   <Td className="text-end whitespace-nowrap">
                     {canEdit ? (
                       <>
-                        <Button variant="secondary" size="sm" onClick={() => setPriceFor(m)}>
+                        <Button variant="tonal" size="sm" onClick={() => setPriceFor(m)}>
                           {t("materials.addPrice")}
                         </Button>
                         <Button
@@ -187,6 +191,12 @@ export function MaterialsScreen({
           </Table>
         )}
       </Card>
+      <SelectionBar count={sel.size} onClear={() => setSel(new Set())}>
+        <Button variant="gold" onClick={() => setBulk(true)}>
+          <Percent aria-hidden />
+          {t("materials.bulk")}
+        </Button>
+      </SelectionBar>
 
       <Sheet open={sheet !== null} onOpenChange={(o) => !o && setSheet(null)}>
         {sheet ? (
@@ -398,7 +408,7 @@ function MaterialSheet({
           {history ? (
             <section aria-label={t("materials.history")} className="pt-2">
               <h3 className="mb-2 text-sm font-medium text-ink-900">{t("materials.history")}</h3>
-              <Table>
+              <Table stack caption={t("materials.history")}>
                 <THead>
                   <tr>
                     <Th>{t("effectiveFrom")}</Th>
@@ -411,13 +421,15 @@ function MaterialSheet({
                 <TBody>
                   {history.map((h) => (
                     <Tr key={h.id}>
-                      <Td className="tabular">{h.effectiveFrom}</Td>
-                      <Td>{h.regionName ?? t("global")}</Td>
-                      <Td>{h.supplierName ?? "—"}</Td>
-                      <Td numeric>
+                      <Td className="text-ink-900 tabular" lead>
+                        <DateText value={h.effectiveFrom} />
+                      </Td>
+                      <Td label={t("region")}>{h.regionName ?? t("global")}</Td>
+                      <Td label={t("supplier")}>{h.supplierName ?? "—"}</Td>
+                      <Td numeric label={t("price")}>
                         <MoneyText value={h.unitPrice} />
                       </Td>
-                      <Td className="text-xs text-ink-500">
+                      <Td className="text-xs text-ink-500" label={t("materials.source")}>
                         <bdi dir="ltr">{h.source?.split(":")[0] ?? ""}</bdi>
                       </Td>
                     </Tr>
@@ -639,7 +651,7 @@ export function BulkDialog({
         <InlineError error={error} />
         <div className="flex justify-end">
           <Button type="submit" loading={pending}>
-            {tc("confirm")}
+            {t("materials.bulkApply")}
           </Button>
         </div>
       </form>

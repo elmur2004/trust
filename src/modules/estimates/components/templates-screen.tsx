@@ -3,6 +3,7 @@ import { FilePlus2, Pencil, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
+import { useConfirm } from "@/components/trust/confirm";
 import { EmptyState } from "@/components/trust/empty-state";
 import { MoneyText } from "@/components/trust/money-text";
 import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
@@ -21,12 +22,13 @@ export function TemplatesScreen({
   const t = useTranslations("estimates.templates");
   const tc = useTranslations("common");
   const { run, pending } = useActionRunner();
+  const [ask, confirmDialog] = useConfirm();
   return (
-    <Card className="overflow-hidden p-0 md:p-0">
+    <Card className="overflow-clip p-0 md:p-0">
       {templates.length === 0 ? (
         <EmptyState title={t("empty")} body={t("emptyBody")} />
       ) : (
-        <Table caption={t("title")}>
+        <Table stack caption={t("title")}>
           <THead>
             <tr>
               <Th>{t("name")}</Th>
@@ -40,15 +42,19 @@ export function TemplatesScreen({
           <TBody>
             {templates.map((x) => (
               <Tr key={x.id}>
-                <Td className="font-medium text-ink-900">{x.title}</Td>
-                <Td numeric>{x.lines}</Td>
-                <Td numeric>
+                <Td className="font-medium text-ink-900" lead>
+                  {x.title}
+                </Td>
+                <Td numeric label={t("lines")}>
+                  {x.lines}
+                </Td>
+                <Td numeric label={t("total")}>
                   <MoneyText value={x.grandTotal} />
                 </Td>
-                <Td className="text-end whitespace-nowrap">
+                <Td className="whitespace-nowrap sm:text-end">
                   {canEdit ? (
                     <>
-                      <Button size="sm" asChild>
+                      <Button size="sm" variant="tonal" asChild>
                         <Link href={`/estimates?new=1&template=${x.id}`}>
                           <FilePlus2 aria-hidden />
                           {t("use")}
@@ -64,13 +70,19 @@ export function TemplatesScreen({
                         variant="ghost"
                         disabled={pending}
                         aria-label={`${t("delete")} — ${x.title}`}
-                        onClick={() =>
-                          window.confirm(t("confirmDelete")) &&
+                        onClick={async () => {
+                          const ok = await ask({
+                            title: t("confirmDelete", { name: x.title }),
+                            body: t("confirmDeleteBody"),
+                            action: t("delete"),
+                            danger: true,
+                          });
+                          if (!ok) return;
                           run(
                             () => deleteTemplateAction({ templateId: x.id }),
                             () => toast.success(t("deleted")),
-                          )
-                        }
+                          );
+                        }}
                       >
                         <Trash2 aria-hidden />
                       </Button>
@@ -82,6 +94,7 @@ export function TemplatesScreen({
           </TBody>
         </Table>
       )}
+      {confirmDialog}
     </Card>
   );
 }

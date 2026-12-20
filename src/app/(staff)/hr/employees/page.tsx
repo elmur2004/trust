@@ -1,10 +1,9 @@
-import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { EmptyState } from "@/components/trust/empty-state";
 import { MoneyText } from "@/components/trust/money-text";
 import { PageHeader } from "@/components/trust/page-header";
 import { StatusChip } from "@/components/trust/status-chip";
-import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
+import { RowLink, Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { Card } from "@/components/ui/skeleton";
 import { can } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
@@ -34,11 +33,11 @@ export default async function EmployeesPage() {
           ) : null
         }
       />
-      <Card className="overflow-x-auto p-0 md:p-0">
+      <Card className="overflow-clip p-0 md:p-0">
         {rows.length === 0 ? (
           <EmptyState title={t("empty")} />
         ) : (
-          <Table caption={t("title")}>
+          <Table stack caption={t("title")}>
             <THead>
               <tr>
                 <Th>{t("name")}</Th>
@@ -53,21 +52,19 @@ export default async function EmployeesPage() {
             <TBody>
               {rows.map((e) => (
                 <Tr key={e.id}>
-                  <Td>
-                    <Link href={`/hr/employees/${e.id}`} className="font-medium text-ink-900 hover:underline">
-                      {e.name}
-                    </Link>
+                  <Td lead>
+                    <RowLink href={`/hr/employees/${e.id}`}>{e.name}</RowLink>
                     <span className="block text-xs text-ink-500">
                       <bdi dir="ltr">{e.code}</bdi>
                       {e.role ? ` · ${tr(e.role)}` : ` · ${t("noAccount")}`}
                     </span>
                   </Td>
-                  <Td>{e.jobTitle ?? "—"}</Td>
-                  <Td>{e.schedule ?? t("noSchedule")}</Td>
-                  <Td numeric>
+                  <Td label={t("jobTitle")}>{e.jobTitle ?? "—"}</Td>
+                  <Td label={t("schedule")}>{e.schedule ?? t("noSchedule")}</Td>
+                  <Td numeric label={t("salary")}>
                     {e.base ? <MoneyText value={e.base} /> : <span className="text-ink-500">{t("noSalary")}</span>}
                   </Td>
-                  <Td>
+                  <Td side>
                     <StatusChip tone={e.active ? "success" : "neutral"}>
                       {e.active ? t("active") : t("left")}
                     </StatusChip>

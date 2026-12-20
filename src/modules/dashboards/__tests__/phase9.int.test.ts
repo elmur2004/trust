@@ -113,7 +113,12 @@ describe("phase 9: dashboards, inbox, notifications, settings, audit, search (re
     // "silent" is today's open SILENT_SITE exception (raised at 07:35 on working days), not a missing status at 06:00
     expect(b.risk.find((r) => r.id === projectId)?.reasons ?? []).not.toContain("SILENT_SITE");
     const emp = await db.employee.create({
-      data: { userId: eng.userId, code: `EMP-D-${randomUUID().slice(0, 6)}`, fullName: "مهندس", hireDate: new Date("2026-01-01") },
+      data: {
+        userId: eng.userId,
+        code: `EMP-D-${randomUUID().slice(0, 6)}`,
+        fullName: "مهندس",
+        hireDate: new Date("2026-01-01"),
+      },
     });
     await db.attendanceException.create({
       data: {
@@ -242,10 +247,12 @@ describe("phase 9: dashboards, inbox, notifications, settings, audit, search (re
     ).toBe(422);
     expect((await status(updateSettings(db, client, "attendance", {}))).status).toBe(403);
     expect((await status(updateSettings(db, eng, "company", {}))).status).toBe(403);
-    expect((await status(updateSettings(db, manager, "attendance", { "custody.requireReceiptPhoto": false }))).status).toBe(
+    expect(
+      (await status(updateSettings(db, manager, "attendance", { "custody.requireReceiptPhoto": false }))).status,
+    ).toBe(403);
+    expect((await status(updateSettings(db, manager, "attendance", { "attendance.travelCapMin": 300 }))).status).toBe(
       403,
     );
-    expect((await status(updateSettings(db, manager, "attendance", { "attendance.travelCapMin": 300 }))).status).toBe(403);
     const log = await db.auditLog.findMany({ where: { action: "settings.change", entityType: "Setting" } });
     expect(log.map((l) => l.entityId)).toEqual(
       expect.arrayContaining(["attendance.pingOkMin", "estimate.defaultSupervisionPct"]),

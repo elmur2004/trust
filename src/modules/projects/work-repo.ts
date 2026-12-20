@@ -8,6 +8,7 @@ import { moneyDiff, sum } from "@/lib/money";
 import { dateOnly } from "@/lib/time";
 import { changeOrderPlanDelta } from "./change-orders";
 import { assertProjectAccess } from "./repo";
+import { unitNamer } from "@/modules/catalog/units";
 
 export async function listChangeOrders(ctx: Ctx, projectId: string) {
   await assertProjectAccess(ctx, projectId);
@@ -121,11 +122,12 @@ export async function estimateLineOptions(ctx: Ctx, projectId: string) {
       section: { select: { titleAr: true } },
     },
   });
+  const unit = await unitNamer();
   return lines.map((l) => ({
     id: l.id,
     label: `${l.section.titleAr} — ${l.descriptionSnapshotAr}`,
     qty: l.qty.toFixed(3),
-    unit: l.unitSnapshot,
+    unit: unit(l.unitSnapshot),
   }));
 }
 

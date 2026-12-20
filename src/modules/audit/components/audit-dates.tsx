@@ -1,7 +1,7 @@
 "use client";
 import { useTranslations } from "next-intl";
 import { useUrlParams } from "@/components/trust/url-filters";
-import { Field, Input } from "@/components/ui/input";
+import { Input } from "@/components/ui/input";
 
 /** From/to Cairo dates in the URL (the repo turns them into the day's UTC bounds). */
 export function AuditDates({ from, to }: { from: string; to: string }) {
@@ -9,8 +9,10 @@ export function AuditDates({ from, to }: { from: string; to: string }) {
   const { set } = useUrlParams();
   return (
     <>
-      <Field id="au-from" label={t("from")} className="w-44">
+      <label className="flex items-center gap-2 text-sm text-ink-500">
+        {t("from")}
         <Input
+          className="w-40"
           id="au-from"
           type="date"
           dir="ltr"
@@ -18,9 +20,11 @@ export function AuditDates({ from, to }: { from: string; to: string }) {
           max={to || undefined}
           onChange={(e) => set({ from: e.target.value, page: "" })}
         />
-      </Field>
-      <Field id="au-to" label={t("to")} className="w-44">
+      </label>
+      <label className="flex items-center gap-2 text-sm text-ink-500">
+        {t("to")}
         <Input
+          className="w-40"
           id="au-to"
           type="date"
           dir="ltr"
@@ -28,7 +32,7 @@ export function AuditDates({ from, to }: { from: string; to: string }) {
           min={from || undefined}
           onChange={(e) => set({ to: e.target.value, page: "" })}
         />
-      </Field>
+      </label>
     </>
   );
 }

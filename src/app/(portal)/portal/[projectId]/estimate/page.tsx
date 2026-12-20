@@ -3,6 +3,7 @@ import { MoneyText } from "@/components/trust/money-text";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Card } from "@/components/ui/skeleton";
 import { requirePortalCtx } from "@/lib/auth/session";
+import { formatQty } from "@/lib/money";
 import { ChangeOrderDecision } from "@/modules/portal/components/change-order-decision";
 import { portalEstimate } from "@/modules/portal/repo";
 
@@ -40,11 +41,11 @@ export default async function PortalProjectEstimate({ params }: { params: Promis
               <ul className="ms-4 list-disc text-sm text-ink-700">
                 {c.lines.map((l, k) => (
                   <li key={k}>
-                    {l.description} · <bdi dir="ltr">{l.qtyDelta}</bdi> {l.unit}
+                    {l.description} · <bdi dir="ltr">{formatQty(l.qtyDelta)}</bdi> {l.unit}
                   </li>
                 ))}
               </ul>
-              <p className="text-sm">
+              <p className="font-display text-lg text-ink-900">
                 <MoneyText value={c.total} />
               </p>
               {c.status === "PENDING_CLIENT" ? (
@@ -66,8 +67,8 @@ export default async function PortalProjectEstimate({ params }: { params: Promis
               {s.lines.map((l, k) => (
                 <li key={k} className="flex flex-wrap items-start justify-between gap-3 py-2 text-sm">
                   <span className="min-w-0 flex-1 text-ink-900">{l.description}</span>
-                  <span className="whitespace-nowrap text-ink-700">
-                    <bdi dir="ltr">{l.qty}</bdi> {l.unit}
+                  <span className="whitespace-nowrap text-ink-700 tabular">
+                    <bdi dir="ltr">{formatQty(l.qty)}</bdi> {l.unit}
                   </span>
                 </li>
               ))}

@@ -1,10 +1,9 @@
-import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { EmptyState } from "@/components/trust/empty-state";
 import { MoneyText } from "@/components/trust/money-text";
 import { PageHeader } from "@/components/trust/page-header";
 import { StatusChip } from "@/components/trust/status-chip";
-import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
+import { RowLink, Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { Card } from "@/components/ui/skeleton";
 import { requirePermission } from "@/lib/auth/session";
 import { titleFrom } from "@/lib/i18n/metadata";
@@ -20,11 +19,11 @@ export default async function PositionsPage() {
   return (
     <>
       <PageHeader title={t("title")} subtitle={t("subtitle")} />
-      <Card className="overflow-x-auto p-0 md:p-0">
+      <Card className="overflow-clip p-0 md:p-0">
         {rows.length === 0 ? (
           <EmptyState title={t("empty")} />
         ) : (
-          <Table caption={t("title")}>
+          <Table stack caption={t("title")}>
             <THead>
               <tr>
                 <Th>{t("project")}</Th>
@@ -39,25 +38,23 @@ export default async function PositionsPage() {
             <TBody>
               {rows.map((r) => (
                 <Tr key={r.id}>
-                  <Td>
-                    <Link href={`/projects/${r.id}/finance`} className="font-medium text-ink-900 hover:underline">
-                      {r.name}
-                    </Link>
+                  <Td lead>
+                    <RowLink href={`/projects/${r.id}/finance`}>{r.name}</RowLink>
                     <p className="text-xs text-ink-500">
                       <bdi dir="ltr">{r.code}</bdi>
                     </p>
                   </Td>
-                  <Td numeric>
+                  <Td numeric label={t("collected")}>
                     <MoneyText value={r.collected} />
                   </Td>
-                  <Td numeric>
+                  <Td numeric label={t("spent")}>
                     <MoneyText value={r.spent} />
                   </Td>
-                  <Td numeric className={Number(r.position) < 0 ? "text-danger-600" : ""}>
+                  <Td numeric className="font-medium text-ink-900" label={t("position")}>
                     <MoneyText value={r.position} />
                   </Td>
                   <Td>
-                    <span className="flex gap-1">
+                    <span className="flex flex-wrap gap-1">
                       {r.locked ? <StatusChip tone="danger">{t("locked")}</StatusChip> : null}
                       {r.suggestions ? (
                         <StatusChip tone="warning">

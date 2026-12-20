@@ -11,8 +11,17 @@ import { cn } from "@/lib/utils";
 import { FIELD_ICONS } from "./icons";
 import { UserMenu } from "./user-menu";
 
+/** Pages opened from a tab that live under their own address: the tab they came from stays marked. */
+const SUB_PAGES: Record<string, string[]> = {
+  "/field": ["/field/morning", "/field/report", "/field/ping", "/field/onboarding"],
+  "/field/tasks": ["/field/photos"],
+  "/field/more": ["/field/payslip", "/field/chat", "/field/notifications"],
+};
 const isActive = (pathname: string | null, href: string) =>
-  href === "/field" ? pathname === "/field" : !!pathname && (pathname === href || pathname.startsWith(href + "/"));
+  !!pathname &&
+  (pathname === href ||
+    (href !== "/field" && pathname.startsWith(href + "/")) ||
+    (SUB_PAGES[href] ?? []).some((p) => pathname === p || pathname.startsWith(p + "/")));
 
 const subscribeOnline = (cb: () => void) => {
   window.addEventListener("online", cb);
@@ -47,9 +56,10 @@ export function FieldShell({
   const online = useOnline();
   return (
     <div className="flex min-h-dvh flex-col bg-canvas" data-shell="field">
-      <header className="sticky top-0 z-30 flex min-h-16 items-center gap-2 border-b border-ink-200 bg-canvas/90 px-4 pt-[env(safe-area-inset-top)] backdrop-blur">
+      <header className="@container sticky top-0 z-30 flex min-h-16 items-center gap-2 border-b border-ink-200 bg-canvas/90 px-4 pt-[env(safe-area-inset-top)] backdrop-blur">
         <Logo compact />
-        <p className="font-display text-sm tracking-[0.3em] text-ink-900">TRUST</p>
+        {/* container units follow the text size too: large text drops the wordmark before it can push the menu off screen */}
+        <p className="hidden font-display text-sm tracking-[0.3em] text-ink-900 @min-[17rem]:block">TRUST</p>
         <span
           role="status"
           className={cn(
@@ -58,7 +68,7 @@ export function FieldShell({
           )}
         >
           {online ? <Cloud className="size-3.5" aria-hidden /> : <CloudOff className="size-3.5" aria-hidden />}
-          {online ? t("shell.online") : t("shell.offline")}
+          <span className="sr-only @min-[14rem]:not-sr-only">{online ? t("shell.online") : t("shell.offline")}</span>
         </span>
         <UserMenu name={user.name} role={user.role} compact />
       </header>
@@ -76,7 +86,7 @@ export function FieldShell({
             const Icon = FIELD_ICONS[item.key];
             const active = isActive(pathname, item.href);
             return (
-              <li key={item.key} className="flex-1">
+              <li key={item.key} className="min-w-0 flex-1">
                 <Link
                   href={item.href}
                   aria-current={active ? "page" : undefined}
@@ -85,7 +95,9 @@ export function FieldShell({
                     active ? "text-ink-950" : "text-ink-500",
                   )}
                 >
-                  <span className={cn("grid h-7 w-12 place-items-center rounded-full", active && "bg-gold-100")}>
+                  <span
+                    className={cn("grid h-7 w-12 max-w-full place-items-center rounded-full", active && "bg-gold-100")}
+                  >
                     <Icon className="size-5" aria-hidden />
                   </span>
                   {t(`field.nav.${item.key}`)}

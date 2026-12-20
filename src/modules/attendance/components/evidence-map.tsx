@@ -30,7 +30,8 @@ export default function EvidenceMap({
         <Circle
           center={center}
           radius={site.radiusM}
-          pathOptions={{ className: "geofence-circle", weight: 2, fillOpacity: 0.12 }}
+          className="geofence-circle"
+          pathOptions={{ weight: 2, fillOpacity: 0.12 }}
         />
         {best ? (
           <>
@@ -38,13 +39,15 @@ export default function EvidenceMap({
               <Circle
                 center={[Number(best.lat), Number(best.lng)]}
                 radius={accuracyM}
-                pathOptions={{ className: "evidence-accuracy", weight: 1, fillOpacity: 0.08 }}
+                className="evidence-accuracy"
+                pathOptions={{ weight: 1, fillOpacity: 0.08 }}
               />
             ) : null}
             <CircleMarker
               center={[Number(best.lat), Number(best.lng)]}
               radius={6}
-              pathOptions={{ className: "evidence-point", weight: 2, fillOpacity: 1 }}
+              className="evidence-point"
+              pathOptions={{ weight: 2, fillOpacity: 1 }}
             />
           </>
         ) : null}

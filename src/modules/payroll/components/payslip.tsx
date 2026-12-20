@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { formatEGP, formatQty } from "@/lib/money";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
 import { StatusChip } from "@/components/trust/status-chip";
@@ -51,12 +52,19 @@ export function PayslipLines({ p, editable }: { p: PayslipDetailDTO; editable: b
         </div>
       ) : null}
       {groups.map((g) => (
-        <section key={g.kind} className="rounded-card border border-ink-200 bg-surface" aria-labelledby={`g-${g.kind}`}>
-          <div className="flex items-center justify-between gap-2 border-b border-ink-100 px-4 py-3">
+        <section
+          key={g.kind}
+          className="overflow-clip rounded-card bg-surface shadow-card"
+          aria-labelledby={`g-${g.kind}`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-x-2 border-b border-ink-100 px-4 py-3">
             <h2 id={`g-${g.kind}`} className="font-display text-lg text-ink-900">
               {g.title}
             </h2>
-            <MoneyText value={g.total} className={g.kind === "DEDUCTION" ? "text-danger-600" : "text-ink-900"} />
+            <MoneyText
+              value={g.total}
+              className={g.kind === "DEDUCTION" && g.total !== "0.00" ? "text-danger-600" : "text-ink-900"}
+            />
           </div>
           <ul className="divide-y divide-ink-100">
             {p.lines
@@ -65,11 +73,13 @@ export function PayslipLines({ p, editable }: { p: PayslipDetailDTO; editable: b
                 const href = evidenceHref(l.evidenceType, l.evidenceId);
                 return (
                   <li key={l.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 flex-1 basis-32">
                       <p className="text-ink-900">{l.label}</p>
                       <p className="text-xs text-ink-500">
                         {t(`rules.${l.ruleKind}`)} · <span className="sr-only">{t("basis")} </span>
-                        <bdi dir="ltr">{l.qty}</bdi> × <bdi dir="ltr">{l.rate}</bdi>
+                        <bdi dir="ltr" className="tabular">
+                          {formatQty(l.qty)} × {formatEGP(l.rate, { withCurrency: false })}
+                        </bdi>
                         {l.note ? ` · ${l.note}` : ""}
                         {href ? (
                           <>
@@ -106,9 +116,9 @@ export function PayslipLines({ p, editable }: { p: PayslipDetailDTO; editable: b
           </ul>
         </section>
       ))}
-      <div className="flex items-center justify-between rounded-card bg-ink-950 px-4 py-4 text-cream">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 rounded-card px-4 py-4 text-ink-950 bg-gold-gradient">
         <span className="font-display text-lg">{t("net")}</span>
-        <MoneyText value={p.net} className="font-display text-2xl" />
+        <MoneyText value={p.net} tone="inherit" className="font-display text-2xl" />
       </div>
       {dialog === "line" ? (
         <ManualLineDialog

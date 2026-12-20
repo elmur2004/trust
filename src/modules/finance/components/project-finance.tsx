@@ -59,16 +59,16 @@ export function ProjectFinance({ projectId, data, canManage }: { projectId: stri
     <div className="grid gap-4 lg:grid-cols-3">
       <Card className="space-y-2">
         <h2 className="font-display text-lg text-ink-900">{t("position")}</h2>
-        <p className="flex justify-between text-sm">
+        <p className="flex flex-wrap justify-between gap-x-2 text-sm">
           <span className="text-ink-700">{tp("collected")}</span>
           <MoneyText value={data.position.collected} />
         </p>
-        <p className="flex justify-between text-sm">
+        <p className="flex flex-wrap justify-between gap-x-2 text-sm">
           <span className="text-ink-700">{tp("spent")}</span>
           <MoneyText value={data.position.spent} />
         </p>
         <p
-          className={`flex justify-between border-t border-ink-200 pt-2 font-display text-lg ${negative ? "text-danger-600" : "text-ink-900"}`}
+          className={`flex flex-wrap justify-between gap-x-2 border-t border-ink-200 pt-2 font-display text-lg ${negative ? "text-danger-600" : "text-ink-900"}`}
         >
           <span>{tp("position")}</span>
           <MoneyText value={data.position.position} />
@@ -108,7 +108,7 @@ export function ProjectFinance({ projectId, data, canManage }: { projectId: stri
         </ul>
       </Card>
       <Card className="space-y-2 lg:col-span-3">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-lg text-ink-900">{t("invoices")}</h2>
           {canManage ? <ManualInvoiceButton projectId={projectId} /> : null}
         </div>

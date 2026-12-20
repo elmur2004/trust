@@ -146,7 +146,7 @@ export function FieldStore({ projects }: { projects: Project[] }) {
         <p className="text-sm text-ink-500">{current?.name}</p>
       )}
 
-      <section aria-label={t("actions")} className="grid grid-cols-2 gap-3">
+      <section aria-label={t("actions")} className="phone-pair gap-3 sm:grid-cols-2">
         {BUTTONS.map((b) => (
           <Button
             key={b.type}
@@ -183,7 +183,7 @@ export function FieldStore({ projects }: { projects: Project[] }) {
                 <p className="text-xs text-ink-500">
                   {ts("from")}: {r.from}
                 </p>
-                <div className="mt-2 flex gap-2">
+                <div className="mt-2 flex flex-wrap gap-2">
                   <Button className="min-h-11 flex-1" onClick={() => confirm(r.id)}>
                     <Check aria-hidden />
                     {ts("confirm")}
@@ -398,7 +398,7 @@ function RejectSheet({
             </Field>
             <InlineError error={error} />
             <Button type="submit" size="lg" className="w-full" loading={busy}>
-              {tc("confirm")}
+              {title}
             </Button>
           </form>
         </SheetBody>
@@ -491,7 +491,7 @@ function RequestSheet({
                 ))}
               </NativeSelect>
             </Field>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="phone-pair gap-3 sm:grid-cols-2">
               <Field id="rq-qty" label={ts("qty")}>
                 <Input
                   id="rq-qty"

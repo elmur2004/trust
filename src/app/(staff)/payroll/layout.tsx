@@ -11,7 +11,7 @@ export default async function PayrollLayout({ children }: { children: React.Reac
       <SubNav
         label={t("runs")}
         items={[
-          { href: "/payroll", label: t("runs"), exact: true },
+          { href: "/payroll", label: t("runs") },
           { href: "/payroll/overtime", label: t("overtime") },
           { href: "/payroll/policy", label: t("policy") },
         ]}

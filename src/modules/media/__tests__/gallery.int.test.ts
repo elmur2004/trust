@@ -6,7 +6,8 @@ import { db } from "@/lib/db";
 import { toProblem } from "@/lib/http/problem";
 import { storage } from "@/lib/storage";
 import { buildProject, buildUser } from "@/test/fixtures/users";
-import { portalFeed, portalGallery } from "@/modules/portal/repo";
+import { portalFeed, portalGallery, portalHome } from "@/modules/portal/repo";
+import { expectPortalSafe } from "@/test/portal-safety";
 import { clientCopyKey, hidePhoto, publishToClient, suggestForClient, unpublish, zipEntries } from "../gallery";
 import { purgeOldSelfies } from "../retention";
 import { readableMedia, storeImage, uploadImage } from "../service";
@@ -116,6 +117,31 @@ describe("gallery and client access (real Postgres)", () => {
     // the portal lists exactly the approved ones
     expect((await portalGallery(client, projectId)).map((p) => p.id).sort()).toEqual(photos.slice(0, 3).sort());
     expect((await status(portalGallery(otherClient, projectId))).status).toBe(403);
+  });
+
+  it("portal home: newest approved photos only, changes that wait for this client only, nothing internal", async () => {
+    // a change order starts as a draft (DB rule); sending it is the second write
+    const draft = (projectId: string) =>
+      db.changeOrder.create({
+        data: {
+          number: `CO-${randomUUID().slice(0, 8)}`,
+          projectId,
+          title: "زيادة",
+          supervisionPct: "15",
+          createdById: manager.userId,
+        },
+      });
+    const [, sent, other] = [await draft(projectId), await draft(projectId), await draft(project2)];
+    await db.changeOrder.updateMany({
+      where: { id: { in: [sent.id, other.id] } },
+      data: { status: "PENDING_CLIENT", submittedAt: new Date() },
+    });
+    const home = await portalHome(client, projectId);
+    expect(home.photos.map((p) => p.id).sort()).toEqual(photos.slice(0, 3).sort());
+    expect(home.waitingChangeOrders).toBe(1);
+    expectPortalSafe(home, { allow: ["note"] }); // the note the reviewer wrote for the client
+    expect((await status(portalHome(otherClient, projectId))).status).toBe(403);
+    expect(await portalGallery(client, projectId, 2)).toHaveLength(2);
   });
 
   it("clients get a watermarked copy (cached once), staff get the stored file", async () => {

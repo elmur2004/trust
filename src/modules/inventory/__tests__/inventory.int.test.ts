@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { toProblem } from "@/lib/http/problem";
 import { D } from "@/lib/money";
 import { decide } from "@/modules/approvals/service";
+import { projectOfVersion } from "@/modules/projects/repo";
 import * as co from "@/modules/projects/change-orders";
 import * as contractors from "@/modules/projects/contractors";
 import * as projects from "@/modules/projects/service";
@@ -99,6 +100,20 @@ describe("projects + inventory (real Postgres)", () => {
     expect(ms.reduce((a, m) => a.plus(m.amount), D("0")).eq(v.grandTotal)).toBe(true);
     expect(await db.store.count({ where: { projectId } })).toBe(1);
     expect((await problem(projects.createProject(manager, { fromVersionId: fx.versionId }))).status).toBe(409);
+  });
+
+  it("the estimate links to its project only for people who can open that project", async () => {
+    expect(await projectOfVersion(manager, fx.versionId)).toMatchObject({ id: projectId });
+    expect(await projectOfVersion(accountant, fx.versionId)).toMatchObject({ id: projectId });
+    const outsider: Ctx = {
+      userId: (await buildUser(db, { role: "SITE_ENGINEER" })).id,
+      role: "SITE_ENGINEER",
+      projectIds: [],
+    };
+    expect(await projectOfVersion(outsider, fx.versionId)).toBeNull();
+    const stranger: Ctx = { userId: randomUUID(), role: "CLIENT", clientId: randomUUID(), projectIds: [] };
+    expect(await projectOfVersion(stranger, fx.versionId)).toBeNull();
+    expect(await projectOfVersion(manager, "nope")).toBeNull();
   });
 
   it("activation needs a geofence and a site engineer; ACTIVE moves the client to EXECUTION", async () => {

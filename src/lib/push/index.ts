@@ -28,14 +28,10 @@ const defaultSender: Sender = async (sub, payload) => {
     setVapidDetails(process.env.VAPID_SUBJECT ?? "mailto:admin@trust.invalid", pub, priv);
     configured = true;
   }
-  const r = await sendNotification(
-    { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
-    payload,
-    {
-      TTL: 60 * 30,
-      urgency: "high",
-    },
-  );
+  const r = await sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, payload, {
+    TTL: 60 * 30,
+    urgency: "high",
+  });
   return { statusCode: r.statusCode };
 };
 

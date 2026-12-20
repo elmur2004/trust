@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
+import { DateText } from "@/components/trust/date-text";
 import { PageHeader } from "@/components/trust/page-header";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Card } from "@/components/ui/skeleton";
@@ -46,8 +47,8 @@ export default async function ReportPage({ params }: { params: Promise<{ id: str
         title={`${r.project.name} · ${r.author.name}`}
         subtitle={
           <>
-            <bdi dir="ltr">{r.workDate}</bdi> ·{" "}
-            <Link href="/reports" className="hover:underline">
+            <DateText value={r.workDate} /> ·{" "}
+            <Link href="/reports" className="tap-area hover:underline">
               {t("title")}
             </Link>
           </>
@@ -127,9 +128,9 @@ export default async function ReportPage({ params }: { params: Promise<{ id: str
             <ul className="space-y-1 text-sm text-ink-700">
               {r.sessions.map((s, k) => (
                 <li key={k}>
-                  <bdi dir="ltr" className="tabular">
+                  <span className="tabular">
                     {time.format(s.checkInAt)} – {s.checkOutAt ? time.format(s.checkOutAt) : "…"}
-                  </bdi>
+                  </span>
                   {s.autoClosed ? ` · ${td("autoClosed")}` : ""}
                 </li>
               ))}

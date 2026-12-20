@@ -60,7 +60,11 @@ describe("tasks and daily reports (real Postgres)", () => {
     // one open session per user (DB): close the current one like the nightly job would
     await db.attendanceSession.updateMany({
       where: { userId, checkOutAt: null },
-      data: { checkOutAt: new Date(), autoClosed: true },
+      // never before today's 08:00 check-in, so the suite also passes between midnight and the morning
+      data: {
+        checkOutAt: new Date(Math.max(Date.now(), cairoTimeToUtc(today, "17:00").getTime())),
+        autoClosed: true,
+      },
     });
     const s = await db.attendanceSession.create({
       data: {

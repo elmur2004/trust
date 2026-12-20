@@ -1,15 +1,14 @@
-import Link from "next/link";
 import { getTranslations } from "next-intl/server";
+import { DateText } from "@/components/trust/date-text";
 import { EmptyState } from "@/components/trust/empty-state";
 import { MoneyText } from "@/components/trust/money-text";
 import { PageHeader } from "@/components/trust/page-header";
 import { StatusChip } from "@/components/trust/status-chip";
-import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
+import { RowLink, Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { Card } from "@/components/ui/skeleton";
 import { requirePermission } from "@/lib/auth/session";
 import { titleFrom } from "@/lib/i18n/metadata";
 import { isNegativeMoney } from "@/lib/money";
-import { cairoDmy } from "@/lib/time";
 import { custodyOverview } from "@/modules/custody/repo";
 
 export const generateMetadata = titleFrom("custody", "title");
@@ -22,44 +21,41 @@ export default async function CustodyPage() {
   return (
     <>
       <PageHeader title={t("title")} subtitle={t("hint")} />
-      <Card className="overflow-x-auto p-0 md:p-0">
+      <Card className="overflow-clip p-0 md:p-0">
         {rows.length === 0 ? (
           <EmptyState title={t("empty")} />
         ) : (
-          <Table caption={t("title")}>
+          <Table stack caption={t("title")}>
             <THead>
               <tr>
                 <Th>{t("employee")}</Th>
                 <Th numeric>{t("balance")}</Th>
-                <Th>{t("pending")}</Th>
+                <Th numeric>{t("pending")}</Th>
                 <Th>{t("lastSettled")}</Th>
               </tr>
             </THead>
             <TBody>
               {rows.map((r) => (
                 <Tr key={r.employeeId}>
-                  <Td>
-                    <Link href={`/custody/${r.employeeId}`} className="font-medium text-ink-900 hover:underline">
-                      {r.name}
-                    </Link>
+                  <Td lead>
+                    <RowLink href={`/custody/${r.employeeId}`}>{r.name}</RowLink>
                   </Td>
-                  <Td numeric className={isNegativeMoney(r.balance) ? "text-danger-600" : ""}>
+                  <Td numeric className="font-medium text-ink-900" label={t("balance")}>
                     <MoneyText value={r.balance} />
                   </Td>
-                  <Td>
+                  <Td numeric label={t("pending")}>
                     {r.pendingCount ? (
-                      <StatusChip tone="warning">
-                        {t("pendingCount", { n: r.pendingCount })} · <MoneyText value={r.pendingAmount} />
-                      </StatusChip>
+                      <>
+                        <MoneyText value={r.pendingAmount} className="text-warning-700" />
+                        <span className="block text-xs text-ink-500">{t("pendingCount", { n: r.pendingCount })}</span>
+                      </>
                     ) : (
                       <span className="text-sm text-ink-500">—</span>
                     )}
                   </Td>
-                  <Td>
+                  <Td label={t("lastSettled")}>
                     {r.lastSettledAt ? (
-                      <bdi dir="ltr" className="text-sm">
-                        {cairoDmy(r.lastSettledAt)}
-                      </bdi>
+                      <DateText value={r.lastSettledAt} />
                     ) : (
                       <span className="text-sm text-ink-500">{t("never")}</span>
                     )}

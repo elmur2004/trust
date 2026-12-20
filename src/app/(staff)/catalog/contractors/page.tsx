@@ -19,6 +19,7 @@ export default async function ContractorsPage({ searchParams }: { searchParams: 
       canEdit={can(ctx, "catalog.edit")}
       searchPlaceholder={t("catalog.contractors.searchPlaceholder")}
       labels={{
+        title: t("catalog.tabs.contractors"),
         new: t("catalog.contractors.new"),
         empty: t("catalog.contractors.empty"),
         saved: t("catalog.contractors.saved"),
@@ -54,11 +55,11 @@ export default async function ContractorsPage({ searchParams }: { searchParams: 
         active: c.isActive,
         cells: [
           c.name,
-          c.trades.join("، "),
+          c.trades.join(t("common.listSeparator")),
           c.regions
             .map((r) => regionName.get(r.regionId))
             .filter(Boolean)
-            .join("، "),
+            .join(t("common.listSeparator")),
           c.phone,
           c.rating ? String(c.rating) : null,
         ],

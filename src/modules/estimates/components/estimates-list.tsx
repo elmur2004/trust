@@ -2,13 +2,14 @@
 import { FilePlus2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { useCallback, useState } from "react";
+import { DateText } from "@/components/trust/date-text";
 import { EmptyState } from "@/components/trust/empty-state";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
-import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
-import { Pager, SearchBox, SelectFilter } from "@/components/trust/url-filters";
+import { RowLink, Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
+import { Pager, SearchBox, SelectFilter, FilterBar, ListEmpty } from "@/components/trust/url-filters";
 import { Button } from "@/components/ui/button";
 import { Combobox, type ComboOption } from "@/components/ui/combobox";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -38,16 +39,20 @@ export function EstimatesList({
 }) {
   const t = useTranslations("estimates");
   const tc = useTranslations("common");
-  const locale = useLocale();
   const [open, setOpen] = useState(!!openNew);
-  const df = new Intl.DateTimeFormat(locale === "en" ? "en-GB" : "ar-EG-u-nu-latn", {
-    dateStyle: "medium",
-    timeZone: "Africa/Cairo",
-  });
   return (
     <>
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <SearchBox placeholder={t("list.search")} />
+      <FilterBar
+        search={<SearchBox placeholder={t("list.search")} />}
+        action={
+          canEdit ? (
+            <Button onClick={() => setOpen(true)}>
+              <FilePlus2 aria-hidden />
+              {t("new.title")}
+            </Button>
+          ) : null
+        }
+      >
         <SelectFilter
           param="status"
           label={t("list.status")}
@@ -62,25 +67,18 @@ export function EstimatesList({
         <Button variant="secondary" asChild>
           <Link href="/estimates/templates">{t("templates.title")}</Link>
         </Button>
-        {canEdit ? (
-          <Button onClick={() => setOpen(true)}>
-            <FilePlus2 aria-hidden />
-            {t("new.title")}
-          </Button>
-        ) : null}
-      </div>
-      <Card className="overflow-hidden p-0 md:p-0">
+      </FilterBar>
+      <Card className="overflow-clip p-0 md:p-0">
         {page.rows.length === 0 ? (
-          <EmptyState title={t("list.empty")} body={t("list.emptyBody")} />
+          <ListEmpty ignore={["new", "template", "client"]}>
+            <EmptyState title={t("list.empty")} body={t("list.emptyBody")} />
+          </ListEmpty>
         ) : (
-          <Table caption={t("list.title")}>
+          <Table stack caption={t("list.title")}>
             <THead>
               <tr>
-                <Th>{t("list.number")}</Th>
                 <Th>{t("list.titleCol")}</Th>
                 <Th>{t("list.client")}</Th>
-                <Th>{t("list.region")}</Th>
-                <Th>{t("list.version")}</Th>
                 <Th>{t("list.status")}</Th>
                 <Th numeric>{t("list.total")}</Th>
                 <Th>{t("list.updated")}</Th>
@@ -89,25 +87,29 @@ export function EstimatesList({
             <TBody>
               {page.rows.map((r) => (
                 <Tr key={r.id} data-testid={`estimate-row-${r.number}`}>
-                  <Td>
-                    <Link
-                      href={`/estimates/${r.id}/v/${r.versionNo}`}
-                      className="font-medium text-ink-900 hover:underline"
-                    >
-                      <bdi dir="ltr">{r.number}</bdi>
-                    </Link>
+                  <Td lead>
+                    <RowLink href={`/estimates/${r.id}/v/${r.versionNo}`}>
+                      {r.title}
+                      <span className="block text-xs font-normal text-ink-500">
+                        <bdi dir="ltr">
+                          {r.number} · v{r.versionNo}
+                        </bdi>
+                      </span>
+                    </RowLink>
                   </Td>
-                  <Td>{r.title}</Td>
-                  <Td className="text-ink-500">{r.clientName ?? "—"}</Td>
-                  <Td className="text-ink-500">{r.regionName}</Td>
-                  <Td className="tabular">v{r.versionNo}</Td>
-                  <Td>
+                  <Td label={t("list.client")}>
+                    {r.clientName ?? "—"}
+                    <span className="block text-xs text-ink-500">{r.regionName}</span>
+                  </Td>
+                  <Td side>
                     <EstimateStatusChip status={r.status} />
                   </Td>
-                  <Td numeric>
+                  <Td numeric label={t("list.total")}>
                     <MoneyText value={r.grandTotal} />
                   </Td>
-                  <Td className="text-ink-500 tabular">{df.format(new Date(r.updatedAt))}</Td>
+                  <Td className="text-ink-500 tabular" label={t("list.updated")}>
+                    <DateText value={r.updatedAt} />
+                  </Td>
                 </Tr>
               ))}
             </TBody>

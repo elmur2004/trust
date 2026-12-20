@@ -30,17 +30,17 @@ process.env.AUTH_RATE_LIMIT = "off";
 vi.mock("next/headers", async () => {
   const { testHeaders } = await import("./next-headers");
   return {
-  headers: async () => testHeaders.current,
-  cookies: async () => ({
-    get: (k: string) => {
-      const m = testHeaders.current.get("cookie")?.match(new RegExp(`(?:^|; )${k.replace(".", "\\.")}=([^;]*)`));
-      return m ? { name: k, value: decodeURIComponent(m[1]!) } : undefined;
-    },
-    getAll: () => [],
-    set: () => undefined,
-    delete: () => undefined,
-    has: () => false,
-  }),
+    headers: async () => testHeaders.current,
+    cookies: async () => ({
+      get: (k: string) => {
+        const m = testHeaders.current.get("cookie")?.match(new RegExp(`(?:^|; )${k.replace(".", "\\.")}=([^;]*)`));
+        return m ? { name: k, value: decodeURIComponent(m[1]!) } : undefined;
+      },
+      getAll: () => [],
+      set: () => undefined,
+      delete: () => undefined,
+      has: () => false,
+    }),
   };
 });
 

@@ -14,7 +14,9 @@ export function TabsList({ className, pill = false, ...props }: ComponentProps<t
     <PillCtx.Provider value={pill}>
       <T.List
         className={cn(
-          pill ? "inline-flex gap-1 rounded-full bg-ink-100 p-1" : "flex gap-1 overflow-x-auto border-b border-ink-200",
+          pill
+            ? "inline-flex gap-1 rounded-full bg-ink-100 p-1"
+            : "no-scrollbar flex gap-1 overflow-x-auto border-b border-ink-200",
           className,
         )}
         {...props}
@@ -30,8 +32,8 @@ export function TabsTrigger({ className, ...props }: ComponentProps<typeof T.Tri
       className={cn(
         "inline-flex items-center gap-2 px-4 text-sm whitespace-nowrap text-ink-500 transition-colors hover:text-ink-900 focus-visible:outline-2 focus-visible:outline-gold-500 disabled:opacity-50",
         pill
-          ? "h-9 rounded-full data-[state=active]:bg-ink-950 data-[state=active]:text-cream"
-          : "-mb-px h-10 border-b-2 border-transparent data-[state=active]:border-ink-950 data-[state=active]:text-ink-900",
+          ? "h-9 rounded-full data-[state=active]:bg-ink-950 data-[state=active]:text-cream pointer-coarse:h-11"
+          : "-mb-px h-10 border-b-2 border-transparent data-[state=active]:border-ink-950 data-[state=active]:text-ink-900 pointer-coarse:h-11",
         className,
       )}
       {...props}

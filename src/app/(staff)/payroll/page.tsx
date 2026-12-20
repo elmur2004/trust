@@ -1,10 +1,9 @@
-import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { EmptyState } from "@/components/trust/empty-state";
 import { MoneyText } from "@/components/trust/money-text";
 import { PageHeader } from "@/components/trust/page-header";
 import { StatusChip } from "@/components/trust/status-chip";
-import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
+import { RowLink, Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { Card } from "@/components/ui/skeleton";
 import { can } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
@@ -34,11 +33,11 @@ export default async function PayrollPage() {
           ) : null
         }
       />
-      <Card className="overflow-x-auto p-0 md:p-0">
+      <Card className="overflow-clip p-0 md:p-0">
         {runs.length === 0 ? (
           <EmptyState title={t("empty")} />
         ) : (
-          <Table caption={t("title")}>
+          <Table stack caption={t("title")}>
             <THead>
               <tr>
                 <Th>{t("month")}</Th>
@@ -54,22 +53,20 @@ export default async function PayrollPage() {
             <TBody>
               {runs.map((r) => (
                 <Tr key={r.id}>
-                  <Td>
-                    <Link href={`/payroll/${r.id}`} className="font-medium text-ink-900 hover:underline">
-                      {t("runTitle", { month: r.month, year: r.year })}
-                    </Link>
+                  <Td lead>
+                    <RowLink href={`/payroll/${r.id}`}>{t("runTitle", { month: r.month, year: r.year })}</RowLink>
                   </Td>
-                  <Td>{t("employees", { n: r.payslips })}</Td>
-                  <Td numeric>
+                  <Td label={t("employee")}>{t("employees", { n: r.payslips })}</Td>
+                  <Td numeric label={t("earnings")}>
                     <MoneyText value={r.earnings} />
                   </Td>
-                  <Td numeric>
+                  <Td numeric label={t("deductions")}>
                     <MoneyText value={r.deductions} />
                   </Td>
-                  <Td numeric>
+                  <Td numeric label={t("net")}>
                     <MoneyText value={r.net} />
                   </Td>
-                  <Td>
+                  <Td side>
                     <StatusChip tone={RUN_TONE[r.status] ?? "neutral"}>{t(`statuses.${r.status}`)}</StatusChip>
                   </Td>
                 </Tr>

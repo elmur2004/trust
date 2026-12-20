@@ -4,6 +4,8 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { cn } from "@/lib/utils";
+import { DateText } from "@/components/trust/date-text";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
 import { StatusChip } from "@/components/trust/status-chip";
@@ -14,7 +16,6 @@ import { Field, Input, Textarea } from "@/components/ui/input";
 import { useActionRunner } from "@/lib/actions/use-action";
 import { normalizeNumberInput } from "@/lib/digits";
 import { isNegativeMoney } from "@/lib/money";
-import { cairoDmy } from "@/lib/time";
 import { advanceAction, correctAction, returnAction, reviewSpendsAction, settleAction } from "../actions";
 import type { CustodyTxDTO } from "../repo";
 
@@ -23,7 +24,7 @@ const TONE = { PENDING: "warning", APPROVED: "success", REJECTED: "danger", CANC
 export function TxLine({ tx, children }: { tx: CustodyTxDTO; children?: React.ReactNode }) {
   const t = useTranslations("custody");
   return (
-    <div className="flex flex-wrap items-center gap-3">
+    <div className="flex items-start gap-3">
       {tx.photoId ? (
         <a href={`/api/media/${tx.photoId}`} target="_blank" rel="noreferrer" aria-label={t("photo")}>
           {/* eslint-disable-next-line @next/next/no-img-element -- authenticated media route */}
@@ -42,16 +43,23 @@ export function TxLine({ tx, children }: { tx: CustodyTxDTO; children?: React.Re
           {tx.correction ? ` · ${t("correction")}` : ""}
         </p>
         <p className="text-xs text-ink-500">
-          <bdi dir="ltr">{cairoDmy(tx.occurredAt)}</bdi>
+          <DateText value={tx.occurredAt} />
           {tx.project ? ` · ${tx.project.name}` : ""}
           {tx.note ? ` · ${tx.note}` : ""}
         </p>
         {tx.rejectReason ? <p className="text-xs text-danger-600">{tx.rejectReason}</p> : null}
       </div>
-      <MoneyText value={tx.amount} className={tx.type === "ADVANCE" ? "text-success-600" : ""} />
-      <StatusChip tone={TONE[tx.status as keyof typeof TONE] ?? "neutral"}>{t(`statuses.${tx.status}`)}</StatusChip>
-      {tx.corrected ? <StatusChip tone="neutral">{t("corrected")}</StatusChip> : null}
-      {children}
+      <div className="flex shrink-0 flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-3">
+        <MoneyText
+          value={tx.amount}
+          className={cn("font-medium", tx.type === "ADVANCE" ? "text-success-600" : "text-ink-900")}
+        />
+        <span className="flex gap-1">
+          <StatusChip tone={TONE[tx.status as keyof typeof TONE] ?? "neutral"}>{t(`statuses.${tx.status}`)}</StatusChip>
+          {tx.corrected ? <StatusChip tone="neutral">{t("corrected")}</StatusChip> : null}
+        </span>
+        {children}
+      </div>
     </div>
   );
 }
@@ -104,7 +112,7 @@ export function CustodySheet({
         ) : null}
       </div>
 
-      <section className="space-y-3 rounded-card border border-ink-200 bg-surface p-4" aria-labelledby="pending-h">
+      <section className="space-y-3 rounded-card bg-surface p-4 shadow-card md:p-6" aria-labelledby="pending-h">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="pending-h" className="font-display text-lg text-ink-900">
             {t("pending")} ({pending.length})
@@ -120,6 +128,7 @@ export function CustodySheet({
               </Button>
               <Button
                 size="sm"
+                variant="tonal"
                 disabled={!picked.length || busy}
                 onClick={() =>
                   run(
@@ -131,7 +140,13 @@ export function CustodySheet({
                 <Check aria-hidden />
                 {t("approveSelected", { n: picked.length })}
               </Button>
-              <Button size="sm" variant="danger" disabled={!picked.length} onClick={() => setDialog("reject")}>
+              <Button
+                size="sm"
+                variant="quiet-danger"
+                className="ms-2"
+                disabled={!picked.length}
+                onClick={() => setDialog("reject")}
+              >
                 <X aria-hidden />
                 {t("rejectSelected", { n: picked.length })}
               </Button>
@@ -166,9 +181,9 @@ export function CustodySheet({
           {t("history")}
         </h2>
         {history.length === 0 ? <p className="text-sm text-ink-500">{t("noHistory")}</p> : null}
-        <ul className="divide-y divide-ink-100 rounded-card border border-ink-200 bg-surface">
+        <ul className="divide-y divide-ink-100 rounded-card bg-surface px-4 shadow-card md:px-6">
           {history.map((tx) => (
-            <li key={tx.id} className="p-3">
+            <li key={tx.id} className="py-3">
               <TxLine tx={tx}>
                 {canSettle && tx.status === "APPROVED" && !tx.correction && !tx.corrected && tx.type !== "SETTLE" ? (
                   <Button size="sm" variant="ghost" onClick={() => setDialog({ correct: tx.id })}>

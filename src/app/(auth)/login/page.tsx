@@ -2,10 +2,11 @@ import { redirect } from "next/navigation";
 import { getTranslations } from "next-intl/server";
 import { getCtx } from "@/lib/auth/session";
 import { homeFor, safeNext } from "@/lib/auth/routing";
+import { titleFrom } from "@/lib/i18n/metadata";
 import { AuthCard } from "../auth-card";
 import { LoginForm } from "./login-form";
 
-export const metadata = { title: "تسجيل الدخول" };
+export const generateMetadata = titleFrom("auth", "title");
 
 export default async function LoginPage({ searchParams }: { searchParams: Promise<{ next?: string }> }) {
   const next = safeNext((await searchParams).next);

@@ -11,7 +11,7 @@ export function LocaleSwitch() {
       type="button"
       onClick={toggle}
       disabled={pending}
-      className="inline-flex h-9 items-center gap-1.5 rounded-full border border-ink-200 px-3 text-xs text-ink-700 hover:bg-ink-100 focus-visible:outline-2 focus-visible:outline-gold-500 disabled:opacity-50"
+      className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-ink-200 px-3 text-xs text-ink-700 hover:bg-ink-100 focus-visible:outline-2 focus-visible:outline-gold-500 disabled:opacity-50 pointer-coarse:h-11"
       aria-label={t("locale")}
     >
       <Languages className="size-3.5" aria-hidden />

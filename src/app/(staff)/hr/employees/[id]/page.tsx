@@ -1,8 +1,10 @@
 import { ChevronRight } from "lucide-react";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
+import { DateText } from "@/components/trust/date-text";
 import { MoneyText } from "@/components/trust/money-text";
 import { PageHeader } from "@/components/trust/page-header";
+import { SumList, SumRow } from "@/components/trust/sum-list";
 import { Card } from "@/components/ui/skeleton";
 import { can } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
@@ -33,8 +35,7 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
         title={p.form.fullName}
         subtitle={
           <>
-            <bdi dir="ltr">{p.code}</bdi> · {t("hireDate")}{" "}
-            <bdi dir="ltr">{p.hireDate.split("-").reverse().join("/")}</bdi>
+            <bdi dir="ltr">{p.code}</bdi> · {t("hireDate")} <DateText value={p.hireDate} />
             {" · "}
             {p.account ? (
               <>
@@ -46,41 +47,47 @@ export default async function EmployeePage({ params }: { params: Promise<{ id: s
           </>
         }
       />
-      <Card className="space-y-4">
-        <h2 className="font-display text-lg text-ink-900">{t("profile")}</h2>
-        <EmployeeProfileForm p={p} canEdit={canEdit} accounts={accounts} />
-      </Card>
-      <Card className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-display text-lg text-ink-900">{t("salaryHistory")}</h2>
-          {canSalary ? <AddSalaryButton employeeId={p.id} today={todayCairo()} /> : null}
-        </div>
-        {p.salaries.length === 0 ? <p className="text-sm text-ink-500">{t("noSalary")}</p> : null}
-        <ul className="divide-y divide-ink-100">
-          {p.salaries.map((s) => (
-            <li key={s.id} className="flex flex-wrap items-center gap-3 py-2">
-              <span className="min-w-0 flex-1 text-sm text-ink-700">
-                {t("effectiveFrom")} <bdi dir="ltr">{s.from.split("-").reverse().join("/")}</bdi>
-                {s.note ? ` · ${s.note}` : ""}
-              </span>
-              <span className="text-sm">
-                {t("base")}: <MoneyText value={s.base} />
-              </span>
-              <span className="text-sm text-ink-500">
-                {t("allowances")}: <MoneyText value={s.allowances} />
-              </span>
-            </li>
-          ))}
-        </ul>
-      </Card>
-      {p.custody ? (
-        <Card>
-          <p className="text-sm text-ink-500">{t("custody")}</p>
-          <p className="font-display text-xl">
-            <MoneyText value={p.custody} />
-          </p>
+      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] xl:gap-6">
+        <Card className="space-y-4">
+          <h2 className="font-display text-lg text-ink-900">{t("profile")}</h2>
+          <EmployeeProfileForm p={p} canEdit={canEdit} accounts={accounts} />
         </Card>
-      ) : null}
+        <div className="space-y-4 xl:space-y-6">
+          <Card className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-lg text-ink-900">{t("salaryHistory")}</h2>
+              {canSalary ? <AddSalaryButton employeeId={p.id} today={todayCairo()} /> : null}
+            </div>
+            {p.salaries.length === 0 ? <p className="text-sm text-ink-500">{t("noSalary")}</p> : null}
+            <ul className="divide-y divide-ink-100">
+              {p.salaries.map((s) => (
+                <li key={s.id} className="py-3">
+                  <p className="mb-1.5 text-sm text-ink-500">
+                    {t("effectiveFrom")} <DateText value={s.from} />
+                    {s.note ? ` · ${s.note}` : ""}
+                  </p>
+                  <SumList className="gap-y-1">
+                    <SumRow label={t("base")} strong>
+                      <MoneyText value={s.base} />
+                    </SumRow>
+                    <SumRow label={t("allowances")}>
+                      <MoneyText value={s.allowances} />
+                    </SumRow>
+                  </SumList>
+                </li>
+              ))}
+            </ul>
+          </Card>
+          {p.custody ? (
+            <Card>
+              <p className="text-sm text-ink-500">{t("custody")}</p>
+              <p className="font-display text-xl">
+                <MoneyText value={p.custody} />
+              </p>
+            </Card>
+          ) : null}
+        </div>
+      </div>
     </div>
   );
 }

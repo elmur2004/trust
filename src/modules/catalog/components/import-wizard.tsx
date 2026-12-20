@@ -25,6 +25,7 @@ interface Result {
 
 export function ImportWizard() {
   const t = useTranslations("catalog.import");
+  const tc = useTranslations("common");
   const te = useTranslations("errors");
   const errorText = useErrorText();
   const router = useRouter();
@@ -135,7 +136,7 @@ export function ImportWizard() {
           </div>
           <details>
             <summary className="cursor-pointer text-sm text-ink-500">{t("preview")}</summary>
-            <Table>
+            <Table caption={t("preview")}>
               <THead>
                 <tr>
                   {res.headers.map((h, i) => (
@@ -169,16 +170,25 @@ export function ImportWizard() {
             {s.committed ? <StatusChip tone="success">{t("done")}</StatusChip> : null}
           </div>
           {s.createSuppliers.length ? (
-            <p className="text-sm text-ink-700">{t("newSuppliers", { list: s.createSuppliers.join("، ") })}</p>
+            <p className="text-sm text-ink-700">
+              {t("newSuppliers", { list: s.createSuppliers.join(tc("listSeparator")) })}
+            </p>
           ) : null}
           {s.createCategories.length ? (
-            <p className="text-sm text-ink-700">{t("newCategories", { list: s.createCategories.join("، ") })}</p>
+            <p className="text-sm text-ink-700">
+              {t("newCategories", { list: s.createCategories.join(tc("listSeparator")) })}
+            </p>
           ) : null}
           {s.errors.length ? (
-            <section aria-label={t("errorsTitle", { n: s.errors.length })}>
+            <section>
               <h3 className="mb-2 text-sm font-medium text-danger-600">{t("errorsTitle", { n: s.errors.length })}</h3>
-              <div className="max-h-80 overflow-y-auto">
-                <Table>
+              <div
+                className="max-h-80 overflow-y-auto"
+                tabIndex={0}
+                role="region"
+                aria-label={t("errorsTitle", { n: s.errors.length })}
+              >
+                <Table stack caption={t("errorsTitle", { n: s.errors.length })}>
                   <THead>
                     <tr>
                       <Th numeric>{t("row")}</Th>
@@ -189,9 +199,13 @@ export function ImportWizard() {
                   <TBody>
                     {s.errors.slice(0, 300).map((e, i) => (
                       <Tr key={i}>
-                        <Td numeric>{e.row}</Td>
-                        <Td>{t.has(`fields.${e.column}`) ? t(`fields.${e.column}`) : e.column}</Td>
-                        <Td className="text-danger-600">{te.has(e.code) ? te(e.code) : e.code}</Td>
+                        <Td numeric label={t("row")}>
+                          {e.row}
+                        </Td>
+                        <Td label={t("column")}>{t.has(`fields.${e.column}`) ? t(`fields.${e.column}`) : e.column}</Td>
+                        <Td className="text-danger-600" label={t("problem")} full>
+                          {te.has(e.code) ? te(e.code) : e.code}
+                        </Td>
                       </Tr>
                     ))}
                   </TBody>

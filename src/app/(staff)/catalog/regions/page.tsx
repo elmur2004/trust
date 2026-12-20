@@ -15,7 +15,7 @@ export default async function RegionsPage() {
     <CrudScreen
       kind="region"
       canEdit={can(ctx, "catalog.edit")}
-      labels={{ new: t("regions.new"), empty: t("regions.empty"), saved: t("regions.saved") }}
+      labels={{ title: t("tabs.regions"), new: t("regions.new"), empty: t("regions.empty"), saved: t("regions.saved") }}
       columns={[{ label: t("nameAr") }, { label: t("nameEn") }]}
       fields={[
         { name: "nameAr", label: t("nameAr"), type: "text", required: true },

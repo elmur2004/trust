@@ -67,7 +67,7 @@ test.describe("crm and quotations", () => {
     await page.getByRole("menuitem", { name: "انقل إلى: خسرناه" }).click();
     await expect(page.getByRole("dialog", { name: "العميل ده خسرناه" })).toBeVisible();
     await page.getByLabel("السبب").selectOption({ label: "مبيردش" });
-    await page.getByRole("dialog").getByRole("button", { name: "تأكيد" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "انقله لخسرناه" }).click();
     await expect(page.getByTestId("stage-LOST").getByText(cardName)).toBeVisible();
   });
 
@@ -76,7 +76,10 @@ test.describe("crm and quotations", () => {
     const page = await browser.newPage();
     await login(page, "mahmoud", undefined, /\/dashboard$/);
     await page.goto("/clients?view=table&q=" + encodeURIComponent("هاني"));
-    await page.getByRole("link", { name: /هاني رمضان/ }).first().click();
+    await page
+      .getByRole("link", { name: /هاني رمضان/ })
+      .first()
+      .click();
     await page.getByRole("button", { name: "كوتيشن جديد" }).click();
     await expect(page).toHaveURL(/\/quotations\/[^/]+$/);
     await page.getByLabel("الخدمة").selectOption({ label: "استشارة هندسية" });
@@ -84,7 +87,7 @@ test.describe("crm and quotations", () => {
     await expect(page.getByTestId("quotation-line")).toHaveCount(1);
     await page.getByRole("button", { name: "ابعت للعميل" }).click();
     await page.getByRole("button", { name: "سجّل رد العميل" }).click();
-    await page.getByRole("dialog").getByRole("button", { name: "تأكيد" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "سجّل الموافقة" }).click();
     await expect(page).toHaveURL(/\/finance\/invoices\/[^/]+$/);
     const invoiceUrl = page.url();
 

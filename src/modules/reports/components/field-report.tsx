@@ -9,6 +9,7 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { DateText } from "@/components/trust/date-text";
 import { InlineError } from "@/components/trust/inline-error";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Button } from "@/components/ui/button";
@@ -149,7 +150,7 @@ export function FieldReport({ projectId, workDate }: { projectId: string; workDa
         <p className="text-sm text-ink-500">{t("site")}</p>
         <p className="font-medium text-ink-900">{d.project.name}</p>
         <p className="text-sm text-ink-500">
-          <bdi dir="ltr">{d.workDate}</bdi>
+          <DateText value={d.workDate} />
         </p>
         {d.report ? (
           <StatusChip

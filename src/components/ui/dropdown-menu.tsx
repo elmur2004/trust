@@ -27,7 +27,7 @@ export function DropdownMenuItem({ className, ...props }: ComponentProps<typeof 
   return (
     <DM.Item
       className={cn(
-        "flex min-h-10 cursor-pointer items-center gap-2 rounded-control px-3 text-sm outline-none select-none",
+        "flex min-h-10 cursor-pointer items-center gap-2 rounded-control px-3 text-sm outline-none select-none pointer-coarse:min-h-11",
         "data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[highlighted]:bg-ink-100 [&_svg]:size-4 [&_svg]:text-ink-500",
         className,
       )}

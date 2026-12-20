@@ -15,7 +15,7 @@ export function Sparkline({
   width?: number;
   height?: number;
 }) {
-  if (values.length < 2) return <span className="text-xs text-ink-400">—</span>;
+  if (values.length < 2) return <span className="text-xs text-ink-500">—</span>;
   const ds = values.map((v) => D(v));
   const min = ds.reduce((a, b) => (b.lt(a) ? b : a));
   const max = ds.reduce((a, b) => (b.gt(a) ? b : a));

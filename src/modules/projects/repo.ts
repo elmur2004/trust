@@ -174,6 +174,15 @@ export async function acceptedVersionOptions(ctx: Ctx) {
   }));
 }
 
+/** The project made from an accepted version, if this user can see it (the estimate links to it). */
+export async function projectOfVersion(ctx: Ctx, versionId: string): Promise<{ id: string; code: string } | null> {
+  if (!can(ctx, "project.view", LIST)) return null;
+  return db.project.findFirst({
+    where: { acceptedVersionId: versionId, ...scopedProjectWhere(ctx) },
+    select: { id: true, code: true },
+  });
+}
+
 /** Users who can join a project's team, by member role. */
 export async function teamCandidates(ctx: Ctx, projectId: string) {
   assertCan(ctx, "project.members");

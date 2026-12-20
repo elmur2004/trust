@@ -17,17 +17,12 @@ describe("normalizeEgyptPhone", () => {
     expect(normalizeEgyptPhone(input)).toBe(out);
   });
 
-  it.each([
-    "0101234567",
-    "010123456789",
-    "01312345678",
-    "0221234567",
-    "amr.ahmed",
-    "",
-    "+1 202 555 0100",
-  ])("rejects %s", (input) => {
-    expect(normalizeEgyptPhone(input)).toBeNull();
-  });
+  it.each(["0101234567", "010123456789", "01312345678", "0221234567", "amr.ahmed", "", "+1 202 555 0100"])(
+    "rejects %s",
+    (input) => {
+      expect(normalizeEgyptPhone(input)).toBeNull();
+    },
+  );
 
   it("converts Arabic-Indic digits", () => {
     expect(toLatinDigits("رقم ٤٢")).toBe("رقم 42");

@@ -57,7 +57,7 @@ test.describe("projects and site stores", () => {
 
     await page.getByRole("navigation", { name: "أقسام المشروع" }).getByRole("link", { name: "نظرة عامة" }).click();
     await page.getByRole("button", { name: "تشغيل المشروع" }).click();
-    await page.getByRole("dialog").getByRole("button", { name: "تأكيد" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "تشغيل المشروع" }).click();
     await expect(page.getByText("شغال").first()).toBeVisible();
   });
 
@@ -85,7 +85,7 @@ test.describe("projects and site stores", () => {
     await page.getByRole("button", { name: "ابعت للعميل" }).click();
     await expect(page.getByText("مستني رد العميل").first()).toBeVisible();
     await page.getByRole("button", { name: "تسجيل رد العميل" }).click();
-    await page.getByRole("dialog").getByRole("button", { name: "تأكيد" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "سجّل الموافقة" }).click();
     await expect(page.getByText("العميل وافق").first()).toBeVisible();
     await expect(page.getByRole("button", { name: "إضافة بند" })).toHaveCount(0);
   });

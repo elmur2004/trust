@@ -18,7 +18,12 @@ export default async function CategoriesPage() {
     <CrudScreen
       kind="category"
       canEdit={can(ctx, "catalog.edit")}
-      labels={{ new: t("categories.new"), empty: t("categories.empty"), saved: t("categories.saved") }}
+      labels={{
+        title: t("tabs.categories"),
+        new: t("categories.new"),
+        empty: t("categories.empty"),
+        saved: t("categories.saved"),
+      }}
       columns={[
         { label: t("nameAr") },
         { label: t("categories.parent") },

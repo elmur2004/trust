@@ -1,9 +1,10 @@
 "use client";
 import { Check, CornerUpLeft, X } from "lucide-react";
 import Link from "next/link";
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { DateText } from "@/components/trust/date-text";
 import { EmptyState } from "@/components/trust/empty-state";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
@@ -21,19 +22,13 @@ export function ApprovalsInbox({ items }: { items: InboxItem[] }) {
   const t = useTranslations("approvals");
   const tc = useTranslations("common");
   const tr = useTranslations("roles");
-  const locale = useLocale();
-  const df = new Intl.DateTimeFormat(locale === "en" ? "en-GB" : "ar-EG-u-nu-latn", {
-    dateStyle: "medium",
-    timeStyle: "short",
-    timeZone: "Africa/Cairo",
-  });
   const { run, pending, error, setError } = useActionRunner();
   const [dlg, setDlg] = useState<{ item: InboxItem; decision: "REJECTED" | "RETURNED" } | null>(null);
 
   if (items.length === 0) return <EmptyState title={t("empty")} body={t("emptyBody")} />;
   return (
     <>
-      <ul className="grid gap-4 lg:grid-cols-2">
+      <ul className="grid gap-3 md:gap-4 lg:grid-cols-2">
         {items.map((i) => (
           <li key={i.id}>
             <Card className="flex h-full flex-col gap-3" data-testid="approval-card">
@@ -45,8 +40,8 @@ export function ApprovalsInbox({ items }: { items: InboxItem[] }) {
                 {i.summary}
               </Link>
               <p className="text-sm text-ink-500">
-                {i.requestedBy ? t("requestedBy", { name: i.requestedBy }) : null} ·{" "}
-                <span className="tabular">{df.format(new Date(i.createdAt))}</span>
+                {i.requestedBy ? <>{t("requestedBy", { name: i.requestedBy })} · </> : null}
+                <DateText value={i.createdAt} time />
               </p>
               {i.amount ? (
                 <p className="font-display text-xl text-ink-900">
@@ -56,6 +51,7 @@ export function ApprovalsInbox({ items }: { items: InboxItem[] }) {
               {i.canDecide ? (
                 <div className="mt-auto flex flex-wrap gap-2 pt-2">
                   <Button
+                    variant="tonal"
                     loading={pending}
                     onClick={() =>
                       run(
@@ -75,8 +71,8 @@ export function ApprovalsInbox({ items }: { items: InboxItem[] }) {
                     {t("return")}
                   </Button>
                   <Button
-                    variant="ghost"
-                    className="text-danger-600"
+                    variant="quiet-danger"
+                    className="ms-auto"
                     onClick={() => (setError(null), setDlg({ item: i, decision: "REJECTED" }))}
                   >
                     <X aria-hidden />
@@ -84,7 +80,7 @@ export function ApprovalsInbox({ items }: { items: InboxItem[] }) {
                   </Button>
                 </div>
               ) : (
-                <p className="mt-auto text-xs text-ink-400">{t("waiting")}</p>
+                <p className="mt-auto text-xs text-ink-500">{t("waiting")}</p>
               )}
             </Card>
           </li>
@@ -116,7 +112,7 @@ export function ApprovalsInbox({ items }: { items: InboxItem[] }) {
               <InlineError error={error} />
               <div className="flex justify-end">
                 <Button type="submit" variant={dlg.decision === "REJECTED" ? "danger" : "primary"} loading={pending}>
-                  {tc("confirm")}
+                  {dlg.decision === "RETURNED" ? t("return") : tc("reject")}
                 </Button>
               </div>
             </form>

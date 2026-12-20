@@ -1,10 +1,11 @@
 "use client";
 import Link from "next/link";
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
+import { DateText } from "@/components/trust/date-text";
 import { EmptyState } from "@/components/trust/empty-state";
 import { MoneyText } from "@/components/trust/money-text";
-import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
-import { Pager, SearchBox, SelectFilter } from "@/components/trust/url-filters";
+import { RowLink, Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
+import { Pager, SearchBox, SelectFilter, FilterBar, ListEmpty } from "@/components/trust/url-filters";
 import { Card } from "@/components/ui/skeleton";
 import { QuotationStatusChip } from "./status";
 
@@ -29,15 +30,9 @@ export function QuotationsList({
 }) {
   const t = useTranslations("quotations");
   const tc = useTranslations("common");
-  const locale = useLocale();
-  const df = new Intl.DateTimeFormat(locale === "en" ? "en-GB" : "ar-EG-u-nu-latn", {
-    dateStyle: "medium",
-    timeZone: "Africa/Cairo",
-  });
   return (
     <>
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <SearchBox placeholder={t("search")} />
+      <FilterBar search={<SearchBox placeholder={t("search")} />}>
         <SelectFilter
           param="status"
           label={t("statusLabel")}
@@ -47,12 +42,14 @@ export function QuotationsList({
             label: t(`status.${s}`),
           }))}
         />
-      </div>
-      <Card className="overflow-hidden p-0 md:p-0">
+      </FilterBar>
+      <Card className="overflow-clip p-0 md:p-0">
         {page.rows.length === 0 ? (
-          <EmptyState title={t("empty")} body={t("emptyBody")} />
+          <ListEmpty>
+            <EmptyState title={t("empty")} body={t("emptyBody")} />
+          </ListEmpty>
         ) : (
-          <Table caption={t("title")}>
+          <Table stack caption={t("title")}>
             <THead>
               <tr>
                 <Th>{t("number")}</Th>
@@ -65,23 +62,25 @@ export function QuotationsList({
             <TBody>
               {page.rows.map((q) => (
                 <Tr key={q.id}>
-                  <Td>
-                    <Link href={`/quotations/${q.id}`} className="font-medium text-ink-900 hover:underline">
+                  <Td lead>
+                    <RowLink href={`/quotations/${q.id}`}>
                       <bdi dir="ltr">{q.number}</bdi>
-                    </Link>
+                    </RowLink>
                   </Td>
-                  <Td>
+                  <Td label={t("client")}>
                     <Link href={`/clients/${q.client.id}`} className="hover:underline">
                       {q.client.name}
                     </Link>
                   </Td>
-                  <Td>
+                  <Td side>
                     <QuotationStatusChip status={q.status} />
                   </Td>
-                  <Td numeric>
+                  <Td numeric label={t("total")}>
                     <MoneyText value={q.total} />
                   </Td>
-                  <Td className="text-ink-500 tabular">{df.format(new Date(q.createdAt))}</Td>
+                  <Td className="text-ink-500 tabular" label={tc("date")}>
+                    <DateText value={q.createdAt} />
+                  </Td>
                 </Tr>
               ))}
             </TBody>

@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { useConfirm } from "@/components/trust/confirm";
 import { InlineError } from "@/components/trust/inline-error";
 import { Button } from "@/components/ui/button";
 import { Field, Textarea } from "@/components/ui/input";
@@ -25,6 +26,7 @@ export function MorningForm({ projects }: { projects: { id: string; name: string
   const [photo, setPhoto] = useState<CapturedPhoto | null>(null);
   const [camera, setCamera] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [ask, confirmDialog] = useConfirm();
   const [error, setError] = useState<string | null>(null);
   const project = projects.find((p) => p.id === projectId);
 
@@ -62,7 +64,7 @@ export function MorningForm({ projects }: { projects: { id: string; name: string
       form.set("clientMutationId", crypto.randomUUID());
       const m = await api<{ mediaId: string }>("/api/v1/field/media", { method: "POST", body: form });
       if (m.ok) body.mediaIds = [m.data.mediaId];
-      else if (!window.confirm(t("photoFailed"))) {
+      else if (!(await ask({ title: t("photoFailed"), body: t("photoFailedBody"), action: t("sendWithoutPhoto") }))) {
         setBusy(false);
         return;
       }
@@ -87,6 +89,7 @@ export function MorningForm({ projects }: { projects: { id: string; name: string
 
   return (
     <Card className="space-y-4">
+      {confirmDialog}
       {projects.length > 1 ? (
         <div role="group" aria-label={t("site")} className="flex flex-wrap gap-2">
           {projects.map((p) => (

@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { DateText } from "@/components/trust/date-text";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
 import { StatusChip } from "@/components/trust/status-chip";
@@ -14,7 +15,6 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { useActionRunner } from "@/lib/actions/use-action";
 import { normalizeNumberInput } from "@/lib/digits";
-import { cairoDmy } from "@/lib/time";
 import {
   accountantReviewAction,
   addCommentAction,
@@ -135,9 +135,9 @@ export function RunSteps({ status }: { status: string }) {
             aria-current={now ? "step" : undefined}
             className={`inline-flex min-h-9 items-center gap-1 rounded-full px-3 text-sm ${
               ok
-                ? "bg-ink-950 text-cream"
+                ? "bg-gold-100 text-ink-950"
                 : now
-                  ? "border-2 border-ink-950 text-ink-900"
+                  ? "border-2 border-ink-950 font-medium text-ink-950"
                   : "border border-ink-200 text-ink-500"
             }`}
           >
@@ -214,7 +214,6 @@ export function RunActions({
       ) : null}
       {can.owner && s === "MANAGER_REVIEWED" ? (
         <Button
-          variant="gold"
           disabled={pending}
           onClick={() =>
             exec(
@@ -386,16 +385,16 @@ export function PayslipList({ runId, payslips }: { runId: string; payslips: RunD
     <li key={p.id}>
       <Link
         href={`/payroll/${runId}/payslips/${p.id}`}
-        className="flex min-h-14 flex-wrap items-center gap-3 px-4 py-2 hover:bg-ink-100"
+        className="grid min-h-14 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 px-4 py-2.5 hover:bg-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gold-500 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_9rem]"
       >
-        <span className="min-w-0 flex-1">
+        <span className="min-w-0">
           <span className="block font-medium text-ink-900">{p.name}</span>
           <span className="block text-xs text-ink-500">
             <bdi dir="ltr">{p.code}</bdi>
             {p.jobTitle ? ` · ${p.jobTitle}` : ""}
           </span>
         </span>
-        <span className="flex flex-wrap gap-1">
+        <span className="flex flex-wrap gap-1 max-md:order-last max-md:col-span-2 max-md:empty:hidden">
           {p.anomalies.map((a) => (
             <StatusChip key={a} tone={a === "NEGATIVE_NET" || a === "OPEN_EXCEPTIONS" ? "danger" : "warning"}>
               {t(`anomalies.${a}`)}
@@ -409,12 +408,8 @@ export function PayslipList({ runId, payslips }: { runId: string; payslips: RunD
           {p.openComments ? <StatusChip tone="info">{t("openComments", { n: p.openComments })}</StatusChip> : null}
           {p.adjusted ? <StatusChip tone="gold">{t("adjusted")}</StatusChip> : null}
         </span>
-        <span className="text-end text-sm">
-          {p.hasDeductions ? (
-            <span className="block text-danger-600">
-              − <MoneyText value={p.deductions} />
-            </span>
-          ) : null}
+        <span className="justify-self-end text-sm ltr:text-end rtl:text-start">
+          {p.hasDeductions ? <MoneyText value={`-${p.deductions}`} className="block text-xs" /> : null}
           <span className="block font-medium text-ink-900">
             <MoneyText value={p.net} />
           </span>
@@ -428,10 +423,10 @@ export function PayslipList({ runId, payslips }: { runId: string; payslips: RunD
         {payslips.length === 0 ? t("noPayslips") : look.length ? t("needsLook", { n: look.length }) : t("allClean")}
       </h2>
       {look.length ? (
-        <ul className="divide-y divide-ink-100 rounded-card border border-ink-200 bg-surface">{look.map(row)}</ul>
+        <ul className="divide-y divide-ink-100 overflow-clip rounded-card bg-surface shadow-card">{look.map(row)}</ul>
       ) : null}
       {clean.length ? (
-        <div className="rounded-card border border-ink-200 bg-surface">
+        <div className="overflow-clip rounded-card bg-surface shadow-card">
           <button
             type="button"
             className="flex min-h-12 w-full items-center gap-2 px-4 text-start text-ink-700 hover:bg-ink-100"
@@ -477,7 +472,7 @@ export function Comments({
   const [text, setText] = useState("");
   return (
     <section
-      className="space-y-3 rounded-card border border-ink-200 bg-surface p-4"
+      className="space-y-3 rounded-card bg-surface p-4 shadow-card md:p-6"
       aria-labelledby={`c-${payslipId ?? runId}`}
     >
       <h2 id={`c-${payslipId ?? runId}`} className="font-display text-lg text-ink-900">
@@ -491,7 +486,7 @@ export function Comments({
             className={`rounded-2xl p-3 ${c.resolved ? "bg-ink-100 text-ink-500" : "bg-gold-50 text-ink-900"}`}
           >
             <p className="text-xs text-ink-500">
-              {c.author} · {tr(c.role)} · <bdi dir="ltr">{cairoDmy(c.at)}</bdi>
+              {c.author} · {tr(c.role)} · <DateText value={c.at} />
               {c.resolved ? ` · ${t("resolved")}` : ""}
             </p>
             <p className="whitespace-pre-line">{c.text}</p>
@@ -539,6 +534,7 @@ export function Comments({
           </Field>
           <Button
             type="submit"
+            variant="tonal"
             size="lg"
             className="h-12"
             loading={pending}
@@ -572,7 +568,7 @@ export function Disputes({
         {t("disputes")}
       </h2>
       {disputes.length === 0 ? <p className="text-sm text-ink-500">{t("noDisputes")}</p> : null}
-      <ul className="divide-y divide-ink-100 rounded-card border border-ink-200 bg-surface">
+      <ul className="divide-y divide-ink-100 rounded-card bg-surface shadow-card">
         {disputes.map((d) => (
           <li key={d.id} className="flex flex-wrap items-start gap-3 p-4">
             <div className="min-w-0 flex-1">

@@ -6,11 +6,14 @@ import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { TableScroller } from "@/components/trust/table-scroller";
+import { KpiCard } from "@/components/trust/kpi-card";
+import { DateText } from "@/components/trust/date-text";
 import { EmptyState } from "@/components/trust/empty-state";
 import { InlineError } from "@/components/trust/inline-error";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
-import { Pager, SelectFilter } from "@/components/trust/url-filters";
+import { Pager, SelectFilter, FilterBar, ListEmpty } from "@/components/trust/url-filters";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Field, Input, Textarea } from "@/components/ui/input";
@@ -65,30 +68,16 @@ export function AttendanceBoard({ board, canManage }: { board: Board; canManage:
   const withReason = board.sites.filter((s) => s.morning && s.morning.status !== "RUNNING");
   return (
     <div className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-4">
-        <Card>
-          <p className="text-sm text-ink-500">{t("board.onSite")}</p>
-          <p className="mt-2 font-display text-3xl tabular">{board.sessions.filter((s) => s.onSiteNow).length}</p>
-        </Card>
-        <Card>
-          <p className="text-sm text-ink-500">{t("board.notCheckedIn")}</p>
-          <p className="mt-2 font-display text-3xl tabular">{board.notCheckedIn.length}</p>
-        </Card>
-        <Card>
-          <p className="text-sm text-ink-500">{t("board.silentSites")}</p>
-          <p className={`mt-2 font-display text-3xl tabular ${silent.length ? "text-warning-700" : ""}`}>
-            {silent.length}
-          </p>
-        </Card>
-        <Link
+      <div className="phone-pair gap-3 [--pair-min:9.25rem] sm:grid-cols-2 md:gap-4 lg:grid-cols-4">
+        <KpiCard
+          label={t("board.openExceptions")}
+          value={board.openExceptions}
           href="/attendance/exceptions"
-          className="rounded-card bg-surface p-5 shadow-card hover:ring-2 hover:ring-gold-500"
-        >
-          <p className="text-sm text-ink-500">{t("board.openExceptions")}</p>
-          <p className={`mt-2 font-display text-3xl tabular ${board.openExceptions ? "text-danger-600" : ""}`}>
-            {board.openExceptions}
-          </p>
-        </Link>
+          tone={board.openExceptions ? "attention" : "default"}
+        />
+        <KpiCard label={t("board.silentSites")} value={silent.length} tone={silent.length ? "attention" : "default"} />
+        <KpiCard label={t("board.notCheckedIn")} value={board.notCheckedIn.length} />
+        <KpiCard label={t("board.onSite")} value={board.sessions.filter((s) => s.onSiteNow).length} />
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -132,12 +121,12 @@ export function AttendanceBoard({ board, canManage }: { board: Board; canManage:
         </Card>
       </div>
 
-      <Card className="overflow-hidden p-0 md:p-0">
-        <h2 className="px-5 pt-4 font-medium text-ink-900">{t("board.sessions")}</h2>
+      <Card className="overflow-clip p-0 md:p-0">
+        <h2 className="px-4 pt-4 pb-3 font-medium text-ink-900">{t("board.sessions")}</h2>
         {board.sessions.length === 0 ? (
           <EmptyState title={t("board.noSessions")} />
         ) : (
-          <Table caption={t("board.sessions")}>
+          <Table stack caption={t("board.sessions")}>
             <THead>
               <tr>
                 <Th>{t("board.person")}</Th>
@@ -155,7 +144,7 @@ export function AttendanceBoard({ board, canManage }: { board: Board; canManage:
             <TBody>
               {board.sessions.map((s) => (
                 <Tr key={s.id}>
-                  <Td className="font-medium text-ink-900">
+                  <Td className="font-medium text-ink-900" lead>
                     {s.user.name}
                     {s.flagged ? (
                       <StatusChip tone="warning" className="ms-2">
@@ -163,19 +152,23 @@ export function AttendanceBoard({ board, canManage }: { board: Board; canManage:
                       </StatusChip>
                     ) : null}
                   </Td>
-                  <Td>{s.project.name}</Td>
-                  <Td className="tabular">{f.time.format(new Date(s.checkInAt))}</Td>
-                  <Td className="tabular">
+                  <Td label={t("board.site")}>{s.project.name}</Td>
+                  <Td className="tabular" label={t("board.in")}>
+                    {f.time.format(new Date(s.checkInAt))}
+                  </Td>
+                  <Td className="tabular" label={t("board.out")}>
                     {s.checkOutAt ? (
                       f.time.format(new Date(s.checkOutAt))
                     ) : (
                       <StatusChip tone="success">{t("board.onSiteNow")}</StatusChip>
-                    )}
+                    )}{" "}
                     {s.autoClosed ? (
                       <span className="ms-1 text-xs text-warning-700">{t("board.autoClosed")}</span>
                     ) : null}
                   </Td>
-                  <Td className="text-sm">{t("board.pingsSummary", { ok: s.pingsOk, missed: s.pingsMissed })}</Td>
+                  <Td className="text-sm" label={t("board.pings")}>
+                    {t("board.pingsSummary", { ok: s.pingsOk, missed: s.pingsMissed })}
+                  </Td>
                   {canManage ? (
                     <Td>
                       {s.onSiteNow ? (
@@ -240,7 +233,7 @@ function CloseDialog({ sessionId, onClose }: { sessionId: string; onClose: () =>
               {tc("cancel")}
             </Button>
             <Button type="submit" loading={pending}>
-              {tc("confirm")}
+              {t("board.close")}
             </Button>
           </div>
         </form>
@@ -269,7 +262,7 @@ export function ExceptionsQueue({
   } | null>(null);
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap gap-2">
+      <FilterBar>
         <SelectFilter
           param="status"
           label={t("exceptions.statusLabel")}
@@ -279,20 +272,24 @@ export function ExceptionsQueue({
             label: t(`exceptions.statuses.${s}`),
           }))}
         />
-      </div>
+      </FilterBar>
       {page.rows.length === 0 ? (
         <Card>
-          <EmptyState title={t("exceptions.empty")} body={t("exceptions.emptyBody")} />
+          <ListEmpty>
+            <EmptyState title={t("exceptions.empty")} body={t("exceptions.emptyBody")} />
+          </ListEmpty>
         </Card>
       ) : (
-        <ul className="grid gap-4 lg:grid-cols-2">
+        <ul className="gap-4 space-y-3 md:space-y-4 lg:columns-2">
           {page.rows.map((r) => (
-            <li key={r.id}>
-              <Card className="flex h-full flex-col gap-3" data-testid="exception-card">
+            <li key={r.id} className="break-inside-avoid">
+              <Card className="flex flex-col gap-3" data-testid="exception-card">
                 <div className="flex flex-wrap items-center gap-2">
                   <StatusChip tone={TONE[r.severity as 1 | 2 | 3] ?? "info"}>{t(`kinds.${r.kind}`)}</StatusChip>
                   <span className="text-sm text-ink-700">{r.employee.fullName}</span>
-                  <span className="text-xs text-ink-500 tabular">{f.date.format(new Date(r.workDate))}</span>
+                  <span className="text-xs text-ink-500 tabular">
+                    <DateText value={r.workDate} />
+                  </span>
                   {r.project ? <span className="text-xs text-ink-500">· {r.project.name}</span> : null}
                 </div>
                 {r.evidence ? (
@@ -311,7 +308,7 @@ export function ExceptionsQueue({
                         accuracy: r.evidence.accuracyM ?? "—",
                       })}
                       {r.evidence.reasons.length
-                        ? ` · ${r.evidence.reasons.map((x) => (t.has(`reasons.${x}`) ? t(`reasons.${x}`) : t("reasons.OTHER"))).join("، ")}`
+                        ? ` · ${r.evidence.reasons.map((x) => (t.has(`reasons.${x}`) ? t(`reasons.${x}`) : t("reasons.OTHER"))).join(tc("listSeparator"))}`
                         : ""}
                     </p>
                     <div className="flex gap-2">
@@ -341,13 +338,9 @@ export function ExceptionsQueue({
                 ) : null}
                 {r.status === "OPEN" ? (
                   <div className="mt-auto flex flex-wrap gap-2 pt-1">
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => setDeciding({ row: r, resolution: "DISMISS" })}
-                    >
-                      <X aria-hidden />
-                      {t("exceptions.dismiss")}
+                    <Button size="sm" variant="tonal" onClick={() => setDeciding({ row: r, resolution: "CONFIRM" })}>
+                      <Check aria-hidden />
+                      {t("exceptions.confirm")}
                     </Button>
                     {["LATE_ARRIVAL", "ABSENCE", "EARLY_LEAVE", "MISSING_IN", "MISSING_OUT"].includes(r.kind) ? (
                       <>
@@ -367,9 +360,14 @@ export function ExceptionsQueue({
                         </Button>
                       </>
                     ) : null}
-                    <Button size="sm" onClick={() => setDeciding({ row: r, resolution: "CONFIRM" })}>
-                      <Check aria-hidden />
-                      {t("exceptions.confirm")}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="ms-auto"
+                      onClick={() => setDeciding({ row: r, resolution: "DISMISS" })}
+                    >
+                      <X aria-hidden />
+                      {t("exceptions.dismiss")}
                     </Button>
                   </div>
                 ) : (
@@ -459,7 +457,7 @@ function DecideDialog({
               {tc("cancel")}
             </Button>
             <Button type="submit" loading={pending}>
-              {tc("confirm")}
+              {t(`exceptions.resolutions.${resolution}`)}
             </Button>
           </div>
         </form>
@@ -488,6 +486,7 @@ type Preview = {
 
 export function FingerprintImport() {
   const t = useTranslations("attendance.fingerprint");
+  const tc = useTranslations("common");
   const tk = useTranslations("attendance.kinds");
   const errorText = useErrorText();
   const router = useRouter();
@@ -538,14 +537,16 @@ export function FingerprintImport() {
         </div>
       </Card>
       {preview ? (
-        <Card className="overflow-hidden p-0 md:p-0">
-          <div className="space-y-1 px-5 pt-4 text-sm">
+        <Card className="overflow-clip p-0 md:p-0">
+          <div className="space-y-1 px-4 pt-4 pb-3 text-sm">
             <p className="font-medium text-ink-900">
               {t("summary", { rows: preview.rows, from: preview.periodFrom ?? "—", to: preview.periodTo ?? "—" })}
             </p>
             {preview.alreadyImported ? <p className="text-danger-600">{t("already")}</p> : null}
             {preview.unknownRefs.length ? (
-              <p className="text-warning-700">{t("unknown", { refs: preview.unknownRefs.join("، ") })}</p>
+              <p className="text-warning-700">
+                {t("unknown", { refs: preview.unknownRefs.join(tc("listSeparator")) })}
+              </p>
             ) : null}
             {preview.errors.length ? (
               <p className="text-warning-700">{t("badRows", { n: preview.errors.length })}</p>
@@ -554,7 +555,7 @@ export function FingerprintImport() {
           {preview.problems.length === 0 ? (
             <EmptyState title={t("noProblems")} />
           ) : (
-            <Table caption={t("problems")}>
+            <Table stack caption={t("problems")}>
               <THead>
                 <tr>
                   <Th>{t("employee")}</Th>
@@ -567,12 +568,18 @@ export function FingerprintImport() {
               <TBody>
                 {preview.problems.map((p) => (
                   <Tr key={`${p.ref}-${p.workDate}`}>
-                    <Td>{p.employee ?? <bdi dir="ltr">{p.ref}</bdi>}</Td>
-                    <Td className="tabular">{f.date.format(new Date(p.workDate))}</Td>
-                    <Td className="tabular">{p.first ? f.time.format(new Date(p.first)) : "—"}</Td>
-                    <Td className="tabular">{p.last ? f.time.format(new Date(p.last)) : "—"}</Td>
-                    <Td className="text-sm">
-                      {p.problems.map((k) => tk(k)).join("، ")}
+                    <Td lead>{p.employee ?? <bdi dir="ltr">{p.ref}</bdi>}</Td>
+                    <Td className="tabular" label={t("day")}>
+                      <DateText value={p.workDate} />
+                    </Td>
+                    <Td className="tabular" label={t("first")}>
+                      {p.first ? f.time.format(new Date(p.first)) : "—"}
+                    </Td>
+                    <Td className="tabular" label={t("last")}>
+                      {p.last ? f.time.format(new Date(p.last)) : "—"}
+                    </Td>
+                    <Td className="text-sm" label={t("problems")}>
+                      {p.problems.map((k) => tk(k)).join(tc("listSeparator"))}
                       {p.duplicates ? (
                         <span className="ms-1 text-xs text-ink-500">{t("duplicates", { n: p.duplicates })}</span>
                       ) : null}
@@ -588,16 +595,18 @@ export function FingerprintImport() {
   );
 }
 
-const LETTER: Record<string, string> = {
+/** One mark per day, in the legend's order. Signs are the same everywhere; initials (null here) are in the messages. */
+const DAY_MARKS = {
   PRESENT: "✓",
-  LATE: "ت",
-  ABSENT: "غ",
-  LEAVE: "إ",
-  MISSION: "م",
-  WEEKEND: "·",
-  HOLIDAY: "ع",
+  LATE: null,
+  ABSENT: null,
   INCOMPLETE: "?",
-};
+  LEAVE: null,
+  MISSION: null,
+  HOLIDAY: null,
+  WEEKEND: "○",
+} as const;
+type DayMark = keyof typeof DAY_MARKS;
 const CELL_TONE: Record<string, string> = {
   PRESENT: "text-success-600",
   LATE: "text-warning-700",
@@ -620,45 +629,71 @@ export function MonthSheet({
   };
 }) {
   const t = useTranslations("attendance");
+  const days = Object.keys(DAY_MARKS) as DayMark[];
+  const letters: Record<string, string> = Object.fromEntries(
+    days.map((s) => [s, DAY_MARKS[s] ?? t(`sheet.marks.${s as "LATE" | "ABSENT" | "LEAVE" | "MISSION" | "HOLIDAY"}`)]),
+  );
   return (
-    <Card className="overflow-x-auto p-0 md:p-0">
-      <table className="min-w-full border-collapse text-xs">
-        <caption className="sr-only">{t("sheet.title")}</caption>
-        <thead>
-          <tr className="bg-ink-100">
-            <th scope="col" className="sticky start-0 bg-ink-100 px-3 py-2 text-start font-medium">
-              {t("board.person")}
-            </th>
-            {sheet.dates.map((d) => (
-              <th key={d} scope="col" className="px-1 py-2 text-center font-medium tabular">
-                {Number(d.slice(8))}
+    <Card className="overflow-clip p-0 md:p-0">
+      <TableScroller label={t("sheet.title")}>
+        <table className="min-w-full border-collapse text-xs">
+          <caption className="sr-only">{t("sheet.title")}</caption>
+          <thead>
+            <tr className="bg-ink-100">
+              <th scope="col" className="sticky start-0 z-10 bg-ink-100 px-3 py-2 text-start font-medium">
+                {t("board.person")}
               </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {sheet.rows.map((r) => (
-            <tr key={r.employee.id} className="border-t border-ink-100">
-              <th scope="row" className="sticky start-0 bg-surface px-3 py-2 text-start font-normal whitespace-nowrap">
-                {r.employee.fullName}
-              </th>
-              {r.days.map((d, k) => (
-                <td
-                  key={k}
-                  className={`px-1 py-2 text-center ${d ? (CELL_TONE[d.status] ?? "text-ink-500") : "text-ink-200"}`}
-                  title={d ? t(`dayStatus.${d.status}`) : undefined}
-                >
-                  <span aria-label={d ? t(`dayStatus.${d.status}`) : t("sheet.noData")}>
-                    {d ? LETTER[d.status] : "–"}
-                  </span>
-                  {d?.exceptions ? <span className="block text-[10px] text-danger-600">•</span> : null}
-                </td>
+              {sheet.dates.map((d) => (
+                <th key={d} scope="col" className="px-1 py-2 text-center font-medium tabular">
+                  {Number(d.slice(8))}
+                </th>
               ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
-      <p className="px-4 py-3 text-xs text-ink-500">{t("sheet.legend")}</p>
+          </thead>
+          <tbody>
+            {sheet.rows.map((r) => (
+              <tr key={r.employee.id} className="border-t border-ink-100">
+                <th
+                  scope="row"
+                  className="sticky start-0 z-10 max-w-36 truncate bg-surface px-3 py-2 text-start font-normal sm:max-w-none"
+                >
+                  {r.employee.fullName}
+                </th>
+                {r.days.map((d, k) => (
+                  <td
+                    key={k}
+                    className={`px-1 py-2 text-center ${d ? (CELL_TONE[d.status] ?? "text-ink-500") : "text-ink-200"}`}
+                    title={d ? t(`dayStatus.${d.status}`) : undefined}
+                  >
+                    <span role="img" aria-label={d ? t(`dayStatus.${d.status}`) : t("sheet.noData")}>
+                      {d ? (letters[d.status] ?? "") : "–"}
+                    </span>
+                    {d?.exceptions ? (
+                      <span className="mx-auto mt-0.5 block size-1.5 rounded-full bg-danger-600">
+                        <span className="sr-only">{t("sheet.exceptions", { n: d.exceptions })}</span>
+                      </span>
+                    ) : null}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </TableScroller>
+      <ul className="flex flex-wrap gap-x-4 gap-y-1 px-4 py-3 text-xs text-ink-700">
+        {days.map((s) => (
+          <li key={s}>
+            <span aria-hidden className={`inline-block min-w-4 font-medium ${CELL_TONE[s] ?? "text-ink-500"}`}>
+              {letters[s]}
+            </span>{" "}
+            {t(`dayStatus.${s}`)}
+          </li>
+        ))}
+        <li>
+          <span aria-hidden className="me-1.5 inline-block size-1.5 rounded-full bg-danger-600 align-middle" />
+          {t("sheet.exceptionMark")}
+        </li>
+      </ul>
     </Card>
   );
 }

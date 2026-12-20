@@ -1,14 +1,15 @@
 "use client";
 import { AlertTriangle, ArrowLeftRight, LayoutGrid, Plus, Rows3 } from "lucide-react";
 import Link from "next/link";
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { useState, type DragEvent } from "react";
 import { toast } from "sonner";
+import { DateText } from "@/components/trust/date-text";
 import { EmptyState } from "@/components/trust/empty-state";
 import { InlineError } from "@/components/trust/inline-error";
 import { StatusChip } from "@/components/trust/status-chip";
-import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
-import { Pager, SearchBox, SelectFilter, useUrlParams } from "@/components/trust/url-filters";
+import { RowLink, Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
+import { Pager, SearchBox, SelectFilter, useUrlParams, FilterBar, ListEmpty } from "@/components/trust/url-filters";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -90,8 +91,31 @@ export function PipelineScreen({
 
   return (
     <>
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <SearchBox placeholder={t("search")} />
+      <FilterBar
+        search={<SearchBox placeholder={t("search")} />}
+        action={
+          canManage ? (
+            <Button onClick={() => setSheet(true)}>
+              <Plus aria-hidden />
+              {t("new")}
+            </Button>
+          ) : null
+        }
+      >
+        <div className="inline-flex gap-1 rounded-control bg-ink-100 p-1" role="group" aria-label={t("view")}>
+          {(["board", "table"] as const).map((v) => (
+            <button
+              key={v}
+              type="button"
+              aria-pressed={view === v}
+              onClick={() => set({ view: v === "board" ? null : v })}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-sm text-ink-700 focus-visible:outline-2 focus-visible:outline-gold-500 aria-pressed:bg-surface aria-pressed:font-medium aria-pressed:text-ink-950 aria-pressed:shadow-card pointer-coarse:h-10 [&_svg]:size-4"
+            >
+              {v === "board" ? <LayoutGrid aria-hidden /> : <Rows3 aria-hidden />}
+              {t(v)}
+            </button>
+          ))}
+        </div>
         <SelectFilter
           param="source"
           label={t("fields.source")}
@@ -113,43 +137,20 @@ export function PipelineScreen({
           />
         ) : null}
         <Button
-          variant={overdueOn ? "primary" : "secondary"}
+          variant={overdueOn ? "tonal" : "secondary"}
           aria-pressed={overdueOn}
           onClick={() => set({ overdue: overdueOn ? null : "true" })}
         >
           <AlertTriangle aria-hidden />
           {t("overdue")}
         </Button>
-        <div className="inline-flex rounded-control ring-1 ring-ink-200" role="group" aria-label={t("view")}>
-          <Button
-            variant={view === "board" ? "primary" : "ghost"}
-            size="sm"
-            aria-pressed={view === "board"}
-            onClick={() => set({ view: null })}
-          >
-            <LayoutGrid aria-hidden />
-            {t("board")}
-          </Button>
-          <Button
-            variant={view === "table" ? "primary" : "ghost"}
-            size="sm"
-            aria-pressed={view === "table"}
-            onClick={() => set({ view: "table" })}
-          >
-            <Rows3 aria-hidden />
-            {t("table")}
-          </Button>
-        </div>
-        {canManage ? (
-          <Button onClick={() => setSheet(true)}>
-            <Plus aria-hidden />
-            {t("new")}
-          </Button>
-        ) : null}
-      </div>
+      </FilterBar>
 
       {view === "board" && board ? (
-        <div className="flex gap-3 overflow-x-auto pb-4" aria-busy={pending || undefined}>
+        <div
+          className="relative -mx-4 flex snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto px-4 pb-4 md:mx-0 md:snap-none md:px-0"
+          aria-busy={pending || undefined}
+        >
           {board.map((col) => (
             <BoardColumn key={col.stage} col={col} canManage={canManage} onMove={move} />
           ))}
@@ -157,11 +158,13 @@ export function PipelineScreen({
       ) : null}
 
       {view === "table" && table ? (
-        <Card className="overflow-hidden p-0 md:p-0">
+        <Card className="overflow-clip p-0 md:p-0">
           {table.rows.length === 0 ? (
-            <EmptyState title={t("empty")} />
+            <ListEmpty ignore={["view"]}>
+              <EmptyState title={t("empty")} />
+            </ListEmpty>
           ) : (
-            <Table caption={t("title")}>
+            <Table stack caption={t("title")}>
               <THead>
                 <tr>
                   <Th>{t("fields.name")}</Th>
@@ -174,22 +177,24 @@ export function PipelineScreen({
               <TBody>
                 {table.rows.map((c) => (
                   <Tr key={c.id}>
-                    <Td>
-                      <Link href={`/clients/${c.id}`} className="font-medium text-ink-900 hover:underline">
-                        {c.name}
-                      </Link>
+                    <Td lead>
+                      <RowLink href={`/clients/${c.id}`}>{c.name}</RowLink>
                       <span className="block text-xs text-ink-500">
                         <bdi dir="ltr">{c.code}</bdi>
                       </span>
                     </Td>
-                    <Td>
+                    <Td label={t("fields.phone")}>
                       <bdi dir="ltr">{c.phone}</bdi>
                     </Td>
-                    <Td>
+                    <Td side>
                       <StageChip stage={c.stage} />
                     </Td>
-                    <Td className="text-ink-500">{c.ownerName ?? "—"}</Td>
-                    <Td className={c.overdue ? "text-danger-600" : "text-ink-500"}>{c.nextAction ?? "—"}</Td>
+                    <Td className="text-ink-500" label={t("fields.owner")}>
+                      {c.ownerName ?? "—"}
+                    </Td>
+                    <Td className={c.overdue ? "text-danger-600" : "text-ink-500"} label={t("fields.nextAction")}>
+                      {c.nextAction ?? "—"}
+                    </Td>
                   </Tr>
                 ))}
               </TBody>
@@ -236,7 +241,7 @@ function BoardColumn({
     <section
       aria-label={`${t(`stages.${col.stage}`)} (${col.count})`}
       className={cn(
-        "flex w-72 shrink-0 flex-col rounded-card bg-ink-100/60 p-2 transition-colors",
+        "flex w-72 shrink-0 snap-start flex-col rounded-card bg-ink-100/60 p-2 transition-colors",
         over && "bg-gold-100",
       )}
       onDragOver={(e) => {
@@ -273,11 +278,6 @@ function ClientCardView({
   onMove: (c: ClientCard, to: Stage) => void;
 }) {
   const t = useTranslations("crm");
-  const locale = useLocale();
-  const df = new Intl.DateTimeFormat(locale === "en" ? "en-GB" : "ar-EG-u-nu-latn", {
-    dateStyle: "short",
-    timeZone: "Africa/Cairo",
-  });
   return (
     <article
       draggable={canManage}
@@ -319,7 +319,12 @@ function ClientCardView({
       {card.nextAction ? (
         <p className={cn("mt-2 text-xs", card.overdue ? "font-medium text-danger-600" : "text-ink-700")}>
           {card.nextAction}
-          {card.nextActionAt ? <span className="tabular"> · {df.format(new Date(card.nextActionAt))}</span> : null}
+          {card.nextActionAt ? (
+            <span className="tabular">
+              {" "}
+              · <DateText value={card.nextActionAt} />
+            </span>
+          ) : null}
         </p>
       ) : null}
       {card.lostReasonCode ? (
@@ -371,7 +376,7 @@ function LostDialog({ client, onDone }: { client: ClientCard; onDone: () => void
         <InlineError error={error} />
         <div className="flex justify-end">
           <Button type="submit" variant="danger" loading={pending}>
-            {tc("confirm")}
+            {t("markLost")}
           </Button>
         </div>
       </form>

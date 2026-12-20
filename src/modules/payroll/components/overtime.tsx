@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { DateText } from "@/components/trust/date-text";
 import { InlineError } from "@/components/trust/inline-error";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Button } from "@/components/ui/button";
@@ -56,13 +57,12 @@ export function OvertimeBoard({
         </Button>
       ) : null}
       {rows.length === 0 ? <p className="text-sm text-ink-500">{t("empty")}</p> : null}
-      <ul className="divide-y divide-ink-100 rounded-card border border-ink-200 bg-surface">
+      <ul className="divide-y divide-ink-100 rounded-card bg-surface shadow-card">
         {rows.map((r) => (
           <li key={r.id} className="flex flex-wrap items-center gap-3 p-4">
             <div className="min-w-0 flex-1">
               <p className="font-medium text-ink-900">
-                {r.employee.name} · <bdi dir="ltr">{r.workDate.split("-").reverse().join("/")}</bdi> ·{" "}
-                <bdi dir="ltr">{r.minutes}</bdi> {t("minutes")}
+                {r.employee.name} · <DateText value={r.workDate} /> · <bdi dir="ltr">{r.minutes}</bdi> {t("minutes")}
               </p>
               <p className="text-sm text-ink-500">
                 {r.reason}

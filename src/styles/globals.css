@@ -3,37 +3,347 @@
 @import "./tokens.css";
 
 @theme inline {
-  --color-ink-950: var(--ink-950); --color-ink-900: var(--ink-900); --color-ink-700: var(--ink-700);
-  --color-ink-500: var(--ink-500); --color-ink-400: var(--ink-400); --color-ink-300: var(--ink-300);
-  --color-ink-200: var(--ink-200); --color-ink-100: var(--ink-100);
-  --color-canvas: var(--canvas); --color-surface: var(--surface); --color-surface-2: var(--surface-2);
-  --color-gold-50: var(--gold-50); --color-gold-100: var(--gold-100); --color-gold-200: var(--gold-200);
-  --color-gold-300: var(--gold-300); --color-gold-400: var(--gold-400); --color-gold-500: var(--gold-500);
-  --color-gold-600: var(--gold-600); --color-gold-700: var(--gold-700); --color-cream: var(--cream);
-  --color-success-600: var(--success-600); --color-success-50: var(--success-50);
-  --color-warning-700: var(--warning-700); --color-warning-600: var(--warning-600); --color-warning-50: var(--warning-50);
-  --color-danger-600: var(--danger-600); --color-danger-50: var(--danger-50);
-  --color-info-600: var(--info-600); --color-info-50: var(--info-50);
-  --radius-card: var(--radius-card); --radius-panel: var(--radius-panel); --radius-control: var(--radius-control);
-  --shadow-card: var(--shadow-card); --shadow-pop: var(--shadow-pop);
+  --color-ink-950: var(--ink-950);
+  --color-ink-900: var(--ink-900);
+  --color-ink-700: var(--ink-700);
+  --color-ink-500: var(--ink-500);
+  --color-ink-400: var(--ink-400);
+  --color-ink-300: var(--ink-300);
+  --color-ink-200: var(--ink-200);
+  --color-ink-100: var(--ink-100);
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-gold-50: var(--gold-50);
+  --color-gold-100: var(--gold-100);
+  --color-gold-200: var(--gold-200);
+  --color-gold-300: var(--gold-300);
+  --color-gold-400: var(--gold-400);
+  --color-gold-500: var(--gold-500);
+  --color-gold-600: var(--gold-600);
+  --color-gold-700: var(--gold-700);
+  --color-cream: var(--cream);
+  --color-success-600: var(--success-600);
+  --color-success-50: var(--success-50);
+  --color-warning-700: var(--warning-700);
+  --color-warning-600: var(--warning-600);
+  --color-warning-50: var(--warning-50);
+  --color-danger-700: var(--danger-700);
+  --color-danger-600: var(--danger-600);
+  --color-danger-50: var(--danger-50);
+  --color-info-600: var(--info-600);
+  --color-info-50: var(--info-50);
+  --radius-card: var(--radius-card);
+  --radius-panel: var(--radius-panel);
+  --radius-control: var(--radius-control);
+  --shadow-card: var(--shadow-card);
+  --shadow-raised: var(--shadow-raised);
+  --shadow-pop: var(--shadow-pop);
   --font-display: var(--font-alexandria), system-ui, sans-serif;
   --font-sans: var(--font-plex-arabic), system-ui, sans-serif;
 }
 
 /* Base styles live in @layer base so Tailwind utilities (text-cream, bg-ink-950, …) always win over them. */
 @layer base {
-  html { background: var(--canvas); color: var(--ink-700); }
-  body { font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
-  h1, h2, h3 { font-family: var(--font-display); color: var(--ink-900); }
-  :focus-visible { outline: 2px solid var(--gold-500); outline-offset: 2px; }
+  html {
+    background: var(--canvas);
+    color: var(--ink-700);
+  }
+  body {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    color: var(--ink-900);
+  }
+  :focus-visible {
+    outline: 2px solid var(--gold-500);
+    outline-offset: 2px;
+  }
+  /* Asked for less motion: dialogs, menus and their backdrops appear in place. */
+  @media (prefers-reduced-motion: reduce) {
+    [data-state] {
+      animation: none !important;
+    }
+  }
+  /* A grid cell may shrink below its longest word, so one wide cell cannot push a whole phone page sideways. */
+  .grid > * {
+    min-width: 0;
+  }
 }
 
-@utility tabular { font-variant-numeric: tabular-nums; }
-@utility bg-gold-gradient { background: var(--gold-gradient); }
-@utility bg-plan-stripes { background: var(--plan-stripes); }
-
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+@utility bg-gold-gradient {
+  background: var(--gold-gradient);
+}
+@utility bg-plan-stripes {
+  background: var(--plan-stripes);
+}
 
 /* Leaflet geofence circle (SVG presentation attributes cannot use var(); style the class instead). */
-.geofence-circle { stroke: var(--gold-500); fill: var(--gold-500); }
-.evidence-point { stroke: var(--ink-950); fill: var(--ink-950); }
-.evidence-accuracy { stroke: var(--ink-700); fill: var(--ink-700); }
+.geofence-circle {
+  stroke: var(--gold-500);
+  fill: var(--gold-500);
+}
+.evidence-point {
+  stroke: var(--ink-950);
+  fill: var(--ink-950);
+}
+.evidence-accuracy {
+  stroke: var(--ink-700);
+  fill: var(--ink-700);
+}
+
+/* ---------- Data tables (src/components/trust/table.tsx) ---------- */
+@layer components {
+  .table-frame {
+    position: relative;
+  }
+  .table-scroller {
+    position: relative;
+    container-type: inline-size;
+    overflow-x: auto;
+  }
+  .table-scroller > table {
+    min-inline-size: var(--table-min, 0);
+  }
+  /* the table fits: stop clipping so the header row can stick under the 64 px top bar */
+  .table-scroller-fits {
+    overflow-x: visible;
+  }
+  .table-scroller-fits .table-head {
+    position: sticky;
+    inset-block-start: 4rem;
+    z-index: 10;
+  }
+  .table-scroller-fits .table-head th {
+    box-shadow: inset 0 -1px 0 var(--ink-200);
+  }
+
+  /* more columns this way */
+  .table-frame::before,
+  .table-frame::after {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    inline-size: 1.5rem;
+    z-index: 3;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 150ms ease-out;
+  }
+  .table-frame::before {
+    inset-inline-start: 0;
+  }
+  .table-frame::after {
+    inset-inline-end: 0;
+  }
+  .table-frame[data-start]::before,
+  .table-frame[data-end]::after {
+    opacity: 1;
+  }
+  .table-frame::after {
+    background: linear-gradient(to right, rgb(10 9 8 / 0.1), transparent);
+  }
+  .table-frame::before {
+    background: linear-gradient(to left, rgb(10 9 8 / 0.1), transparent);
+  }
+  [dir="ltr"] .table-frame::after {
+    background: linear-gradient(to left, rgb(10 9 8 / 0.1), transparent);
+  }
+  [dir="ltr"] .table-frame::before {
+    background: linear-gradient(to right, rgb(10 9 8 / 0.1), transparent);
+  }
+
+  /* the naming column stays in view while the rest scrolls */
+  .table-frame[data-over] [data-pin] {
+    position: sticky;
+    inset-inline-start: 0;
+    z-index: 2;
+    background: var(--surface);
+  }
+  .table-frame[data-over] .table-head [data-pin] {
+    background: var(--ink-100);
+  }
+  .table-frame[data-over]:has([data-pin])::before {
+    opacity: 0;
+  }
+
+  /* narrow container: every row is a card of label + value pairs */
+  @container (width < 40rem) {
+    .table-stack,
+    .table-stack > tbody {
+      display: block;
+    }
+    .table-scroller > .table-stack > .table-head {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    .table-stack > tbody > tr {
+      position: relative;
+      display: grid;
+      grid-template-columns: repeat(var(--stack-cols, 2), minmax(0, 1fr));
+      gap: 0.625rem 1rem;
+      padding: 1rem;
+    }
+    .table-stack > tbody > tr > td {
+      display: block;
+      padding: 0 !important; /* density utilities on the row belong to the wide layout */
+      text-align: start;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      grid-column: 1 / -1;
+      min-inline-size: 0;
+    }
+    .table-stack > tbody > tr > td[data-label] {
+      grid-column: auto;
+    }
+    .table-stack > tbody > tr > td[data-lead] {
+      grid-column: 1 / -1;
+      order: -1;
+      font-size: 1rem;
+    }
+    .table-scroller > .table-stack {
+      min-inline-size: 0;
+    }
+    .table-stack > colgroup,
+    .table-stack > tbody > tr > td[data-wide],
+    .table-stack > tbody > tr > td:empty {
+      display: none;
+    }
+    .table-stack > tbody > tr > td[data-full] {
+      grid-column: 1 / -1;
+    }
+    .table-stack > tbody > tr > td[data-side] {
+      position: absolute;
+      inset-block-start: 1rem;
+      inset-inline-end: 1rem;
+    }
+    .table-stack > tbody > tr:has(> td[data-side]) > td[data-lead] {
+      padding-inline-end: 8rem !important;
+    }
+    .table-stack > tbody > tr > td[data-corner] {
+      position: absolute;
+      inset-block-start: 0.5rem;
+      inset-inline-end: 0.5rem;
+    }
+    .table-stack > tbody > tr:has(> td[data-corner]) > td[data-lead] {
+      padding-inline-end: 2.5rem !important;
+    }
+    .table-stack > tbody > tr > td[data-label]::before {
+      content: attr(data-label);
+      content: attr(data-label) / "";
+      display: block;
+      margin-block-end: 0.125rem;
+      font-size: 0.75rem;
+      font-weight: 400;
+      line-height: 1.25rem;
+      color: var(--ink-500);
+    }
+    /* the whole card opens the row; buttons and other links keep their own target */
+    .table-stack .row-link::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+    }
+    .table-stack td :is(a, button, label, input, select):not(.row-link) {
+      position: relative;
+      z-index: 1;
+    }
+  }
+}
+
+/* Native selects: one chevron, on the inline end, lined up with the control's padding. */
+@utility select-chevron {
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%236e675e' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-size: 1rem;
+  background-position: right 0.75rem center;
+  padding-inline-end: 2.25rem;
+  &:dir(rtl) {
+    background-position: left 0.75rem center;
+  }
+}
+
+/* Dimension line: the thin ruled line with end ticks of an architectural drawing. The product's one ornament. */
+@utility dimension-line {
+  block-size: 0.5rem;
+  background:
+    linear-gradient(currentColor, currentColor) center / 100% 1px no-repeat,
+    linear-gradient(currentColor, currentColor) left center / 1px 100% no-repeat,
+    linear-gradient(currentColor, currentColor) right center / 1px 100% no-repeat;
+}
+
+/* Scrollable strips (module tabs, filters) without a scrollbar; the edge fades where more is hidden. */
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* A short text link (breadcrumb, phone number) whose touch target is larger than its letters. */
+@utility tap-area {
+  position: relative;
+  &::after {
+    content: "";
+    position: absolute;
+    inset: -0.75rem -0.5rem;
+  }
+}
+
+/*
+ * Two equal columns on a phone that fall to one when the text is enlarged or the screen is too narrow for the content
+ * (--pair-min). From `sm` up set the column count with a normal grid-cols class.
+ */
+@utility phone-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--pair-min, 8.25rem)), 1fr));
+}
+
+/*
+ * The scrolling part of a dialog or side panel. Its padding is `--pad` (and `--pad-end` at the bottom), and the row
+ * with a form's submit button stays on the bottom edge while the fields scroll under it: on a phone the save button
+ * of a long form is always in reach. The fade only shows when something is under it.
+ */
+@utility overlay-scroll {
+  --pad: 1.25rem;
+  --pad-end: max(1.25rem, env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block-end: 6rem;
+  padding: var(--pad) var(--pad) var(--pad-end);
+  @variant sm {
+    --pad: 1.5rem;
+    --pad-end: 1.5rem;
+  }
+  & form > div:last-child:has(> button[type="submit"]) {
+    position: sticky;
+    z-index: 1;
+    /* sticky counts from inside the padding of the scroller; this brings the row down to its real edge */
+    inset-block-end: calc(var(--pad-end) * -1);
+    margin: -0.75rem calc(var(--pad) * -1) calc(var(--pad-end) * -1);
+    padding: 0.75rem var(--pad) var(--pad-end);
+    background: linear-gradient(transparent, var(--surface) 0.75rem);
+  }
+}
+
+/* Leaflet's zoom buttons are 30 px; thumbs need 44. */
+@media (pointer: coarse) {
+  .leaflet-container .leaflet-bar a.leaflet-control-zoom-in,
+  .leaflet-container .leaflet-bar a.leaflet-control-zoom-out {
+    inline-size: 2.75rem;
+    block-size: 2.75rem;
+    line-height: 2.75rem;
+  }
+}

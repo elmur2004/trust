@@ -5,6 +5,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { asDbDate, todayCairo } from "@/lib/time";
 import { generateRecurring } from "./service";
+import { unitNamer } from "@/modules/catalog/units";
 
 const taskSelect = {
   id: true,
@@ -52,27 +53,29 @@ export type TaskRow = {
 
 type Raw = Prisma.TaskGetPayload<{ select: typeof taskSelect }>;
 
-const toRow = (t: Raw): TaskRow => ({
-  id: t.id,
-  projectId: t.projectId,
-  title: t.title,
-  clientLabel: t.clientLabel,
-  description: t.description,
-  priority: t.priority,
-  status: t.status,
-  blockedReason: t.blockedReason,
-  expectedQty: t.expectedQty?.toString() ?? null,
-  doneQty: t.doneQty?.toString() ?? null,
-  requiresPhoto: t.requiresPhoto,
-  addedBySelf: t.addedBySelf,
-  workDate: t.workDate.toISOString().slice(0, 10),
-  lineLabel: t.estimateLine?.descriptionSnapshotAr ?? null,
-  unit: t.estimateLine?.unitSnapshot ?? null,
-  contractor: t.contractor?.name ?? null,
-  assignee: t.assignee,
-  photos: t._count.media,
-  locked: !!t.dailyReport && ["ACCEPTED", "REJECTED"].includes(t.dailyReport.status),
-});
+const toRow =
+  (unit: (code: string) => string) =>
+  (t: Raw): TaskRow => ({
+    id: t.id,
+    projectId: t.projectId,
+    title: t.title,
+    clientLabel: t.clientLabel,
+    description: t.description,
+    priority: t.priority,
+    status: t.status,
+    blockedReason: t.blockedReason,
+    expectedQty: t.expectedQty?.toString() ?? null,
+    doneQty: t.doneQty?.toString() ?? null,
+    requiresPhoto: t.requiresPhoto,
+    addedBySelf: t.addedBySelf,
+    workDate: t.workDate.toISOString().slice(0, 10),
+    lineLabel: t.estimateLine?.descriptionSnapshotAr ?? null,
+    unit: t.estimateLine ? unit(t.estimateLine.unitSnapshot) : null,
+    contractor: t.contractor?.name ?? null,
+    assignee: t.assignee,
+    photos: t._count.media,
+    locked: !!t.dailyReport && ["ACCEPTED", "REJECTED"].includes(t.dailyReport.status),
+  });
 
 const order = [{ status: "asc" as const }, { priority: "asc" as const }, { createdAt: "asc" as const }];
 
@@ -82,6 +85,7 @@ const order = [{ status: "asc" as const }, { priority: "asc" as const }, { creat
  */
 export async function fieldTasksToday(ctx: Ctx) {
   assertCan(ctx, "task.complete", LIST);
+  const unit = await unitNamer();
   const today = todayCairo();
   const sessions = await db.attendanceSession.findMany({
     where: { userId: ctx.userId, workDate: asDbDate(today) },
@@ -124,7 +128,7 @@ export async function fieldTasksToday(ctx: Ctx) {
         code: s.project.code,
         open: sessions.some((x) => x.projectId === pid && !x.checkOutAt),
         report: reports.find((r) => r.projectId === pid)?.status ?? null,
-        tasks: tasks.filter((t) => t.projectId === pid).map(toRow),
+        tasks: tasks.filter((t) => t.projectId === pid).map(toRow(unit)),
       };
     }),
     /** Tasks waiting at sites the user has not checked in at today (count only). */
@@ -135,6 +139,7 @@ export async function fieldTasksToday(ctx: Ctx) {
 /** A project's tasks for a period (project tab). */
 export async function projectTasks(ctx: Ctx, projectId: string, from: string, to: string) {
   assertCan(ctx, "task.view", { projectId });
+  const unit = await unitNamer();
   const rows = await db.task.findMany({
     where: {
       projectId,
@@ -145,12 +150,13 @@ export async function projectTasks(ctx: Ctx, projectId: string, from: string, to
     select: taskSelect,
     orderBy: [{ workDate: "desc" }, ...order],
   });
-  return rows.map(toRow);
+  return rows.map(toRow(unit));
 }
 
 /** Cross-site planner for one day (owner/manager/accountant): every active site with its tasks. */
 export async function plannerDay(ctx: Ctx, workDate: string) {
   assertCan(ctx, "task.view", LIST);
+  const unit = await unitNamer();
   const projects = await db.project.findMany({
     where: { status: { in: ["ACTIVE", "PLANNED"] }, ...scopedProjectWhere(ctx) },
     select: {
@@ -175,13 +181,14 @@ export async function plannerDay(ctx: Ctx, workDate: string) {
     code: p.code,
     name: p.name,
     engineers: p.members.map((m) => m.user),
-    tasks: tasks.filter((t) => t.projectId === p.id).map(toRow),
+    tasks: tasks.filter((t) => t.projectId === p.id).map(toRow(unit)),
   }));
 }
 
 /** Options for the assign form of one project: engineers, storekeepers, accepted estimate lines, contractors. */
 export async function assignOptions(ctx: Ctx, projectId: string) {
   assertCan(ctx, "task.assign");
+  const unit = await unitNamer();
   const p = await db.project.findUniqueOrThrow({
     where: { id: projectId },
     select: {
@@ -209,7 +216,7 @@ export async function assignOptions(ctx: Ctx, projectId: string) {
       id: l.id,
       label: l.descriptionSnapshotAr,
       qty: l.qty.toString(),
-      unit: l.unitSnapshot,
+      unit: unit(l.unitSnapshot),
     })),
     contractors: [
       ...new Map(p.contractorAssignments.map((a) => [a.contractor.id, { ...a.contractor, trade: a.trade }])).values(),

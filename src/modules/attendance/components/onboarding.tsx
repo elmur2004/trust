@@ -42,7 +42,7 @@ function Step({
         <p className="text-sm text-ink-500">{body}</p>
         {state === "denied" ? <p className="mt-1 text-sm text-danger-600">{deniedLabel}</p> : null}
         {action && state !== "ok" ? (
-          <Button size="sm" className="mt-2 min-h-11" onClick={onClick}>
+          <Button size="sm" variant="tonal" className="mt-2 min-h-11" onClick={onClick}>
             {action}
           </Button>
         ) : null}

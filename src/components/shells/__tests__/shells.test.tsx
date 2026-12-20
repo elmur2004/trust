@@ -7,6 +7,7 @@ import ar from "@/i18n/messages/ar.json";
 import en from "@/i18n/messages/en.json";
 import type { Role } from "@/lib/auth/permissions";
 import { FieldShell } from "../field-shell";
+import { activeNavKey } from "../nav-active";
 import { PortalShell } from "../portal-shell";
 import { StaffSidebar } from "../staff-sidebar";
 
@@ -95,6 +96,19 @@ describe("field shell", () => {
     expect(html).toMatchSnapshot();
   });
 
+  it("keeps the tab a sub-page was opened from marked", () => {
+    const current = (path: string) => {
+      nav.pathname = path;
+      const tab = renderField("SITE_ENGINEER").match(/<a href="([^"]+)" aria-current="page"/)?.[1];
+      nav.pathname = "/dashboard";
+      return tab;
+    };
+    expect(current("/field")).toBe("/field");
+    expect(current("/field/morning")).toBe("/field");
+    expect(current("/field/photos")).toBe("/field/tasks");
+    expect(current("/field/payslip/abc")).toBe("/field/more");
+  });
+
   it("hides tabs the role cannot use", () => {
     expect(fieldNavFor("STOREKEEPER").map((i) => i.key)).toEqual(["today", "tasks", "store", "more"]);
     expect(fieldNavFor("DESIGNER").map((i) => i.key)).toEqual(["today", "more"]);
@@ -109,11 +123,22 @@ describe("portal shell", () => {
         <p>content</p>
       </PortalShell>,
     );
-    for (const label of ["المتابعة", "الصور", "الشات", "الفواتير"]) expect(html).toContain(label);
+    for (const label of ["المتابعة", "المقايسة", "الصور", "الشات", "الفواتير"]) expect(html).toContain(label);
     expect(html.match(/aria-current="page"/g)?.length).toBe(1);
     expect(html).not.toMatch(PHYSICAL);
     expect(html).toMatchSnapshot();
     nav.pathname = "/dashboard";
+  });
+});
+
+describe("activeNavKey", () => {
+  const groups = navFor("OWNER");
+  it("marks one section, the closest one, on every page under it", () => {
+    expect(activeNavKey("/clients/abc", groups)).toBe("clients");
+    expect(activeNavKey("/settings/users", groups)).toBe("users");
+    expect(activeNavKey("/settings", groups)).toBe("settings");
+    expect(activeNavKey("/nowhere", groups)).toBeNull();
+    expect(activeNavKey(null, groups)).toBeNull();
   });
 });
 

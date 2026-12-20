@@ -78,7 +78,7 @@ test.describe("estimates", () => {
 
     // client accepted (recorded by staff)
     await page.getByRole("button", { name: "سجّل رد العميل" }).click();
-    await page.getByRole("dialog").getByRole("button", { name: "تأكيد" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "سجّل الموافقة" }).click();
     await expect(page.getByText("العميل وافق").first()).toBeVisible();
     await expect(page.getByRole("button", { name: "نسخة جديدة" })).toHaveCount(0);
   });

@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { DateText } from "@/components/trust/date-text";
 import { InlineError } from "@/components/trust/inline-error";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Button } from "@/components/ui/button";
@@ -38,13 +39,13 @@ export function TaskList({ tasks, canAssign, showDate }: { tasks: TaskRow[]; can
     <>
       <ul className="divide-y divide-ink-100">
         {tasks.map((task) => (
-          <li key={task.id} className="flex flex-wrap items-start gap-x-3 gap-y-1 py-3">
+          <li key={task.id} className="flex items-start gap-x-3 gap-y-1 py-3">
             <div className="min-w-0 flex-1">
-              <p className={task.status === "CANCELLED" ? "text-ink-400 line-through" : "font-medium text-ink-900"}>
+              <p className={task.status === "CANCELLED" ? "text-ink-500 line-through" : "font-medium text-ink-900"}>
                 {task.title}
               </p>
               <p className="text-xs text-ink-500">
-                {showDate ? <bdi dir="ltr">{task.workDate}</bdi> : null}
+                {showDate ? <DateText value={task.workDate} /> : null}
                 {showDate ? " · " : ""}
                 {task.assignee.name}
                 {task.lineLabel ? ` · ${task.lineLabel}` : ""}
@@ -59,13 +60,15 @@ export function TaskList({ tasks, canAssign, showDate }: { tasks: TaskRow[]; can
                 <p className="text-sm text-warning-700">{task.blockedReason}</p>
               ) : null}
             </div>
-            <div className="flex items-center gap-2">
-              {task.addedBySelf ? <StatusChip tone="gold">{t("addedBySelf")}</StatusChip> : null}
-              {task.locked ? <StatusChip tone="neutral">{t("locked")}</StatusChip> : null}
-              <StatusChip tone={TONE[task.status]}>{t(`statuses.${task.status}`)}</StatusChip>
+            <div className="flex shrink-0 items-start gap-2">
+              <span className="flex flex-wrap justify-end gap-1 max-sm:max-w-24">
+                {task.addedBySelf ? <StatusChip tone="gold">{t("addedBySelf")}</StatusChip> : null}
+                {task.locked ? <StatusChip tone="neutral">{t("locked")}</StatusChip> : null}
+                <StatusChip tone={TONE[task.status]}>{t(`statuses.${task.status}`)}</StatusChip>
+              </span>
               {canAssign && !task.locked && task.status !== "DONE" && task.status !== "CANCELLED" ? (
                 <Button
-                  size="icon"
+                  size="icon-sm"
                   variant="ghost"
                   aria-label={`${t("cancel")}: ${task.title}`}
                   onClick={() => setCancelling(task)}
@@ -355,10 +358,10 @@ export function TemplatesPanel({
           .slice(7)
           .split(",")
           .map((d) => t(`days.${d}`))
-          .join("، ");
+          .join(tc("listSeparator"));
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="font-display text-lg text-ink-900">{t("title")}</h2>
           <p className="text-sm text-ink-500">{t("hint")}</p>

@@ -7,6 +7,7 @@ import { EstimateEditor } from "@/modules/estimates/components/editor/estimate-e
 import { getEditor, versionIdFor } from "@/modules/estimates/repo";
 import { getDrift } from "@/modules/estimates/service";
 import { db } from "@/lib/db";
+import { projectOfVersion } from "@/modules/projects/repo";
 import { getSettings } from "@/modules/settings/service";
 
 export const generateMetadata = titleFrom("estimates", "editor.title");
@@ -23,17 +24,24 @@ export default async function EstimateEditorPage({ params }: { params: Promise<{
   const canEdit = can(ctx, "estimate.edit");
   const catalog = can(ctx, "catalog.view");
   const note = await getSettings(db, ["estimate.materialsNote"]);
-  const [drift, contractors, units, categories] = await Promise.all([
+  const [drift, contractors, units, categories, project] = await Promise.all([
     canEdit ? getDrift(ctx, versionId) : Promise.resolve([]),
     catalog && editor.internal ? listContractors(ctx) : Promise.resolve([]),
     catalog ? listUnits(ctx) : Promise.resolve([]),
     catalog ? listCategories(ctx) : Promise.resolve([]),
+    editor.version.status === "ACCEPTED" ? projectOfVersion(ctx, versionId) : Promise.resolve(null),
   ]);
   return (
     <EstimateEditor
       initial={editor}
       drift={drift}
-      perms={{ edit: canEdit, send: can(ctx, "estimate.send"), decide: can(ctx, "estimate.recordClientDecision") }}
+      perms={{
+        edit: canEdit,
+        send: can(ctx, "estimate.send"),
+        decide: can(ctx, "estimate.recordClientDecision"),
+        createProject: can(ctx, "project.manage"),
+      }}
+      project={project}
       contractors={contractors.map((c) => ({ id: c.id, name: c.name }))}
       units={units.map((u) => ({ code: u.code, nameAr: u.nameAr }))}
       categories={categories.map((c) => ({ id: c.id, nameAr: c.nameAr, parentId: c.parentId }))}

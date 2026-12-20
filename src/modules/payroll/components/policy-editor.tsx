@@ -280,7 +280,7 @@ export function PolicyEditor({
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <section className="space-y-3 rounded-card border border-ink-200 bg-surface p-4">
+    <section className="space-y-3 rounded-card bg-surface p-4 shadow-card md:p-6">
       <h2 className="font-display text-lg text-ink-900">{title}</h2>
       {children}
     </section>

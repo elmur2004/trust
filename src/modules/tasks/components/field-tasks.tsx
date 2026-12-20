@@ -151,7 +151,7 @@ export function FieldTasks() {
                             <span>
                               {t("expected", { qty: `${formatQty(task.expectedQty)} ${task.unit ?? ""}`.trim() })}
                             </span>
-                          ) : null}
+                          ) : null}{" "}
                           {task.contractor ? (
                             <span className="ms-2">{t("contractor", { name: task.contractor })}</span>
                           ) : null}
@@ -204,7 +204,7 @@ export function FieldTasks() {
             </ul>
           )}
           {site.open && !reviewed(site.report) ? (
-            <div className="grid grid-cols-2 gap-2">
+            <div className="phone-pair gap-2 sm:grid-cols-2">
               <Button asChild variant="secondary" className="min-h-12">
                 <Link href={`/field/report?projectId=${site.projectId}`}>
                   <ClipboardList aria-hidden />
@@ -217,7 +217,7 @@ export function FieldTasks() {
                   {t("sitePhotos")}
                 </Link>
               </Button>
-              <Button variant="ghost" className="col-span-2 min-h-12" onClick={() => setAdding(site.projectId)}>
+              <Button variant="ghost" className="col-span-full min-h-12" onClick={() => setAdding(site.projectId)}>
                 <Plus aria-hidden />
                 {t("addTask")}
               </Button>

@@ -15,7 +15,7 @@ export default async function UnitsPage() {
     <CrudScreen
       kind="unit"
       canEdit={can(ctx, "catalog.edit")}
-      labels={{ new: t("units.new"), empty: t("units.empty"), saved: t("units.saved") }}
+      labels={{ title: t("tabs.units"), new: t("units.new"), empty: t("units.empty"), saved: t("units.saved") }}
       columns={[
         { label: t("nameAr") },
         { label: t("nameEn") },

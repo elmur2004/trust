@@ -2,6 +2,7 @@ import { getTranslations } from "next-intl/server";
 import { PortalLockedScreen } from "@/components/shells/portal-locked-screen";
 import { requirePortalCtx } from "@/lib/auth/session";
 import { db } from "@/lib/db";
+import { dmy } from "@/lib/time";
 import { portalLockState } from "@/modules/portal/repo";
 import { getSettings } from "@/modules/settings/service";
 
@@ -32,7 +33,7 @@ export default async function PortalProjectLayout({
       instructions={
         <div className="space-y-3">
           {lock.message ? <p className="text-ink-900">{lock.message}</p> : null}
-          {lock.dueDate ? <p>{t("dueOn", { date: lock.dueDate.split("-").reverse().join("/") })}</p> : null}
+          {lock.dueDate ? <p>{t("dueOn", { date: dmy(lock.dueDate) })}</p> : null}
           {lock.instructions ? (
             <div>
               <p className="font-medium text-ink-900">{t("payInstructions")}</p>
@@ -53,12 +54,10 @@ export default async function PortalProjectLayout({
             {phone ? (
               <a
                 href={`tel:${phone}`}
-                className="inline-flex min-h-11 items-center rounded-full bg-ink-950 px-4 text-cream"
+                className="inline-flex min-h-11 items-center gap-2 rounded-full bg-ink-950 px-4 text-cream"
               >
-                {t("call")} ·{" "}
-                <bdi dir="ltr" className="ms-1">
-                  {phone}
-                </bdi>
+                {t("call")}
+                <bdi dir="ltr">{phone}</bdi>
               </a>
             ) : null}
           </div>

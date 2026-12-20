@@ -18,6 +18,7 @@ export default async function SuppliersPage({ searchParams }: { searchParams: Pr
       canEdit={can(ctx, "catalog.edit")}
       searchPlaceholder={t("catalog.suppliers.searchPlaceholder")}
       labels={{
+        title: t("catalog.tabs.suppliers"),
         new: t("catalog.suppliers.new"),
         empty: t("catalog.suppliers.empty"),
         saved: t("catalog.suppliers.saved"),

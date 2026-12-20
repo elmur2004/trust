@@ -10,12 +10,7 @@ export const SLIDING_SESSION_SEC = 30 * DAY_SEC;
 export const SLIDING_UPDATE_AGE_SEC = DAY_SEC;
 export const STAFF_SESSION_SEC = 12 * 60 * 60;
 
-const ABSOLUTE_ROLES: readonly Role[] = [
-  "OWNER",
-  "MANAGER",
-  "ACCOUNTANT",
-  "DESIGNER",
-];
+const ABSOLUTE_ROLES: readonly Role[] = ["OWNER", "MANAGER", "ACCOUNTANT", "DESIGNER"];
 
 export interface SessionPolicy {
   maxAgeSec: number;
@@ -29,11 +24,7 @@ export function sessionPolicyFor(role: Role): SessionPolicy {
 }
 
 /** True when an absolute-policy session is older than its cap (sliding sessions expire through Better Auth). */
-export function isExpiredByPolicy(
-  role: Role,
-  createdAt: Date,
-  now: Date = new Date(),
-): boolean {
+export function isExpiredByPolicy(role: Role, createdAt: Date, now: Date = new Date()): boolean {
   const p = sessionPolicyFor(role);
   if (p.sliding) return false;
   return now.getTime() - createdAt.getTime() > p.maxAgeSec * 1000;

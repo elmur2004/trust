@@ -1,9 +1,11 @@
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { z } from "zod";
+import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
+import { DateText } from "@/components/trust/date-text";
 import { EmptyState } from "@/components/trust/empty-state";
 import { PageHeader } from "@/components/trust/page-header";
-import { Pager, SelectFilter } from "@/components/trust/url-filters";
+import { Pager, SelectFilter, FilterBar, ListEmpty } from "@/components/trust/url-filters";
 import { Card } from "@/components/ui/skeleton";
 import { auditKey } from "@/lib/audit";
 import { requirePermission } from "@/lib/auth/session";
@@ -35,18 +37,13 @@ export default async function AuditPage({
   ]);
   const t = await getTranslations("audit");
   const tRoot = await getTranslations();
-  const dt = new Intl.DateTimeFormat(ctx.locale === "en" ? "en-GB" : "ar-EG-u-nu-latn", {
-    dateStyle: "medium",
-    timeStyle: "short",
-    timeZone: "Africa/Cairo",
-  });
   const entityLabel = (e: string) => (tRoot.has(`audit.entities.${e}`) ? tRoot(`audit.entities.${e}`) : e);
   const owner = ctx.role === "OWNER";
 
   return (
     <>
       <PageHeader title={t("title")} subtitle={t("subtitle")} />
-      <div className="mb-4 flex flex-wrap items-end gap-3">
+      <FilterBar>
         <SelectFilter
           param="action"
           label={t("action")}
@@ -69,60 +66,56 @@ export default async function AuditPage({
           options={facets.actors.map((a) => ({ value: a.id, label: a.name }))}
         />
         <AuditDates from={f.from ?? ""} to={f.to ?? ""} />
-      </div>
-      <Card className="overflow-hidden p-0 md:p-0">
+      </FilterBar>
+      <Card className="overflow-clip p-0 md:p-0">
         {rows.length === 0 ? (
-          <EmptyState
-            title={t("empty")}
-            action={
-              Object.values(f).some(Boolean) ? (
-                <Link href="/audit" className="text-sm text-ink-700 underline underline-offset-4">
-                  {t("clear")}
-                </Link>
-              ) : null
-            }
-          />
+          <ListEmpty>
+            <EmptyState title={t("empty")} />
+          </ListEmpty>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <caption className="sr-only">{t("title")}</caption>
-              <thead className="bg-ink-100 text-ink-500">
-                <tr>
-                  <th className="px-4 py-3 text-start font-medium">{t("at")}</th>
-                  <th className="px-4 py-3 text-start font-medium">{t("actor")}</th>
-                  <th className="px-4 py-3 text-start font-medium">{t("action")}</th>
-                  <th className="px-4 py-3 text-start font-medium">{t("entity")}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-ink-200">
-                {rows.map((r) => (
-                  <tr key={r.id} className="align-top hover:bg-surface-2">
-                    <td className="px-4 py-3 whitespace-nowrap text-ink-500 tabular">{dt.format(new Date(r.at))}</td>
-                    <td className="px-4 py-3 text-ink-900">{r.actorName ?? t("system")}</td>
-                    <td className="px-4 py-3">
-                      {tRoot.has(`audit.actions.${auditKey(r.action)}`)
-                        ? tRoot(`audit.actions.${auditKey(r.action)}`)
-                        : r.action}
-                      {owner && (r.before !== undefined || r.after !== undefined) && (r.before || r.after) ? (
-                        <details className="mt-1">
-                          <summary className="min-h-11 cursor-pointer text-xs text-ink-500">{t("details")}</summary>
-                          <pre
-                            dir="ltr"
-                            className="mt-1 max-h-64 overflow-auto rounded-xl bg-ink-100 p-2 text-start text-xs whitespace-pre-wrap"
-                          >
-                            {JSON.stringify({ before: r.before ?? null, after: r.after ?? null }, null, 2)}
-                          </pre>
-                        </details>
-                      ) : null}
-                    </td>
-                    <td className="px-4 py-3 text-ink-500">
-                      {entityLabel(r.entityType)} · <bdi dir="ltr">{r.entityLabel ?? r.entityId.slice(0, 8)}</bdi>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <Table stack caption={t("title")}>
+            <THead>
+              <tr>
+                <Th>{t("at")}</Th>
+                <Th>{t("actor")}</Th>
+                <Th>{t("action")}</Th>
+                <Th>{t("entity")}</Th>
+              </tr>
+            </THead>
+            <TBody>
+              {rows.map((r) => (
+                <Tr key={r.id} className="align-top">
+                  <Td className="text-ink-500" label={t("at")}>
+                    <DateText value={r.at} time />
+                  </Td>
+                  <Td className="text-ink-900" label={t("actor")}>
+                    {r.actorName ?? t("system")}
+                  </Td>
+                  <Td lead className="text-ink-900">
+                    {tRoot.has(`audit.actions.${auditKey(r.action)}`)
+                      ? tRoot(`audit.actions.${auditKey(r.action)}`)
+                      : r.action}
+                    {owner && (r.before !== undefined || r.after !== undefined) && (r.before || r.after) ? (
+                      <details className="mt-1">
+                        <summary className="inline-flex cursor-pointer items-center text-xs text-ink-500 underline underline-offset-4 pointer-coarse:min-h-11">
+                          {t("details")}
+                        </summary>
+                        <pre
+                          dir="ltr"
+                          className="mt-1 max-h-64 overflow-auto rounded-xl bg-ink-100 p-2 text-start text-xs whitespace-pre-wrap"
+                        >
+                          {JSON.stringify({ before: r.before ?? null, after: r.after ?? null }, null, 2)}
+                        </pre>
+                      </details>
+                    ) : null}
+                  </Td>
+                  <Td full className="text-ink-500" label={t("entity")}>
+                    {entityLabel(r.entityType)} · <bdi dir="ltr">{r.entityLabel ?? r.entityId.slice(0, 8)}</bdi>
+                  </Td>
+                </Tr>
+              ))}
+            </TBody>
+          </Table>
         )}
       </Card>
       <div className="mt-4">

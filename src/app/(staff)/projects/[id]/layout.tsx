@@ -20,7 +20,7 @@ export default async function ProjectLayout({
   const base = `/projects/${p.id}`;
   const money = can(ctx, "finance.view");
   const items = [
-    { href: base, label: t("tabs.overview"), exact: true },
+    { href: base, label: t("tabs.overview") },
     ...(money ? [{ href: `${base}/change-orders`, label: t("tabs.changeOrders") }] : []),
     { href: `${base}/store`, label: t("tabs.store") },
     ...(can(ctx, "task.view", { projectId: p.id }) ? [{ href: `${base}/tasks`, label: t("tabs.tasks") }] : []),
@@ -37,7 +37,7 @@ export default async function ProjectLayout({
     <>
       <header className="mb-4">
         <p className="text-sm text-ink-500">
-          <Link href="/projects" className="hover:underline">
+          <Link href="/projects" className="tap-area hover:underline">
             {t("title")}
           </Link>
         </p>
@@ -48,7 +48,7 @@ export default async function ProjectLayout({
         <p className="mt-1 text-sm text-ink-500">
           <bdi dir="ltr">{p.code}</bdi> ·{" "}
           {can(ctx, "client.view") ? (
-            <Link href={`/clients/${p.client.id}`} className="hover:underline">
+            <Link href={`/clients/${p.client.id}`} className="tap-area hover:underline">
               {p.client.name}
             </Link>
           ) : (

@@ -1,9 +1,11 @@
 "use client";
 import { Plus, Trash2, UserPlus } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { useConfirm } from "@/components/trust/confirm";
+import { DateText } from "@/components/trust/date-text";
 import { EmptyState } from "@/components/trust/empty-state";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
@@ -52,11 +54,12 @@ export function TeamTab({
   const { run, pending, error } = useActionRunner();
   const [open, setOpen] = useState(false);
   const [userId, setUserId] = useState("");
+  const [ask, confirmDialog] = useConfirm();
   const free = candidates.filter((c) => !p.members.some((m) => m.userId === c.id));
   const picked = candidates.find((c) => c.id === userId);
   return (
-    <Card className="overflow-hidden p-0 md:p-0">
-      <div className="flex items-center justify-between px-5 pt-4">
+    <Card className="overflow-clip p-0 md:p-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
         <h2 className="font-medium text-ink-900">{t("title")}</h2>
         {canManage && p.status !== "CLOSED" ? (
           <Button size="sm" onClick={() => setOpen(true)}>
@@ -68,7 +71,7 @@ export function TeamTab({
       {p.members.length === 0 ? (
         <EmptyState title={t("empty")} />
       ) : (
-        <Table caption={t("title")}>
+        <Table stack caption={t("title")}>
           <THead>
             <tr>
               <Th>{tc("name")}</Th>
@@ -84,17 +87,24 @@ export function TeamTab({
           <TBody>
             {p.members.map((m) => (
               <Tr key={m.userId}>
-                <Td className="font-medium text-ink-900">{m.name}</Td>
-                <Td>{t(`roles.${m.role}`)}</Td>
-                <Td>{m.phone ? <bdi dir="ltr">{m.phone}</bdi> : "—"}</Td>
+                <Td className="font-medium text-ink-900" lead>
+                  {m.name}
+                </Td>
+                <Td label={t("role")}>{t(`roles.${m.role}`)}</Td>
+                <Td label={tc("phone")}>{m.phone ? <bdi dir="ltr">{m.phone}</bdi> : "—"}</Td>
                 {canManage ? (
-                  <Td>
+                  <Td corner>
                     <Button
-                      size="sm"
-                      variant="ghost"
+                      size="icon"
+                      variant="quiet-danger"
                       aria-label={`${t("remove")}: ${m.name}`}
-                      onClick={() => {
-                        if (!window.confirm(t("removeConfirm", { name: m.name }))) return;
+                      onClick={async () => {
+                        const ok = await ask({
+                          title: t("removeConfirm", { name: m.name }),
+                          action: t("remove"),
+                          danger: true,
+                        });
+                        if (!ok) return;
                         run(
                           () => removeMemberAction({ projectId: p.id, userId: m.userId }),
                           () => router.refresh(),
@@ -110,6 +120,7 @@ export function TeamTab({
           </TBody>
         </Table>
       )}
+      {confirmDialog}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent closeLabel={tc("close")}>
           <DialogTitle>{t("add")}</DialogTitle>
@@ -207,22 +218,16 @@ export function ContractorsTab({
 }) {
   const t = useTranslations("projects.contractors");
   const tc = useTranslations("common");
-  const locale = useLocale();
   const router = useRouter();
   const { run, pending } = useActionRunner();
   const [dlg, setDlg] = useState<"assign" | "pay" | null>(null);
   const [voiding, setVoiding] = useState<string | null>(null);
   const [ending, setEnding] = useState<string | null>(null);
-  const df = new Intl.DateTimeFormat(locale === "en" ? "en-GB" : "ar-EG-u-nu-latn", {
-    dateStyle: "medium",
-    timeZone: "Africa/Cairo",
-  });
-  const dd = (d: string | null) => (d ? df.format(new Date(d)) : "—");
   const today = todayCairo();
   return (
     <div className="space-y-4">
-      <Card className="overflow-hidden p-0 md:p-0">
-        <div className="flex items-center justify-between px-5 pt-4">
+      <Card className="overflow-clip p-0 md:p-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
           <h2 className="font-medium text-ink-900">{t("title")}</h2>
           {canAssign && !closed ? (
             <Button size="sm" onClick={() => setDlg("assign")}>
@@ -234,7 +239,7 @@ export function ContractorsTab({
         {data.assignments.length === 0 ? (
           <EmptyState title={t("empty")} />
         ) : (
-          <Table caption={t("title")}>
+          <Table stack caption={t("title")}>
             <THead>
               <tr>
                 <Th>{t("contractor")}</Th>
@@ -254,10 +259,12 @@ export function ContractorsTab({
             <TBody>
               {data.assignments.map((a) => (
                 <Tr key={a.id}>
-                  <Td className="font-medium text-ink-900">{a.contractor.name}</Td>
-                  <Td>{a.trade}</Td>
-                  <Td>{t(`bases.${a.basis}`)}</Td>
-                  <Td numeric className="tabular">
+                  <Td className="font-medium text-ink-900" lead>
+                    {a.contractor.name}
+                  </Td>
+                  <Td label={t("trade")}>{a.trade}</Td>
+                  <Td label={t("basis")}>{t(`bases.${a.basis}`)}</Td>
+                  <Td numeric className="tabular" label={t("rate")}>
                     {a.agreedTotal ? (
                       <MoneyText value={a.agreedTotal} />
                     ) : a.agreedRate ? (
@@ -266,10 +273,14 @@ export function ContractorsTab({
                       "—"
                     )}
                   </Td>
-                  <Td className="tabular">{dd(a.startedAt)}</Td>
-                  <Td className="tabular">{dd(a.endedAt)}</Td>
+                  <Td className="tabular" label={t("startedAt")}>
+                    <DateText value={a.startedAt} />
+                  </Td>
+                  <Td className="tabular" label={t("endedAt")}>
+                    <DateText value={a.endedAt} />
+                  </Td>
                   {showPaid ? (
-                    <Td numeric>
+                    <Td numeric label={t("paid")}>
                       <MoneyText value={a.paid ?? "0"} />
                     </Td>
                   ) : null}
@@ -302,11 +313,11 @@ export function ContractorsTab({
       </Card>
 
       {canPay || data.payments.length ? (
-        <Card className="overflow-hidden p-0 md:p-0">
-          <div className="flex items-center justify-between px-5 pt-4">
+        <Card className="overflow-clip p-0 md:p-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
             <h2 className="font-medium text-ink-900">{t("payments")}</h2>
             {canPay && !closed && data.assignments.length ? (
-              <Button size="sm" onClick={() => setDlg("pay")}>
+              <Button size="sm" variant="tonal" onClick={() => setDlg("pay")}>
                 <Plus aria-hidden />
                 {t("recordPayment")}
               </Button>
@@ -315,7 +326,7 @@ export function ContractorsTab({
           {data.payments.length === 0 ? (
             <EmptyState title={t("noPayments")} />
           ) : (
-            <Table caption={t("payments")}>
+            <Table stack caption={t("payments")}>
               <THead>
                 <tr>
                   <Th>{t("paidAt")}</Th>
@@ -333,13 +344,15 @@ export function ContractorsTab({
               <TBody>
                 {data.payments.map((p) => (
                   <Tr key={p.id} className={p.voided ? "opacity-60" : undefined}>
-                    <Td className="tabular">{dd(p.paidAt)}</Td>
-                    <Td>{p.contractor}</Td>
-                    <Td>{t(`methods.${p.method}`)}</Td>
-                    <Td numeric>
+                    <Td className="tabular" lead>
+                      <DateText value={p.paidAt} />
+                    </Td>
+                    <Td label={t("contractor")}>{p.contractor}</Td>
+                    <Td label={t("method")}>{t(`methods.${p.method}`)}</Td>
+                    <Td numeric label={t("amount")}>
                       <MoneyText value={p.amount} className={p.voided ? "line-through" : undefined} />
                     </Td>
-                    <Td className="text-sm">
+                    <Td className="text-sm" label={t("note")}>
                       {p.voided ? (
                         <StatusChip tone="neutral">
                           {t("voided")}: {p.voidReason}
@@ -681,7 +694,7 @@ function VoidDialog({ projectId, paymentId, onClose }: { projectId: string; paym
               {tc("cancel")}
             </Button>
             <Button type="submit" loading={pending}>
-              {tc("confirm")}
+              {t("void")}
             </Button>
           </div>
         </form>

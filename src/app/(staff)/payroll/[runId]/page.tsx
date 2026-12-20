@@ -1,5 +1,6 @@
 import { Download, FileSpreadsheet } from "lucide-react";
 import { getTranslations } from "next-intl/server";
+import { KpiCard } from "@/components/trust/kpi-card";
 import { MoneyText } from "@/components/trust/money-text";
 import { PageHeader } from "@/components/trust/page-header";
 import { StatusChip } from "@/components/trust/status-chip";
@@ -33,8 +34,18 @@ export default async function PayrollRunPage({ params }: { params: Promise<{ run
         }
         actions={<StatusChip tone={RUN_TONE[r.status] ?? "neutral"}>{t(`statuses.${r.status}`)}</StatusChip>}
       />
-      <RunSteps status={r.status} />
-      <div className="grid gap-4 sm:grid-cols-3">
+      <Card className="flex flex-wrap items-center justify-between gap-4">
+        <RunSteps status={r.status} />
+        <RunActions
+          run={r}
+          can={{
+            prepare: can(ctx, "payroll.prepare"),
+            manager: can(ctx, "payroll.reviewManager"),
+            owner: can(ctx, "payroll.approveOwner"),
+          }}
+        />
+      </Card>
+      <div className="phone-pair gap-3 [--pair-min:9.25rem] sm:grid-cols-2 md:grid-cols-3 md:gap-4">
         {(
           [
             ["earnings", r.earnings],
@@ -42,12 +53,13 @@ export default async function PayrollRunPage({ params }: { params: Promise<{ run
             ["net", r.net],
           ] as const
         ).map(([k, v]) => (
-          <Card key={k} className={k === "net" ? "bg-ink-950 text-cream" : ""}>
-            <p className={`text-sm ${k === "net" ? "text-gold-200" : "text-ink-500"}`}>{t(k)}</p>
-            <p className="font-display text-2xl">
-              <MoneyText value={v} />
-            </p>
-          </Card>
+          <KpiCard
+            key={k}
+            label={t(k)}
+            value={<MoneyText value={v} />}
+            tone={k === "net" ? "attention" : "default"}
+            className={k === "net" ? "max-md:col-span-full" : undefined}
+          />
         ))}
       </div>
       {r.status === "DISPUTE_WINDOW" && r.windowEndsAt ? (
@@ -61,14 +73,6 @@ export default async function PayrollRunPage({ params }: { params: Promise<{ run
           · {t("frozenNote")}
         </p>
       ) : null}
-      <RunActions
-        run={r}
-        can={{
-          prepare: can(ctx, "payroll.prepare"),
-          manager: can(ctx, "payroll.reviewManager"),
-          owner: can(ctx, "payroll.approveOwner"),
-        }}
-      />
       <PayslipList runId={r.id} payslips={d.payslips} />
       {frozen || d.disputes.length ? (
         <Disputes disputes={d.disputes} canResolve={can(ctx, "payroll.prepare")} locked={locked} />

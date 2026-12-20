@@ -31,8 +31,7 @@ export const STAFF_PREFIXES = [
 
 const AUTH_PATHS = ["/login", "/change-password", "/no-access"] as const;
 
-const under = (pathname: string, prefix: string) =>
-  pathname === prefix || pathname.startsWith(prefix + "/");
+const under = (pathname: string, prefix: string) => pathname === prefix || pathname.startsWith(prefix + "/");
 
 export function shellOf(pathname: string): PathKind {
   if (pathname.startsWith("/api/")) return "api";
@@ -74,11 +73,7 @@ export function canOpenPath(role: Role, pathname: string): boolean {
     case "DESIGNER":
       return kind === "field";
     case "STOREKEEPER":
-      return (
-        kind === "field" ||
-        (kind === "staff" &&
-          STOREKEEPER_STAFF_PATHS.some((p) => under(pathname, p)))
-      );
+      return kind === "field" || (kind === "staff" && STOREKEEPER_STAFF_PATHS.some((p) => under(pathname, p)));
     case "CLIENT":
       return kind === "portal";
   }
@@ -87,13 +82,7 @@ export function canOpenPath(role: Role, pathname: string): boolean {
 /** Accept only same-origin relative paths for `?next=` (no `//host`, no backslashes, no schemes). */
 export function safeNext(next: string | null | undefined): string | null {
   if (!next) return null;
-  if (
-    !next.startsWith("/") ||
-    next.startsWith("//") ||
-    next.includes("\\") ||
-    /[\r\n\t]/.test(next)
-  )
-    return null;
+  if (!next.startsWith("/") || next.startsWith("//") || next.includes("\\") || /[\r\n\t]/.test(next)) return null;
   try {
     const u = new URL(next, "http://x.invalid");
     if (u.origin !== "http://x.invalid") return null;
@@ -108,9 +97,7 @@ export function safeNext(next: string | null | undefined): string | null {
 
 export const loginUrl = (pathWithSearch: string) => {
   const next = safeNext(pathWithSearch);
-  return next && next !== "/"
-    ? `/login?next=${encodeURIComponent(next)}`
-    : "/login";
+  return next && next !== "/" ? `/login?next=${encodeURIComponent(next)}` : "/login";
 };
 
 export type RouteDecision = { kind: "next" } | { kind: "redirect"; to: string };
@@ -126,13 +113,10 @@ export interface RouteInput {
 
 export function decideRoute(i: RouteInput): RouteDecision {
   const kind = shellOf(i.pathname);
-  if (kind === "api" || kind === "public" || kind === "auth")
-    return { kind: "next" };
-  if (!i.hasSession)
-    return { kind: "redirect", to: loginUrl(i.pathname + (i.search ?? "")) };
+  if (kind === "api" || kind === "public" || kind === "auth") return { kind: "next" };
+  if (!i.hasSession) return { kind: "redirect", to: loginUrl(i.pathname + (i.search ?? "")) };
   if (!i.role) return { kind: "next" }; // proxy: let the layout decide with the real session
   if (i.mustChangePassword) return { kind: "redirect", to: "/change-password" };
-  if (!canOpenPath(i.role, i.pathname))
-    return { kind: "redirect", to: homeFor(i.role) };
+  if (!canOpenPath(i.role, i.pathname)) return { kind: "redirect", to: homeFor(i.role) };
   return { kind: "next" };
 }

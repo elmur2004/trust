@@ -5,7 +5,8 @@ test.describe("field PWA @390px", () => {
   test("engineer signs in by phone, sees only their site, and stays in the field shell", async ({ page }) => {
     await login(page, "01012345678", undefined, /\/field$/);
     await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
-    await expect(page.getByText("فيلا الشروق — تشطيب كامل")).toBeVisible();
+    // the check-in card names the site too once it has loaded, so look at the site's own card
+    await expect(page.getByTestId("project-PRJ-2026-0001")).toContainText("فيلا الشروق — تشطيب كامل");
     await expect(page.getByText("شقة الزقازيق")).toHaveCount(0);
 
     const nav = page.getByRole("navigation", { name: "القائمة الرئيسية" });

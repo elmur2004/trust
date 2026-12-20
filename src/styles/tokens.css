@@ -1,22 +1,46 @@
 /* TRUST design tokens — single source of truth. See design/DESIGN_SYSTEM.md §2. Light mode only. */
 :root {
-  --ink-950: #0a0908; --ink-900: #161412; --ink-700: #3a3631; --ink-500: #6e675e;
-  --ink-400: #9a9288; --ink-300: #cbc4b9; --ink-200: #e7e1d7; --ink-100: #f1ece4;
+  --ink-950: #0a0908;
+  --ink-900: #161412;
+  --ink-700: #3a3631;
+  --ink-500: #6e675e;
+  --ink-400: #9a9288;
+  --ink-300: #cbc4b9;
+  --ink-200: #e7e1d7;
+  --ink-100: #f1ece4;
 
-  --canvas: #f6f3ed; --surface: #ffffff; --surface-2: #fbf9f5;
+  --canvas: #f6f3ed;
+  --surface: #ffffff;
+  --surface-2: #fbf9f5;
 
-  --gold-50: #fbf7ef; --gold-100: #f5ebd8; --gold-200: #ead9b8; --gold-300: #d9c197;
-  --gold-400: #c1a87f; --gold-500: #a88a5f; --gold-600: #8d6f46; --gold-700: #6f5735;
+  --gold-50: #fbf7ef;
+  --gold-100: #f5ebd8;
+  --gold-200: #ead9b8;
+  --gold-300: #d9c197;
+  --gold-400: #c1a87f;
+  --gold-500: #a88a5f;
+  --gold-600: #8d6f46;
+  --gold-700: #6f5735;
   --cream: #f6e6cc;
   --gold-gradient: linear-gradient(135deg, #cdb48a 0%, #a88a5f 55%, #8d6f46 100%);
   --plan-stripes: repeating-linear-gradient(135deg, var(--gold-300) 0 6px, var(--gold-100) 6px 12px);
 
-  --success-600: #2e7d4f; --success-50: #eaf5ee;
-  --warning-700: #8a5a10; --warning-600: #b7791f; --warning-50: #fdf4e3;
-  --danger-600: #c0392b;  --danger-50: #fbecea;
-  --info-600: #2c6e9b;    --info-50: #eaf2f8;
+  --success-600: #2e7d4f;
+  --success-50: #eaf5ee;
+  --warning-700: #8a5a10;
+  --warning-600: #b7791f;
+  --warning-50: #fdf4e3;
+  --danger-700: #9c2c20;
+  --danger-600: #c0392b;
+  --danger-50: #fbecea;
+  --info-600: #2c6e9b;
+  --info-50: #eaf2f8;
 
-  --radius-card: 24px; --radius-panel: 16px; --radius-control: 12px;
+  --radius-card: 24px;
+  --radius-panel: 16px;
+  --radius-control: 12px;
   --shadow-card: 0 1px 2px rgba(10, 9, 8, 0.04), 0 0 0 1px var(--ink-200);
+  /* a card that answers the pointer: short contact shadow + wider ambient one, light from above */
+  --shadow-raised: 0 0 0 1px var(--ink-300), 0 1px 2px rgba(10, 9, 8, 0.08), 0 6px 16px rgba(10, 9, 8, 0.06);
   --shadow-pop: 0 12px 32px rgba(10, 9, 8, 0.12);
 }

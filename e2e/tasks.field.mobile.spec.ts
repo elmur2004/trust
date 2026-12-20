@@ -125,7 +125,10 @@ test.describe("tasks, report and photos @390px (phase 6)", () => {
     await page.goto("/field");
     await context.setGeolocation({ latitude: VILLA.latitude + 12 / 111_195, longitude: VILLA.longitude, accuracy: 10 });
     await page.getByRole("button", { name: "تشيك أوت" }).click();
-    await page.getByRole("dialog", { name: "تشيك أوت" }).getByRole("button", { name: "صوّر الموقع" }).click({ timeout: 45_000 });
+    await page
+      .getByRole("dialog", { name: "تشيك أوت" })
+      .getByRole("button", { name: "صوّر الموقع" })
+      .click({ timeout: 45_000 });
     await expect(page.getByRole("button", { name: "تشيك إن" })).toBeVisible({ timeout: 30_000 });
   });
 });

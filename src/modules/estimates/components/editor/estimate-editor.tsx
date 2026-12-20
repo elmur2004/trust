@@ -1,6 +1,7 @@
 "use client";
 import {
   AlertTriangle,
+  Building2,
   Check,
   CopyPlus,
   FileDown,
@@ -17,9 +18,9 @@ import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import { useState, useTransition } from "react";
 import { toast } from "sonner";
-import { HeroKpiCard } from "@/components/trust/kpi-card";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
+import { SumList, SumRow } from "@/components/trust/sum-list";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -34,6 +35,7 @@ import type { ActionResult } from "@/lib/actions/define-action";
 import { useErrorText } from "@/lib/actions/use-action";
 import { normalizeNumberInput } from "@/lib/digits";
 import { D, sum } from "@/lib/money";
+import { dmy } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import {
   addCustomLineAction,
@@ -73,6 +75,7 @@ interface Perms {
   edit: boolean;
   send: boolean;
   decide: boolean;
+  createProject: boolean;
 }
 
 export function EstimateEditor({
@@ -83,7 +86,10 @@ export function EstimateEditor({
   units,
   categories,
   materialsNote = "",
+  project = null,
 }: {
+  /** The project made from this accepted version, when there is one. */
+  project?: { id: string; code: string } | null;
   materialsNote?: string;
   initial: EditorDto;
   drift: DriftRow[];
@@ -141,14 +147,22 @@ export function EstimateEditor({
 
   return (
     <Ctx.Provider value={ctx}>
-      <HeaderBar perms={perms} onDialog={setDlg} />
+      <HeaderBar perms={perms} project={project} onDialog={setDlg} />
       {dto.version.status === "DRAFT" && drift.length > 0 ? <DriftBanner drift={drift} /> : null}
       {dto.version.status === "REJECTED" && dto.version.rejectedReason ? (
         <p role="status" className="mb-4 rounded-panel bg-danger-50 px-4 py-3 text-sm text-danger-600">
           {dto.version.rejectedReason}
         </p>
       ) : null}
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
+      {/* an editable costing grid is ten columns wide: it keeps the full width until the screen can hold both */}
+      <div
+        className={cn(
+          "grid gap-6",
+          editable && dto.internal
+            ? "min-[100rem]:grid-cols-[minmax(0,1fr)_18rem]"
+            : "xl:grid-cols-[minmax(0,1fr)_18rem]",
+        )}
+      >
         <div className="min-w-0 space-y-4" aria-busy={pending || undefined}>
           <LineGrid
             onOverride={(line) => setDlg({ kind: "override", line })}
@@ -158,6 +172,7 @@ export function EstimateEditor({
         </div>
         <TotalsPanel onDialog={setDlg} />
       </div>
+      {editable ? <RunningTotal wide={dto.internal} /> : null}
 
       <Dialog open={dlg !== null} onOpenChange={(o) => !o && close()}>
         {dlg?.kind === "override" ? <OverrideDialog line={dlg.line} onDone={close} /> : null}
@@ -176,7 +191,15 @@ export function EstimateEditor({
 
 // ───────────── header bar ─────────────
 
-function HeaderBar({ perms, onDialog }: { perms: Perms; onDialog: (d: Dlg) => void }) {
+function HeaderBar({
+  perms,
+  project,
+  onDialog,
+}: {
+  perms: Perms;
+  project: { id: string; code: string } | null;
+  onDialog: (d: Dlg) => void;
+}) {
   const t = useTranslations("estimates");
   const { dto, mutate, pending } = useEditor();
   const router = useRouter();
@@ -186,7 +209,7 @@ function HeaderBar({ perms, onDialog }: { perms: Perms; onDialog: (d: Dlg) => vo
     <header className="mb-6 flex flex-wrap items-start justify-between gap-4" data-version-id={v.id}>
       <div className="min-w-0">
         <p className="text-sm text-ink-500">
-          <Link href={isTemplate ? "/estimates/templates" : "/estimates"} className="hover:underline">
+          <Link href={isTemplate ? "/estimates/templates" : "/estimates"} className="tap-area hover:underline">
             {isTemplate ? t("templates.title") : t("list.title")}
           </Link>
           {dto.estimate.number ? (
@@ -201,9 +224,9 @@ function HeaderBar({ perms, onDialog }: { perms: Perms; onDialog: (d: Dlg) => vo
           <EstimateStatusChip status={v.status} />
           {dto.estimate.client ? <span>{dto.estimate.client.name}</span> : null}
           <span>· {v.region.nameAr}</span>
-          <span className="tabular">· {t("editor.pricesAsOf", { date: v.priceListAsOf })}</span>
+          <span className="tabular">· {t("editor.pricesAsOf", { date: dmy(v.priceListAsOf) })}</span>
           {v.validUntil && v.sentAt ? (
-            <span className="tabular">· {t("editor.validUntil", { date: v.validUntil })}</span>
+            <span className="tabular">· {t("editor.validUntil", { date: dmy(v.validUntil) })}</span>
           ) : null}
         </div>
         {dto.versions.length > 1 ? (
@@ -253,9 +276,7 @@ function HeaderBar({ perms, onDialog }: { perms: Perms; onDialog: (d: Dlg) => vo
           </Button>
         ) : null}
         {perms.decide && v.status === "SENT" ? (
-          <Button variant="gold" onClick={() => onDialog({ kind: "decision" })}>
-            {t("actions.decision")}
-          </Button>
+          <Button onClick={() => onDialog({ kind: "decision" })}>{t("actions.decision")}</Button>
         ) : null}
         {perms.edit && ["SENT", "REJECTED", "EXPIRED"].includes(v.status) && dto.versions.at(-1)?.id === v.id ? (
           <Button
@@ -272,9 +293,20 @@ function HeaderBar({ perms, onDialog }: { perms: Perms; onDialog: (d: Dlg) => vo
             {t("actions.newVersion")}
           </Button>
         ) : null}
-        {v.status === "ACCEPTED" ? (
-          <Button variant="secondary" disabled title={t("editor.projectPhase4")}>
-            {t("actions.createProject")}
+        {v.status === "ACCEPTED" && project ? (
+          <Button asChild>
+            <Link href={`/projects/${project.id}`}>
+              <Building2 aria-hidden />
+              {t("actions.openProject")}
+            </Link>
+          </Button>
+        ) : null}
+        {v.status === "ACCEPTED" && !project && perms.createProject ? (
+          <Button asChild>
+            <Link href={`/projects?from=${v.id}`}>
+              <Building2 aria-hidden />
+              {t("actions.createProject")}
+            </Link>
           </Button>
         ) : null}
         {perms.edit && !isTemplate ? (
@@ -409,13 +441,31 @@ function AddSectionBar({ onFromCategories }: { onFromCategories: () => void }) {
 
 // ───────────── totals ─────────────
 
-function Row({ label, value, strong }: { label: string; value: string; strong?: boolean }) {
+/** While quantities are being typed, the total stays on screen until the totals panel itself fits beside the grid. */
+function RunningTotal({ wide }: { wide: boolean }) {
+  const t = useTranslations("estimates.totals");
+  const { dto, pending } = useEditor();
   return (
-    <div className="flex items-center justify-between gap-3 py-1.5">
-      <dt className="text-ink-500">{label}</dt>
-      <dd className={strong ? "font-medium text-ink-900" : undefined}>
-        <MoneyText value={value} />
-      </dd>
+    <div
+      className={cn(
+        "sticky bottom-3 z-20 mt-4 flex items-center justify-between gap-3 rounded-panel bg-ink-950 px-4 py-2.5 text-cream shadow-raised",
+        wide ? "min-[100rem]:hidden" : "xl:hidden",
+      )}
+    >
+      <p className="min-w-0">
+        <span className="block text-xs text-ink-300">{t("grandTotal")}</span>
+        <MoneyText
+          value={dto.version.grandTotal}
+          tone="inherit"
+          className={cn("font-display text-lg transition-opacity", pending && "opacity-60")}
+        />
+      </p>
+      <a
+        href="#estimate-totals"
+        className="inline-flex min-h-11 items-center rounded-control px-3 text-sm text-gold-300 hover:text-cream focus-visible:outline-2 focus-visible:outline-gold-500"
+      >
+        {t("breakdown")}
+      </a>
     </div>
   );
 }
@@ -431,25 +481,36 @@ function TotalsPanel({ onDialog }: { onDialog: (d: Dlg) => void }) {
     setPct(v.supervisionPct);
   }
   return (
-    <aside aria-label={t("title")} className="space-y-4 xl:sticky xl:top-4 xl:self-start">
-      <HeroKpiCard label={t("grandTotal")} value={<MoneyText value={v.grandTotal} />} />
-      <Card>
-        <dl className="text-sm" data-testid="totals">
-          {internal && v.subtotalMaterials !== null ? <Row label={t("materials")} value={v.subtotalMaterials} /> : null}
-          {internal && v.subtotalLabor !== null ? <Row label={t("labor")} value={v.subtotalLabor} /> : null}
-          <Row label={t("direct")} value={v.directCost} strong />
-          <div className="flex items-center justify-between gap-3 py-1.5">
-            <dt className="text-ink-500">
-              <label htmlFor="sup-pct">{t("supervision")}</label>
-            </dt>
-            <dd className="flex items-center gap-2">
-              {editable ? (
+    <aside
+      aria-label={t("title")}
+      id="estimate-totals"
+      className="scroll-mt-20 space-y-4 xl:sticky xl:top-20 xl:self-start"
+    >
+      {/* one sheet that adds up: the parts, then the sum on the page's one gold band */}
+      <Card className="overflow-clip p-0 md:p-0">
+        <SumList className="p-5" data-testid="totals">
+          {internal && v.subtotalMaterials !== null ? (
+            <SumRow label={t("materials")}>
+              <MoneyText value={v.subtotalMaterials} />
+            </SumRow>
+          ) : null}
+          {internal && v.subtotalLabor !== null ? (
+            <SumRow label={t("labor")}>
+              <MoneyText value={v.subtotalLabor} />
+            </SumRow>
+          ) : null}
+          <SumRow label={t("direct")} strong>
+            <MoneyText value={v.directCost} />
+          </SumRow>
+          {editable ? (
+            <SumRow label={<label htmlFor="sup-pct">{t("supervision")}</label>}>
+              <span className="inline-flex items-center gap-1.5">
                 <Input
                   id="sup-pct"
                   value={pct}
                   dir="ltr"
                   inputMode="decimal"
-                  className="h-8 w-20 px-2 text-end tabular"
+                  className="h-9 w-20 px-2 text-end tabular pointer-coarse:h-11"
                   onChange={(e) => setPct(e.target.value)}
                   onBlur={() =>
                     pct !== v.supervisionPct &&
@@ -459,46 +520,60 @@ function TotalsPanel({ onDialog }: { onDialog: (d: Dlg) => void }) {
                   }
                   onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
                 />
+                <span className="text-ink-500">%</span>
+              </span>
+            </SumRow>
+          ) : null}
+          <SumRow
+            label={
+              editable ? (
+                t("supervisionAmount")
               ) : (
-                <span className="tabular">{v.supervisionPct}</span>
-              )}
-              <span className="text-ink-500">%</span>
-            </dd>
-          </div>
-          <Row label={t("supervisionAmount")} value={v.supervisionAmount} />
-          <div className="flex items-center justify-between gap-3 py-1.5">
-            <dt className="text-ink-500">{t("discount")}</dt>
-            <dd className="flex items-center gap-2">
-              <MoneyText value={v.discountAmount} />
-              {editable ? (
-                <Button variant="ghost" size="sm" onClick={() => onDialog({ kind: "discount" })}>
-                  {t("editDiscount")}
-                </Button>
-              ) : null}
-            </dd>
-          </div>
-          {v.discountReason ? <p className="pb-1 text-xs text-ink-500">{v.discountReason}</p> : null}
-          <div className="mt-2 flex items-center justify-between gap-3 border-t border-ink-200 pt-3">
-            <dt className="font-medium text-ink-900">{t("grandTotal")}</dt>
-            <dd className="font-display text-lg text-ink-900">
-              <MoneyText value={v.grandTotal} />
-            </dd>
-          </div>
-        </dl>
+                <>
+                  {t("supervisionAmount")} <bdi dir="ltr">({v.supervisionPct}%)</bdi>
+                </>
+              )
+            }
+          >
+            <MoneyText value={v.supervisionAmount} />
+          </SumRow>
+          <SumRow
+            label={
+              <>
+                {t("discount")}
+                {editable ? (
+                  <Button variant="ghost" size="sm" className="ms-1" onClick={() => onDialog({ kind: "discount" })}>
+                    {t("editDiscount")}
+                  </Button>
+                ) : null}
+                {v.discountReason ? <span className="block text-xs">{v.discountReason}</span> : null}
+              </>
+            }
+          >
+            <MoneyText value={v.discountAmount} />
+          </SumRow>
+        </SumList>
+        <div className="px-5 py-4 text-ink-950 bg-gold-gradient">
+          <p className="text-sm font-medium">{t("grandTotal")}</p>
+          <p className="mt-1 font-display text-2xl">
+            <MoneyText value={v.grandTotal} tone="inherit" />
+          </p>
+        </div>
       </Card>
       {internal && dto.margin ? (
         <Card className="bg-surface-2">
           <h2 className="mb-2 text-sm font-medium text-ink-900">{t("internal")}</h2>
-          <dl className="text-sm">
-            <Row label={t("cost")} value={dto.margin.cost} />
-            <Row label={t("margin")} value={dto.margin.margin} strong />
-            <div className="flex justify-between py-1.5">
-              <dt className="text-ink-500">{t("marginPct")}</dt>
-              <dd className="tabular" dir="ltr">
-                {dto.margin.marginPct}%
-              </dd>
-            </div>
-          </dl>
+          <SumList>
+            <SumRow label={t("cost")}>
+              <MoneyText value={dto.margin.cost} />
+            </SumRow>
+            <SumRow label={t("margin")} strong>
+              <MoneyText value={dto.margin.margin} />
+            </SumRow>
+            <SumRow label={t("marginPct")}>
+              <bdi dir="ltr">{dto.margin.marginPct}%</bdi>
+            </SumRow>
+          </SumList>
         </Card>
       ) : null}
       <Card>
@@ -511,18 +586,22 @@ function TotalsPanel({ onDialog }: { onDialog: (d: Dlg) => void }) {
           ) : null}
         </div>
         {dto.paymentTerms.length === 0 ? (
-          <p className="text-sm text-ink-400">{t("noTerms")}</p>
+          <p className="text-sm text-ink-500">{t("noTerms")}</p>
         ) : (
-          <ul className="space-y-1 text-sm">
+          <SumList>
             {dto.paymentTerms.map((p) => (
-              <li key={p.id} className="flex justify-between gap-2">
-                <span className="text-ink-700">
-                  {p.label} <span className="text-ink-400 tabular">({p.percent}%)</span>
-                </span>
+              <SumRow
+                key={p.id}
+                label={
+                  <>
+                    {p.label} <bdi dir="ltr">{p.percent}%</bdi>
+                  </>
+                }
+              >
                 <MoneyText value={p.amount} />
-              </li>
+              </SumRow>
             ))}
-          </ul>
+          </SumList>
         )}
       </Card>
     </aside>
@@ -544,9 +623,22 @@ function OverrideDialog({ line, onDone }: { line: EditorLine; onDone: () => void
     <DialogContent closeLabel={tc("close")}>
       <DialogTitle>{t("title")}</DialogTitle>
       <DialogDescription>{line.description}</DialogDescription>
-      <p className="mt-4 text-sm text-ink-500">
-        {t("computed")}: <MoneyText value={line.computedUnitPrice ?? line.unitPrice} />
-      </p>
+      <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-ink-500">
+        <span>
+          {t("computed")}: <MoneyText value={line.computedUnitPrice ?? line.unitPrice} />
+        </span>
+        {line.overridden && !line.isCustom ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => mutate(() => clearOverrideAction({ lineId: line.id }), onDone)}
+          >
+            <Undo2 aria-hidden className="rtl:-scale-x-100" />
+            {t("clear")}
+          </Button>
+        ) : null}
+      </div>
       <form
         className="mt-4 space-y-4"
         onSubmit={(e) => {
@@ -580,19 +672,7 @@ function OverrideDialog({ line, onDone }: { line: EditorLine; onDone: () => void
           <Textarea id="o-reason" name="reason" defaultValue={line.overrideReason ?? ""} required minLength={3} />
         </Field>
         <InlineError error={error} />
-        <div className="flex justify-between gap-2">
-          {line.overridden && !line.isCustom ? (
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => mutate(() => clearOverrideAction({ lineId: line.id }), onDone)}
-            >
-              <X aria-hidden />
-              {t("clear")}
-            </Button>
-          ) : (
-            <span />
-          )}
+        <div className="flex justify-end gap-2">
           <Button type="submit" loading={pending}>
             {tc("save")}
           </Button>
@@ -833,7 +913,7 @@ function DecisionDialog({ onDone }: { onDone: () => void }) {
         <InlineError error={error} />
         <div className="flex justify-end">
           <Button type="submit" loading={pending} variant={decision === "REJECTED" ? "danger" : "primary"}>
-            {tc("confirm")}
+            {decision === "REJECTED" ? tc("recordRejected") : tc("recordAccepted")}
           </Button>
         </div>
       </form>
@@ -843,6 +923,7 @@ function DecisionDialog({ onDone }: { onDone: () => void }) {
 
 function ReturnDialog({ onDone }: { onDone: () => void }) {
   const t = useTranslations("estimates.editor");
+  const ta = useTranslations("estimates.actions");
   const { tc } = useClose(onDone);
   const { dto, mutate, pending, error } = useEditor();
   return (
@@ -869,7 +950,7 @@ function ReturnDialog({ onDone }: { onDone: () => void }) {
         <InlineError error={error} />
         <div className="flex justify-end">
           <Button type="submit" loading={pending}>
-            {tc("confirm")}
+            {ta("return")}
           </Button>
         </div>
       </form>
@@ -979,7 +1060,7 @@ function SectionsDialog({
       <DialogTitle>{t("fromCategories")}</DialogTitle>
       <div className="mt-6 grid grid-cols-2 gap-2">
         {tops.map((c) => (
-          <label key={c.id} className="flex items-center gap-2 text-sm text-ink-700">
+          <label key={c.id} className="flex items-center gap-2 text-sm text-ink-700 pointer-coarse:min-h-11">
             <input
               type="checkbox"
               className="size-4 accent-ink-950"

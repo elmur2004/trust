@@ -4,7 +4,8 @@ import { useTranslations } from "next-intl";
 import { useState, useTransition } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Field, Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/trust/password-input";
+import { Field } from "@/components/ui/input";
 import { PASSWORD_MIN } from "@/lib/auth/constants";
 import { changePasswordAction } from "@/modules/users/actions";
 
@@ -39,38 +40,13 @@ export function ChangePasswordForm({ home }: { home: string }) {
   return (
     <form className="space-y-4" onSubmit={onSubmit} noValidate>
       <Field id="current" label={t("current")}>
-        <Input
-          id="current"
-          name="current"
-          type="password"
-          autoComplete="current-password"
-          required
-          dir="ltr"
-          className="text-start"
-        />
+        <PasswordInput id="current" name="current" autoComplete="current-password" required />
       </Field>
       <Field id="new" label={t("new")} hint={t("hint", { min: PASSWORD_MIN })}>
-        <Input
-          id="new"
-          name="new"
-          type="password"
-          autoComplete="new-password"
-          minLength={PASSWORD_MIN}
-          required
-          dir="ltr"
-          className="text-start"
-        />
+        <PasswordInput id="new" name="new" autoComplete="new-password" minLength={PASSWORD_MIN} required />
       </Field>
       <Field id="confirm" label={t("confirm")}>
-        <Input
-          id="confirm"
-          name="confirm"
-          type="password"
-          autoComplete="new-password"
-          required
-          dir="ltr"
-          className="text-start"
-        />
+        <PasswordInput id="confirm" name="confirm" autoComplete="new-password" required />
       </Field>
       {error ? (
         <p role="alert" className="rounded-control bg-danger-50 px-4 py-3 text-sm text-danger-600">

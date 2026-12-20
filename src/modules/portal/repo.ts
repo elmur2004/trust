@@ -19,6 +19,7 @@ import {
 import { activeLock, assertPortalOpen } from "./lock";
 import { D, itemProgressPct, sum, ZERO } from "@/lib/money";
 import { getSettings } from "@/modules/settings/service";
+import { unitNamer } from "@/modules/catalog/units";
 
 export async function listMyProjects(ctx: Ctx): Promise<PortalProjectDTO[]> {
   assertCan(ctx, "portal.view");
@@ -40,7 +41,7 @@ export async function listMyProjects(ctx: Ctx): Promise<PortalProjectDTO[]> {
 }
 
 /** Approved photos of one of the client's projects (423 while the portal is locked). */
-export async function portalGallery(ctx: Ctx, projectId: string): Promise<PortalPhotoDTO[]> {
+export async function portalGallery(ctx: Ctx, projectId: string, take = 500): Promise<PortalPhotoDTO[]> {
   assertCan(ctx, "media.viewApproved", { projectId });
   const p = await db.project.findFirst({ where: { id: projectId, ...scopedProjectWhere(ctx) }, select: { id: true } });
   if (!p) throw NotFound("المشروع");
@@ -49,7 +50,7 @@ export async function portalGallery(ctx: Ctx, projectId: string): Promise<Portal
     where: { projectId, kind: "PHOTO", visibility: "CLIENT_APPROVED", purgedAt: null },
     select: { id: true, takenAt: true, caption: true, publication: { select: { caption: true } } },
     orderBy: [{ takenAt: "desc" }, { id: "desc" }],
-    take: 500,
+    take,
   });
   return rows.map(toPortalPhoto);
 }
@@ -155,8 +156,9 @@ export async function portalHome(ctx: Ctx, projectId: string) {
       progress = weighted.div(weight).toDecimalPlaces(0).toString();
     }
   }
+  // a milestone that is already invoiced shows under the open invoices; listing it again would look like a second debt
   const nextMilestone = await db.paymentMilestone.findFirst({
-    where: { projectId, invoices: { none: { status: "PAID" } } },
+    where: { projectId, invoices: { none: { status: { in: ["ISSUED", "PARTIALLY_PAID", "PAID"] } } } },
     orderBy: [{ sortOrder: "asc" }],
     select: { label: true, amount: true, dueDate: true },
   });
@@ -186,6 +188,9 @@ export async function portalHome(ctx: Ctx, projectId: string) {
       : null,
     openInvoices: open.map(toPortalInvoice),
     feed: await portalFeed(ctx, projectId, 7),
+    photos: await portalGallery(ctx, projectId, 4),
+    /** Change orders that wait for this client's answer (they are on the estimate page). */
+    waitingChangeOrders: await db.changeOrder.count({ where: { projectId, status: "PENDING_CLIENT" } }),
   };
 }
 
@@ -256,6 +261,7 @@ export async function portalEstimate(ctx: Ctx, projectId: string): Promise<Porta
       lines: { select: { descriptionAr: true, qtyDelta: true, unitSnapshot: true } },
     },
   });
+  const unit = await unitNamer();
   return {
     versionNo: v?.versionNo ?? null,
     total: v ? v.grandTotal.toFixed(2) : null,
@@ -264,7 +270,7 @@ export async function portalEstimate(ctx: Ctx, projectId: string): Promise<Porta
       lines: s.lines.map((l) => ({
         description: l.descriptionSnapshotAr,
         qty: l.qty.toString(),
-        unit: l.unitSnapshot,
+        unit: unit(l.unitSnapshot),
       })),
     })),
     changeOrders: cos.map((c) => ({
@@ -276,7 +282,7 @@ export async function portalEstimate(ctx: Ctx, projectId: string): Promise<Porta
       lines: c.lines.map((l) => ({
         description: l.descriptionAr,
         qtyDelta: l.qtyDelta.toString(),
-        unit: l.unitSnapshot,
+        unit: unit(l.unitSnapshot),
       })),
     })),
   };

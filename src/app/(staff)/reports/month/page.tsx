@@ -3,8 +3,7 @@ import { z } from "zod";
 import { EmptyState } from "@/components/trust/empty-state";
 import { PageHeader } from "@/components/trust/page-header";
 import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { MonthParam } from "@/components/trust/url-filters";
 import { Card } from "@/components/ui/skeleton";
 import { requirePermission } from "@/lib/auth/session";
 import { titleFrom } from "@/lib/i18n/metadata";
@@ -33,26 +32,18 @@ export default async function MonthReportPage({ searchParams }: { searchParams: 
       <PageHeader
         title={t("title")}
         subtitle={t("hint")}
-        actions={
-          <form className="flex items-end gap-2">
-            <label className="space-y-1 text-sm text-ink-700">
-              <span className="block">{t("month")}</span>
-              <Input name="month" type="month" dir="ltr" defaultValue={m} className="w-44" />
-            </label>
-            <Button type="submit" variant="secondary">
-              {tc("search")}
-            </Button>
-          </form>
-        }
+        actions={<MonthParam value={m} prevLabel={tc("prevMonth")} nextLabel={tc("nextMonth")} />}
       />
-      <Card className="overflow-x-auto p-0 md:p-0">
+      <Card className="overflow-clip p-0 md:p-0">
         {r.rows.length === 0 ? (
           <EmptyState title={t("empty")} />
         ) : (
           <Table caption={t("title")}>
             <THead>
               <tr>
-                <Th rowSpan={2}>{t("engineer")}</Th>
+                <Th pin rowSpan={2}>
+                  {t("engineer")}
+                </Th>
                 <Th numeric rowSpan={2}>
                   {t("worked")}
                 </Th>
@@ -84,7 +75,9 @@ export default async function MonthReportPage({ searchParams }: { searchParams: 
             <TBody>
               {r.rows.map((x) => (
                 <Tr key={x.userId}>
-                  <Td>{x.name}</Td>
+                  <Td pin className="font-medium text-ink-900">
+                    {x.name}
+                  </Td>
                   <Td numeric>{x.worked}</Td>
                   <Td numeric>{x.onTime}</Td>
                   <Td numeric>{x.late}</Td>

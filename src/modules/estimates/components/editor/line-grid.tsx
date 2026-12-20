@@ -1,10 +1,12 @@
 "use client";
 import { Copy, MessageSquareText, MoreHorizontal, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { useCallback, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { useCallback, useRef, useState, type ClipboardEvent, type CSSProperties, type KeyboardEvent } from "react";
 import { toast } from "sonner";
+import { useConfirm } from "@/components/trust/confirm";
 import { MoneyText, QtyText } from "@/components/trust/money-text";
 import { StatusChip } from "@/components/trust/status-chip";
+import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { Button } from "@/components/ui/button";
 import { Combobox, type ComboOption } from "@/components/ui/combobox";
 import {
@@ -36,6 +38,7 @@ import { useEditor } from "./context";
 
 type ItemOption = ComboOption & { unitCode: string };
 type Section = EditorDto["sections"][number];
+type Ask = ReturnType<typeof useConfirm>[0];
 
 /** Focus registry: qty inputs by "sectionId:index"; the add-row combobox per section. */
 const qtyId = (lineId: string) => `qty-${lineId}`;
@@ -51,11 +54,20 @@ export function LineGrid({
 }) {
   const { dto } = useEditor();
   const all = dto.sections.flatMap((s) => s.lines);
+  const [ask, confirmDialog] = useConfirm();
   return (
     <div className="space-y-4">
       {dto.sections.map((s) => (
-        <SectionBlock key={s.id} section={s} allLines={all} onOverride={onOverride} onCustomLine={onCustomLine} />
+        <SectionBlock
+          key={s.id}
+          section={s}
+          allLines={all}
+          onOverride={onOverride}
+          onCustomLine={onCustomLine}
+          ask={ask}
+        />
       ))}
+      {confirmDialog}
     </div>
   );
 }
@@ -65,7 +77,9 @@ function SectionBlock({
   allLines,
   onOverride,
   onCustomLine,
+  ask,
 }: {
+  ask: Ask;
   section: Section;
   allLines: EditorLine[];
   onOverride: (l: EditorLine) => void;
@@ -75,15 +89,14 @@ function SectionBlock({
   const tc = useTranslations("common");
   const { dto, mutate, editable, internal } = useEditor();
   const [renaming, setRenaming] = useState(false);
-  const cols = internal ? 10 : 7;
 
   return (
     <section
       aria-label={section.titleAr}
-      className="overflow-hidden rounded-card bg-surface shadow-card"
+      className="overflow-clip rounded-card bg-surface shadow-card"
       data-testid="estimate-section"
     >
-      <header className="flex items-center justify-between gap-3 border-b border-ink-200 bg-surface-2 px-4 py-3">
+      <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-ink-200 bg-surface-2 px-4 py-3">
         {renaming && editable ? (
           <form
             className="flex flex-1 gap-2"
@@ -111,7 +124,7 @@ function SectionBlock({
         ) : (
           <h2 className="font-display text-base text-ink-900">{section.titleAr}</h2>
         )}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 max-sm:w-full max-sm:justify-between">
           <span className="text-sm text-ink-500">{t("subtotal")}</span>
           <MoneyText value={section.subtotal} className="font-medium text-ink-900" />
           {editable ? (
@@ -133,9 +146,16 @@ function SectionBlock({
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   className="text-danger-600"
-                  onSelect={() => {
-                    if (section.lines.length === 0 || window.confirm(t("confirmDeleteSection")))
-                      mutate(() => deleteSectionAction({ sectionId: section.id, versionId: dto.version.id }));
+                  onSelect={async () => {
+                    const ok =
+                      section.lines.length === 0 ||
+                      (await ask({
+                        title: t("confirmDeleteSection", { name: section.titleAr }),
+                        body: t("confirmDeleteSectionBody", { n: section.lines.length }),
+                        action: t("deleteSection"),
+                        danger: true,
+                      }));
+                    if (ok) mutate(() => deleteSectionAction({ sectionId: section.id, versionId: dto.version.id }));
                   }}
                 >
                   <Trash2 aria-hidden />
@@ -146,29 +166,59 @@ function SectionBlock({
           ) : null}
         </div>
       </header>
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm" aria-label={section.titleAr}>
-          <thead className="text-xs text-ink-500">
-            <tr className="border-b border-ink-200">
-              <th className="w-8 px-2 py-2 text-start font-medium">#</th>
-              <th className="min-w-56 px-2 py-2 text-start font-medium">{t("item")}</th>
-              <th className="px-2 py-2 text-start font-medium">{t("unit")}</th>
-              <th className="w-28 px-2 py-2 text-end font-medium">{t("qty")}</th>
+      {section.lines.length === 0 ? (
+        editable ? null : (
+          <p className="px-4 py-6 text-center text-sm text-ink-500">{t("emptySection")}</p>
+        )
+      ) : (
+        <Table
+          stack
+          caption={section.titleAr}
+          className="table-fixed"
+          style={
+            { "--table-min": internal ? (editable ? "61rem" : "49rem") : "38rem", "--stack-cols": 3 } as CSSProperties
+          }
+        >
+          {/* the same widths in every section, so prices line up down the whole estimate */}
+          <colgroup>
+            <col className="w-9" />
+            <col />
+            <col className="w-14" />
+            <col className={editable ? "w-28" : "w-18"} />
+            {internal ? (
+              <>
+                <col className="w-21" />
+                <col className="w-21" />
+              </>
+            ) : null}
+            <col className="w-24" />
+            <col className="w-28" />
+            {internal ? <col className={editable ? "w-38" : "w-26"} /> : null}
+            {editable ? <col className="w-11" /> : null}
+          </colgroup>
+          <THead className="bg-surface text-xs">
+            <tr className="[&>th]:px-2 [&>th]:py-2 [&>th]:whitespace-normal">
+              <Th>#</Th>
+              <Th>{t("item")}</Th>
+              <Th>{t("unit")}</Th>
+              <Th numeric>{t("qty")}</Th>
               {internal ? (
                 <>
-                  <th className="px-2 py-2 text-end font-medium">{t("materials")}</th>
-                  <th className="px-2 py-2 text-end font-medium">{t("labor")}</th>
+                  <Th numeric>{t("materials")}</Th>
+                  <Th numeric>{t("labor")}</Th>
                 </>
               ) : null}
-              <th className="px-2 py-2 text-end font-medium">{t("unitPrice")}</th>
-              <th className="px-2 py-2 text-end font-medium">{t("total")}</th>
-              {internal ? <th className="min-w-36 px-2 py-2 text-start font-medium">{t("contractor")}</th> : null}
-              <th className="w-10 px-2 py-2">
-                <span className="sr-only">{tc("actions")}</span>
-              </th>
+              <Th numeric>{t("unitPrice")}</Th>
+              <Th numeric>{t("total")}</Th>
+              {internal ? <Th>{t("contractor")}</Th> : null}
+              {editable ? (
+                <Th>
+                  <span className="sr-only">{tc("actions")}</span>
+                </Th>
+              ) : null}
             </tr>
-          </thead>
-          <tbody className="divide-y divide-ink-100">
+          </THead>
+          <TBody className="divide-ink-100">
             {section.lines.map((l, i) => (
               <LineRow
                 key={l.id}
@@ -177,18 +227,12 @@ function SectionBlock({
                 allLines={section.lines}
                 sectionId={section.id}
                 onOverride={onOverride}
+                ask={ask}
               />
             ))}
-            {section.lines.length === 0 && !editable ? (
-              <tr>
-                <td colSpan={cols} className="px-4 py-6 text-center text-ink-400">
-                  {t("emptySection")}
-                </td>
-              </tr>
-            ) : null}
-          </tbody>
-        </table>
-      </div>
+          </TBody>
+        </Table>
+      )}
       {editable ? <AddLineRow sectionId={section.id} /> : null}
     </section>
   );
@@ -200,7 +244,9 @@ function LineRow({
   allLines,
   sectionId,
   onOverride,
+  ask,
 }: {
+  ask: Ask;
   line: EditorLine;
   index: number;
   allLines: EditorLine[];
@@ -213,6 +259,14 @@ function LineRow({
   const { dto, mutate, editable, internal, contractors } = useEditor();
   const [qty, setQty] = useState(line.qty);
   const [noting, setNoting] = useState(false);
+  const remove = async () => {
+    const ok = await ask({
+      title: t("confirmDeleteLine", { name: line.description }),
+      action: t("deleteLine"),
+      danger: true,
+    });
+    if (ok) mutate(() => deleteLineAction({ lineId: line.id, versionId: dto.version.id }));
+  };
   // the server value changed (another edit, a paste): show it (state adjusted during render, no effect)
   const [seen, setSeen] = useState(line.qty);
   if (seen !== line.qty) {
@@ -257,8 +311,7 @@ function LineRow({
       mutate(() => duplicateLineAction({ lineId: line.id }));
     } else if ((e.ctrlKey || e.metaKey) && e.key === "Delete") {
       e.preventDefault();
-      if (window.confirm(t("confirmDeleteLine")))
-        mutate(() => deleteLineAction({ lineId: line.id, versionId: dto.version.id }));
+      void remove();
     }
   };
 
@@ -279,9 +332,11 @@ function LineRow({
   };
 
   return (
-    <tr className={cn("hover:bg-surface-2", line.missingPrice && "bg-danger-50/40")} data-testid="estimate-line">
-      <td className="px-2 py-1.5 text-ink-400 tabular">{index + 1}</td>
-      <td className="px-2 py-1.5">
+    <Tr className={cn("[&>td]:px-2 [&>td]:py-1.5", line.missingPrice && "bg-danger-50/40")} data-testid="estimate-line">
+      <Td className="text-ink-500 tabular" wideOnly>
+        {index + 1}
+      </Td>
+      <Td lead>
         <span className="text-ink-900">{line.description}</span>
         {line.clientNote ? <span className="mt-0.5 block text-xs text-ink-500">{line.clientNote}</span> : null}
         {noting ? <NoteDialog line={line} onClose={() => setNoting(false)} /> : null}
@@ -296,9 +351,11 @@ function LineRow({
           {line.clientSuppliedMaterials ? <StatusChip tone="info">{tf("clientSupplied")}</StatusChip> : null}
           {line.isCustom ? <StatusChip tone="neutral">{tf("custom")}</StatusChip> : null}
         </span>
-      </td>
-      <td className="px-2 py-1.5 text-ink-500">{line.unitName}</td>
-      <td className="px-2 py-1.5 text-end">
+      </Td>
+      <Td className="text-ink-500" wideOnly>
+        {line.unitName}
+      </Td>
+      <Td numeric label={`${t("qty")} (${line.unitName})`}>
         {editable ? (
           <Input
             id={qtyId(line.id)}
@@ -306,7 +363,7 @@ function LineRow({
             value={qty}
             inputMode="decimal"
             dir="ltr"
-            className="h-9 w-28 px-2 text-end tabular"
+            className="h-9 w-full px-2 text-end tabular max-sm:h-11"
             onChange={(e) => setQty(e.target.value)}
             onBlur={() => {
               if (committedByKey.current) committedByKey.current = false;
@@ -319,22 +376,22 @@ function LineRow({
         ) : (
           <QtyText value={line.qty} />
         )}
-      </td>
+      </Td>
       {internal ? (
         <>
-          <td className="px-2 py-1.5 text-end">
+          <Td numeric label={t("materials")}>
             <MoneyText value={line.materialUnitCost ?? "0"} currency={false} className="text-ink-500" />
-          </td>
-          <td className="px-2 py-1.5 text-end">
+          </Td>
+          <Td numeric label={t("labor")}>
             <MoneyText value={line.laborUnitCost ?? "0"} currency={false} className="text-ink-500" />
-          </td>
+          </Td>
         </>
       ) : null}
-      <td className="px-2 py-1.5 text-end">
+      <Td numeric label={t("unitPrice")}>
         {editable ? (
           <button
             type="button"
-            className="rounded-control px-1.5 py-1 hover:bg-gold-50 focus-visible:outline-2 focus-visible:outline-gold-500"
+            className="-mx-1.5 rounded-lg px-1.5 py-1 underline decoration-ink-300 decoration-dotted underline-offset-4 hover:bg-gold-50 focus-visible:outline-2 focus-visible:outline-gold-500 pointer-coarse:min-h-11"
             aria-label={`${t("overridePrice")} — ${line.description}`}
             onClick={() => onOverride(line)}
           >
@@ -347,16 +404,16 @@ function LineRow({
         ) : (
           <MoneyText value={line.unitPrice} currency={false} />
         )}
-      </td>
-      <td className="px-2 py-1.5 text-end font-medium text-ink-900">
+      </Td>
+      <Td numeric className="font-medium text-ink-900" label={t("total")}>
         <MoneyText value={line.lineTotal} currency={false} />
-      </td>
+      </Td>
       {internal ? (
-        <td className="px-2 py-1.5">
+        <Td full={editable} label={t("contractor")}>
           {editable && !line.isCustom && line.pricingMode !== "FIXED" ? (
             <NativeSelect
               aria-label={`${t("contractor")} — ${line.description}`}
-              className="h-9 min-w-36 text-sm"
+              className="h-9 ps-2 text-sm max-sm:h-11"
               value={line.contractorId ?? ""}
               onChange={(e) =>
                 mutate(() => updateLineAction({ lineId: line.id, contractorId: e.target.value || null }))
@@ -372,10 +429,10 @@ function LineRow({
           ) : (
             <span className="text-ink-500">{line.contractorName ?? "—"}</span>
           )}
-        </td>
+        </Td>
       ) : null}
-      <td className="px-2 py-1.5 text-end">
-        {editable ? (
+      {editable ? (
+        <Td corner>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="icon-sm" aria-label={`${tc("actions")} — ${line.description}`}>
@@ -407,18 +464,15 @@ function LineRow({
                 {t("duplicate")}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem
-                className="text-danger-600"
-                onSelect={() => mutate(() => deleteLineAction({ lineId: line.id, versionId: dto.version.id }))}
-              >
+              <DropdownMenuItem className="text-danger-600" onSelect={() => void remove()}>
                 <Trash2 aria-hidden />
                 {t("deleteLine")}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-        ) : null}
-      </td>
-    </tr>
+        </Td>
+      ) : null}
+    </Tr>
   );
 }
 
@@ -505,7 +559,7 @@ function AddLineRow({ sectionId }: { sectionId: string }) {
           <span className="text-sm text-ink-700">{t("bundleHint")}</span>
           <Button
             size="sm"
-            variant="gold"
+            variant="tonal"
             onClick={() =>
               mutate(
                 () => addBundleAction({ lineId: bundles.lineId, childItemIds: bundles.items.map((b) => b.itemId) }),
@@ -513,7 +567,8 @@ function AddLineRow({ sectionId }: { sectionId: string }) {
               )
             }
           >
-            {t("addBundle", { n: bundles.items.length })}: {bundles.items.map((b) => b.nameAr).join("، ")}
+            {t("addBundle", { n: bundles.items.length })}:{" "}
+            {bundles.items.map((b) => b.nameAr).join(tc("listSeparator"))}
           </Button>
           <Button size="sm" variant="ghost" onClick={() => setBundles(null)}>
             {tc("close")}
@@ -552,19 +607,19 @@ function NoteDialog({ line, onClose }: { line: EditorLine; onClose: () => void }
               onChange={(e) => setNote(e.target.value)}
             />
           </Field>
-          {materialsNote ? (
-            <Button type="button" variant="secondary" size="sm" onClick={() => setNote(materialsNote)}>
-              {t("materialsNote")}
-            </Button>
-          ) : null}
-          <div className="flex justify-between gap-2">
+          <div className="flex flex-wrap gap-2">
+            {materialsNote ? (
+              <Button type="button" variant="secondary" size="sm" onClick={() => setNote(materialsNote)}>
+                {t("materialsNote")}
+              </Button>
+            ) : null}
             {line.clientNote ? (
-              <Button type="button" variant="ghost" onClick={() => save(null)}>
+              <Button type="button" variant="ghost" size="sm" onClick={() => save(null)}>
                 {t("clearNote")}
               </Button>
-            ) : (
-              <span />
-            )}
+            ) : null}
+          </div>
+          <div className="flex justify-end gap-2">
             <Button type="submit" loading={pending}>
               {tc("save")}
             </Button>

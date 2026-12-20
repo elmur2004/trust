@@ -89,7 +89,10 @@ export const manualInvoiceAction = defineAction(
   z.object({
     projectId: zId,
     dueDate: zDate.nullish(),
-    lines: z.array(z.object({ description: z.string().max(300), qty: z.string().max(20), unitPrice: z.string().max(20) })).min(1).max(50),
+    lines: z
+      .array(z.object({ description: z.string().max(300), qty: z.string().max(20), unitPrice: z.string().max(20) }))
+      .min(1)
+      .max(50),
   }),
   async (ctx, i) => {
     const { createManualInvoice } = await import("./payments");
@@ -107,7 +110,13 @@ export const voidInvoiceAction = defineAction(z.object({ invoiceId: zId, reason 
 });
 
 export const lockPortalAction = defineAction(
-  z.object({ projectId: zId, invoiceId: zId, suggestionId: zId.nullish(), message: z.string().max(500).nullish(), postCard: z.boolean() }),
+  z.object({
+    projectId: zId,
+    invoiceId: zId,
+    suggestionId: zId.nullish(),
+    message: z.string().max(500).nullish(),
+    postCard: z.boolean(),
+  }),
   async (ctx, i) => {
     const { lockPortal } = await import("./lock");
     const r = await lockPortal(ctx, i);

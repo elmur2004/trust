@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
+import { DateText } from "@/components/trust/date-text";
 import { Card } from "@/components/ui/skeleton";
 import { LIST, scopedProjectWhere } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import { db } from "@/lib/db";
-import { addDays, asDbDate, todayCairo } from "@/lib/time";
+import { addDays, asDbDate, dateOnly, todayCairo } from "@/lib/time";
 import { FlagChips, ReportStatus } from "@/modules/reports/components/review";
 import { projectFor } from "@/modules/projects/cached";
 
@@ -32,8 +33,11 @@ export default async function ProjectReportsPage({ params }: { params: Promise<{
         <ul className="divide-y divide-ink-100">
           {rows.map((r) => (
             <li key={r.id} className="flex flex-wrap items-center gap-3 p-3">
-              <Link href={`/reports/${r.id}`} className="min-w-0 flex-1 font-medium text-ink-900 hover:underline">
-                <bdi dir="ltr">{r.workDate.toISOString().slice(0, 10)}</bdi> · {r.author.name}
+              <Link
+                href={`/reports/${r.id}`}
+                className="flex min-h-11 min-w-0 flex-1 basis-60 flex-wrap items-center gap-x-1 font-medium text-ink-900 hover:underline"
+              >
+                <DateText value={dateOnly(r.workDate)} weekday /> · {r.author.name}
               </Link>
               <FlagChips flags={r.flags} />
               <ReportStatus status={r.status} />

@@ -6,6 +6,40 @@ _Update at the end of every task._
 
 **All phases (0–9) done** (2026-11-29). Phase 9 — Dashboards, notifications, settings and hardening: done. Defaults applied without owner answers are in `docs/00-requirements.md` §5 (Phase 0–9 decisions — owner to confirm). Git on `main`, pushed to `origin` = `https://github.com/elmur2004/trust.git` (first commit 2026-11-29).
 
+## UI/UX overhaul of the whole product (done 2026-12-20)
+
+Every screen of the three shells was captured, measured and reworked on shared pieces; rules are in
+`design/DESIGN_SYSTEM.md` §5–§7 (6.1 shared pieces, 6.2 overlays). No schema change, no new dependency, no change to a
+business rule.
+
+- **Shared**:
+  - button hierarchy (one primary per task; `tonal`, `quiet-danger`);
+  - tables that become cards on phones or scroll with a pinned column; URL filters, month stepper, filtered-empty state;
+  - `useConfirm` instead of `window.confirm`; `MoreMenu`; `SelectionBar`; one date and one money format.
+- **Screens**: sign-in, dashboards, clients and client profile, estimates, catalog, project overview, store, team, change
+  orders, invoices, payroll run and payslip, month sheet, employee page, field app, client portal.
+- **Client portal home** now shows the latest approved photos, change orders waiting for the client, and the next payment.
+  The next payment skips a milestone that already has an issued invoice, so the same money is not listed twice.
+- **Found and fixed by the final checks**:
+  - closing a dialog lost the keyboard's place; "reduce motion" was ignored by dialogs;
+  - the save button of long forms was below the screen on phones;
+  - text ran out of cards at 320 px, and most pages scrolled sideways with the text at 200%.
+- **Checks** (production build, fresh seed):
+  - 138 captures (64 screens at 1440 px, 74 at 390 px): no sideways scroll, one `h1` each, no axe violation, no forced capitals;
+  - all 74 phone screens at 320 px: nothing overflows;
+  - 12 dialogs at 1440 and 360 px by keyboard: focus goes in, stays, and returns;
+  - unit 839/839, integration 167/167, PDF 5/5; typecheck, lint, web and worker builds clean;
+  - e2e 43/43 on a fresh seed (33 desktop, 10 mobile). `e2e/dialogs.spec.ts` is new. `payroll.field.mobile` skips itself
+    unless `payroll.spec` ran first on the same database, so it was run after the desktop suite.
+- **Reviews**: `rtl-ui-reviewer` (16 findings, all handled) and `authz-auditor` (no finding; its suggested tests were added),
+  both before the last round of dialog and narrow-screen fixes.
+- **Left**:
+  - with the text at 200% on a 390 px phone, six staff pages still scroll sideways by 4–43 px (project tasks, payroll
+    policy, custody account, employee, client, payslip);
+  - native date inputs follow the browser's language, not ours;
+  - not tried on a real iPhone/Android or with a screen reader;
+  - the project store list is long on phones in the demo, because the seed marks every material as low.
+
 ## Dokploy deploy (2026-11-30)
 
 - `docker-compose.dokploy.yml`: the whole stack as one Dokploy Compose service built from the repo (db → migrate →
@@ -387,6 +421,7 @@ Requirements, architecture, roadmap, module specs, screens, design system, Prism
    - a load check from a second machine;
    - a weekly verify that shows a good `BackupRun`.
 3. Watch the first CI run on GitHub and fix anything that only fails there.
+4. Try the new screens on a real iPhone and a real Android phone.
 
 ## Open questions for the owner
 

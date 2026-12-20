@@ -13,6 +13,7 @@ export const generateMetadata = titleFrom("projects", "title");
 const filter = z.object({
   q: z.string().max(100).optional(),
   status: z.enum(PROJECT_STATUSES).optional().catch(undefined),
+  from: z.string().max(64).optional().catch(undefined),
 });
 
 export default async function ProjectsPage({
@@ -32,7 +33,13 @@ export default async function ProjectsPage({
   return (
     <>
       <PageHeader title={t("title")} subtitle={t("subtitle")} />
-      <ProjectsList rows={rows} canCreate={canCreate} versions={versions} clients={clients} />
+      <ProjectsList
+        rows={rows}
+        canCreate={canCreate}
+        versions={versions}
+        clients={clients}
+        fromVersion={versions.some((v) => v.versionId === f.from) ? f.from : undefined}
+      />
     </>
   );
 }

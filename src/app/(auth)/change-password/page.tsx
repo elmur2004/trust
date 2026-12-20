@@ -2,10 +2,11 @@ import { redirect } from "next/navigation";
 import { getTranslations } from "next-intl/server";
 import { getCtx } from "@/lib/auth/session";
 import { homeFor } from "@/lib/auth/routing";
+import { titleFrom } from "@/lib/i18n/metadata";
 import { AuthCard } from "../auth-card";
 import { ChangePasswordForm } from "./change-password-form";
 
-export const metadata = { title: "تغيير كلمة المرور" };
+export const generateMetadata = titleFrom("auth.changePassword", "title");
 
 export default async function ChangePasswordPage() {
   const ctx = await getCtx();

@@ -1,9 +1,10 @@
 "use client";
 import { ArrowLeftRight, Check, ClipboardList, Plus, Undo2, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useLocale, useTranslations } from "next-intl";
-import { useCallback, useEffect, useState } from "react";
+import { useTranslations } from "next-intl";
+import { type CSSProperties, useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
+import { DateText } from "@/components/trust/date-text";
 import { EmptyState } from "@/components/trust/empty-state";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText, QtyText } from "@/components/trust/money-text";
@@ -55,6 +56,8 @@ export interface StoreTabProps {
   can: { move: boolean; adjust: boolean; transfer: boolean; request: boolean; money: boolean };
 }
 
+const isZero = (qty: string) => /^0(\.0+)?$/.test(qty);
+
 export function StoreTab(props: StoreTabProps) {
   const { projectId, rows, filter, can } = props;
   const t = useTranslations("stock");
@@ -85,7 +88,7 @@ export function StoreTab(props: StoreTabProps) {
               type="button"
               aria-pressed={filter === f}
               onClick={() => set({ filter: f, page: null })}
-              className="min-h-9 rounded-full border border-ink-200 px-3 text-sm text-ink-700 aria-pressed:border-ink-950 aria-pressed:bg-ink-950 aria-pressed:text-cream"
+              className="min-h-9 rounded-full border border-ink-200 px-3 text-sm text-ink-700 aria-pressed:border-ink-950 aria-pressed:bg-ink-950 aria-pressed:text-cream pointer-coarse:min-h-11"
             >
               {t(`filters.${f}`)}
             </button>
@@ -113,11 +116,11 @@ export function StoreTab(props: StoreTabProps) {
         </div>
       </div>
 
-      <Card className="overflow-hidden p-0 md:p-0">
+      <Card className="overflow-clip p-0 md:p-0">
         {rows.length === 0 ? (
           <EmptyState title={t("empty")} body={t("emptyBody")} />
         ) : (
-          <Table caption={t("title")}>
+          <Table stack caption={t("title")} style={{ "--stack-cols": 3 } as CSSProperties}>
             <THead>
               <tr>
                 <Th>{t("material")}</Th>
@@ -133,8 +136,8 @@ export function StoreTab(props: StoreTabProps) {
             <TBody>
               {rows.map((r) => (
                 <Tr key={r.materialId} data-testid={`stock-row-${r.materialId}`}>
-                  <Td>
-                    <span className="font-medium text-ink-900">{r.name}</span>
+                  <Td lead>
+                    <span className="font-medium text-ink-900">{r.name}</span>{" "}
                     <span className="ms-1 text-xs text-ink-500">{r.unit}</span>
                     {!r.inPlan ? (
                       <StatusChip tone="warning" className="ms-2">
@@ -142,7 +145,7 @@ export function StoreTab(props: StoreTabProps) {
                       </StatusChip>
                     ) : null}
                   </Td>
-                  <Td numeric>
+                  <Td numeric label={t("plan")}>
                     {r.revised ? <QtyText value={r.revised} /> : "—"}
                     {r.planned && r.revised && r.planned !== r.revised ? (
                       <span className="block text-xs text-ink-500">
@@ -153,20 +156,21 @@ export function StoreTab(props: StoreTabProps) {
                       </span>
                     ) : null}
                   </Td>
-                  <Td numeric>
+                  <Td numeric label={t("received")}>
                     <QtyText value={r.received} />
                   </Td>
-                  <Td numeric>
+                  {/* on a phone the empty counters and what the bar already says are left out: 30 materials stay scannable */}
+                  <Td numeric label={t("issued")} wideOnly={isZero(r.issued)}>
                     <QtyText value={r.issued} />
                   </Td>
-                  <Td numeric>
+                  <Td numeric label={t("returned")} wideOnly={isZero(r.returned)}>
                     <QtyText value={r.returned} />
                   </Td>
-                  <Td numeric className={r.low ? "text-warning-700" : undefined}>
+                  <Td numeric className={r.low ? "text-warning-700" : undefined} label={t("onHand")}>
                     <QtyText value={r.onHand} />
                     {r.low ? <span className="block text-xs">{t("filters.low")}</span> : null}
                   </Td>
-                  <Td className="min-w-32">
+                  <Td className="min-w-32" full>
                     <PlanBar
                       percent={r.percent}
                       label={t("barLabel", {
@@ -176,7 +180,7 @@ export function StoreTab(props: StoreTabProps) {
                       })}
                     />
                   </Td>
-                  <Td numeric>
+                  <Td numeric label={t("variance")} wideOnly={!r.over} full>
                     {r.over ? (
                       <span className="text-danger-600">
                         {t("overText", { qty: formatQty(r.variance ?? r.received) })}
@@ -374,7 +378,7 @@ function ConfirmTransferDialog({
               {tc("cancel")}
             </Button>
             <Button loading={busy} onClick={go} disabled={!!overQty && reason.trim().length < 3}>
-              {tc("confirm")}
+              {t("confirm")}
             </Button>
           </div>
         </div>
@@ -408,7 +412,7 @@ function Requests({ rows }: { rows: StoreTabProps["requests"] }) {
               <ul className="mt-1 text-sm text-ink-700">
                 {r.lines.map((l, i) => (
                   <li key={i}>
-                    {l.material} · <QtyText value={l.qty} unit={l.unit} />
+                    {l.material} · <QtyText value={l.qty} unit={l.unit} />{" "}
                     {l.overPlan ? <span className="ms-2 text-xs text-warning-700">{t("overPlanLine")}</span> : null}
                   </li>
                 ))}
@@ -424,19 +428,13 @@ function Requests({ rows }: { rows: StoreTabProps["requests"] }) {
 function History({ history, pageNo, can, onReverse }: StoreTabProps & { onReverse: (r: MovementRow) => void }) {
   const t = useTranslations("stock");
   const tc = useTranslations("common");
-  const locale = useLocale();
-  const df = new Intl.DateTimeFormat(locale === "en" ? "en-GB" : "ar-EG-u-nu-latn", {
-    dateStyle: "short",
-    timeStyle: "short",
-    timeZone: "Africa/Cairo",
-  });
   return (
-    <Card className="overflow-hidden p-0 md:p-0">
-      <h2 className="px-5 pt-4 font-medium text-ink-900">{t("history")}</h2>
+    <Card className="overflow-clip p-0 md:p-0">
+      <h2 className="px-4 pt-4 pb-3 font-medium text-ink-900">{t("history")}</h2>
       {history.rows.length === 0 ? (
         <EmptyState title={t("historyEmpty")} />
       ) : (
-        <Table caption={t("history")}>
+        <Table stack caption={t("history")}>
           <THead>
             <tr>
               <Th>{t("when")}</Th>
@@ -454,8 +452,10 @@ function History({ history, pageNo, can, onReverse }: StoreTabProps & { onRevers
           <TBody>
             {history.rows.map((m) => (
               <Tr key={m.id}>
-                <Td className="text-xs whitespace-nowrap tabular">{df.format(new Date(m.occurredAt))}</Td>
-                <Td>
+                <Td className="whitespace-nowrap tabular" label={t("when")}>
+                  <DateText value={m.occurredAt} />
+                </Td>
+                <Td label={t("type")}>
                   <span className="block">{t(`types.${m.type}`)}</span>
                   {m.reversesType ? <span className="text-xs text-ink-500">{t(`types.${m.reversesType}`)}</span> : null}
                   {m.status !== "POSTED" ? <MovementStatusChip status={m.status} /> : null}
@@ -465,16 +465,24 @@ function History({ history, pageNo, can, onReverse }: StoreTabProps & { onRevers
                     </StatusChip>
                   ) : null}
                 </Td>
-                <Td>{m.material}</Td>
-                <Td numeric>
+                <Td className="text-ink-900" lead>
+                  {m.material}
+                </Td>
+                <Td numeric label={t("qty")}>
                   <QtyText value={m.qty} unit={m.unit} />
                 </Td>
-                <Td className="text-sm">
+                <Td className="text-sm" label={t("party")}>
                   {m.party ?? m.otherSite ?? m.reason ?? "—"}
                   {m.variance ? <span className="block text-xs text-warning-700">{m.variance.reason}</span> : null}
                 </Td>
-                <Td className="text-sm">{m.by}</Td>
-                {can.money ? <Td numeric>{m.totalCost ? <MoneyText value={m.totalCost} /> : "—"}</Td> : null}
+                <Td className="text-sm" label={t("by")}>
+                  {m.by}
+                </Td>
+                {can.money ? (
+                  <Td numeric label={t("cost")}>
+                    {m.totalCost ? <MoneyText value={m.totalCost} /> : "—"}
+                  </Td>
+                ) : null}
                 <Td>
                   {m.canReverse ? (
                     <Button
@@ -585,7 +593,7 @@ function ReasonDialog({
               {tc("cancel")}
             </Button>
             <Button type="submit" loading={busy}>
-              {tc("confirm")}
+              {title}
             </Button>
           </div>
         </form>

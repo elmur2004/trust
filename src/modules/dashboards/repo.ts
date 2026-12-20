@@ -317,9 +317,7 @@ export async function accountantBoard(ctx: Ctx) {
       client: i.client.name,
     })),
     dueCount: dueAll.length,
-    dueTotal: round2(
-      sum(dueAll.map((i) => invoiceOpenAmount(i.total.toString(), i.paidAmount.toString()))),
-    ).toFixed(2),
+    dueTotal: round2(sum(dueAll.map((i) => invoiceOpenAmount(i.total.toString(), i.paidAmount.toString())))).toFixed(2),
     overdue: {
       count: overdue.length,
       open: round2(sum(overdue.map((i) => invoiceOpenAmount(i.total.toString(), i.paidAmount.toString())))).toFixed(2),

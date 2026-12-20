@@ -1,13 +1,16 @@
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
+import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
+import { DateText } from "@/components/trust/date-text";
 import { MoneyText } from "@/components/trust/money-text";
 import { PageHeader } from "@/components/trust/page-header";
 import { Card } from "@/components/ui/skeleton";
 import { can } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
-import { cairoDmy } from "@/lib/time";
 import { CustodySheet } from "@/modules/custody/components/staff-custody";
 import { custodyAccountSheet } from "@/modules/custody/repo";
+
+const SETTLEMENT_COLUMNS = ["opening", "advances", "spends", "returns", "closing"] as const;
 
 export default async function CustodyAccountPage({ params }: { params: Promise<{ employeeId: string }> }) {
   const ctx = await requirePermission("custody.view");
@@ -19,7 +22,7 @@ export default async function CustodyAccountPage({ params }: { params: Promise<{
       <PageHeader
         title={s.employee.fullName}
         subtitle={
-          <Link href="/custody" className="hover:underline">
+          <Link href="/custody" className="tap-area hover:underline">
             {t("title")}
           </Link>
         }
@@ -32,35 +35,39 @@ export default async function CustodyAccountPage({ params }: { params: Promise<{
         canSettle={can(ctx, "custody.settle")}
       />
       {s.settlements.length ? (
-        <Card className="mt-6 space-y-2 overflow-x-auto">
-          <h2 className="font-display text-lg text-ink-900">{t("settlements")}</h2>
-          <table className="w-full text-sm">
-            <caption className="sr-only">{t("settlements")}</caption>
-            <thead>
-              <tr className="text-ink-500">
-                <th className="py-2 text-start font-medium">{t("date")}</th>
-                <th className="py-2 text-end font-medium">{t("opening")}</th>
-                <th className="py-2 text-end font-medium">{t("advances")}</th>
-                <th className="py-2 text-end font-medium">{t("spends")}</th>
-                <th className="py-2 text-end font-medium">{t("returns")}</th>
-                <th className="py-2 text-end font-medium">{t("closing")}</th>
+        <Card className="mt-6 overflow-clip p-0 md:p-0">
+          <h2 className="px-5 py-4 font-display text-lg text-ink-900">{t("settlements")}</h2>
+          <Table stack caption={t("settlements")}>
+            <THead>
+              <tr>
+                <Th>{t("date")}</Th>
+                {SETTLEMENT_COLUMNS.map((k) => (
+                  <Th key={k} numeric>
+                    {t(k)}
+                  </Th>
+                ))}
               </tr>
-            </thead>
-            <tbody>
+            </THead>
+            <TBody>
               {s.settlements.map((x) => (
-                <tr key={x.id} className="border-t border-ink-100">
-                  <td className="py-2">
-                    <bdi dir="ltr">{cairoDmy(x.at)}</bdi>
-                  </td>
-                  {[x.opening, x.advances, x.spends, x.returns, x.closing].map((v, k) => (
-                    <td key={k} className="py-2 text-end">
-                      <MoneyText value={v} />
-                    </td>
+                <Tr key={x.id}>
+                  <Td lead className="font-medium text-ink-900">
+                    <DateText value={x.at} />
+                  </Td>
+                  {SETTLEMENT_COLUMNS.map((k) => (
+                    <Td
+                      key={k}
+                      numeric
+                      label={t(k)}
+                      className={k === "closing" ? "font-medium text-ink-900" : undefined}
+                    >
+                      <MoneyText value={x[k]} />
+                    </Td>
                   ))}
-                </tr>
+                </Tr>
               ))}
-            </tbody>
-          </table>
+            </TBody>
+          </Table>
         </Card>
       ) : null}
     </>

@@ -2,13 +2,14 @@
 import { Plus } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { DateText } from "@/components/trust/date-text";
 import { EmptyState } from "@/components/trust/empty-state";
 import { InlineError } from "@/components/trust/inline-error";
-import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
-import { SearchBox, SelectFilter } from "@/components/trust/url-filters";
+import { RowLink, Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
+import { SearchBox, SelectFilter, FilterBar, ListEmpty } from "@/components/trust/url-filters";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Field, Input, NativeSelect } from "@/components/ui/input";
@@ -26,24 +27,31 @@ export function ProjectsList({
   canCreate,
   versions,
   clients,
+  fromVersion,
 }: {
   rows: ProjectListItem[];
   canCreate: boolean;
   versions: VersionOption[];
   clients: ClientOption[];
+  /** Coming from an accepted estimate: open the dialog with it already chosen. */
+  fromVersion?: string;
 }) {
   const t = useTranslations("projects");
   const ts = useTranslations("projectStatus");
-  const locale = useLocale();
-  const [open, setOpen] = useState(false);
-  const df = new Intl.DateTimeFormat(locale === "en" ? "en-GB" : "ar-EG-u-nu-latn", {
-    dateStyle: "medium",
-    timeZone: "UTC",
-  });
+  const [open, setOpen] = useState(!!fromVersion);
   return (
     <>
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <SearchBox placeholder={t("search")} />
+      <FilterBar
+        search={<SearchBox placeholder={t("search")} />}
+        action={
+          canCreate ? (
+            <Button onClick={() => setOpen(true)}>
+              <Plus aria-hidden />
+              {t("new")}
+            </Button>
+          ) : null
+        }
+      >
         <SelectFilter
           param="status"
           label={t("statusLabel")}
@@ -53,21 +61,16 @@ export function ProjectsList({
             label: ts(s),
           }))}
         />
-        {canCreate ? (
-          <Button className="ms-auto" onClick={() => setOpen(true)}>
-            <Plus aria-hidden />
-            {t("new")}
-          </Button>
-        ) : null}
-      </div>
-      <Card className="overflow-hidden p-0 md:p-0">
+      </FilterBar>
+      <Card className="overflow-clip p-0 md:p-0">
         {rows.length === 0 ? (
-          <EmptyState title={t("empty")} body={t("emptyBody")} />
+          <ListEmpty>
+            <EmptyState title={t("empty")} body={t("emptyBody")} />
+          </ListEmpty>
         ) : (
-          <Table caption={t("title")}>
+          <Table stack caption={t("title")}>
             <THead>
               <tr>
-                <Th>{t("code")}</Th>
                 <Th>{t("name")}</Th>
                 <Th>{t("client")}</Th>
                 <Th>{t("region")}</Th>
@@ -78,29 +81,37 @@ export function ProjectsList({
             <TBody>
               {rows.map((p) => (
                 <Tr key={p.id}>
-                  <Td>
-                    <Link href={`/projects/${p.id}`} className="font-medium text-ink-900 hover:underline">
-                      <bdi dir="ltr">{p.code}</bdi>
-                    </Link>
-                  </Td>
-                  <Td>
-                    <Link href={`/projects/${p.id}`} className="hover:underline">
+                  <Td lead>
+                    <RowLink href={`/projects/${p.id}`}>
                       {p.name}
-                    </Link>
+                      <span className="block text-xs font-normal text-ink-500">
+                        <bdi dir="ltr">{p.code}</bdi>
+                      </span>
+                    </RowLink>
                   </Td>
-                  <Td>{p.clientName}</Td>
-                  <Td>{p.regionName ?? "—"}</Td>
-                  <Td>
+                  <Td label={t("client")}>{p.clientName}</Td>
+                  <Td label={t("region")}>{p.regionName ?? "—"}</Td>
+                  <Td side>
                     <ProjectStatusChip status={p.status} />
                   </Td>
-                  <Td className="tabular">{p.plannedEndDate ? df.format(new Date(p.plannedEndDate)) : "—"}</Td>
+                  <Td className="tabular" label={t("plannedEndDate")}>
+                    <DateText value={p.plannedEndDate} />
+                  </Td>
                 </Tr>
               ))}
             </TBody>
           </Table>
         )}
       </Card>
-      {canCreate ? <NewProjectDialog open={open} onOpenChange={setOpen} versions={versions} clients={clients} /> : null}
+      {canCreate ? (
+        <NewProjectDialog
+          open={open}
+          onOpenChange={setOpen}
+          versions={versions}
+          clients={clients}
+          initialVersion={fromVersion ?? ""}
+        />
+      ) : null}
     </>
   );
 }
@@ -110,18 +121,20 @@ function NewProjectDialog({
   onOpenChange,
   versions,
   clients,
+  initialVersion,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
   versions: VersionOption[];
   clients: ClientOption[];
+  initialVersion: string;
 }) {
   const t = useTranslations("projects");
   const tc = useTranslations("common");
   const router = useRouter();
   const { run, pending, error, setError } = useActionRunner();
   const [mode, setMode] = useState<"estimate" | "manual">(versions.length ? "estimate" : "manual");
-  const [versionId, setVersionId] = useState("");
+  const [versionId, setVersionId] = useState(initialVersion);
   const [clientId, setClientId] = useState("");
   const [name, setName] = useState("");
 

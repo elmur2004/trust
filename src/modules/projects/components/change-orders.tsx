@@ -2,13 +2,16 @@
 import { Plus, Send, Trash2, Undo2, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { MoreMenu } from "@/components/trust/more-menu";
+import { useConfirm } from "@/components/trust/confirm";
+import { DateText } from "@/components/trust/date-text";
 import { EmptyState } from "@/components/trust/empty-state";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText, QtyText } from "@/components/trust/money-text";
-import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
+import { RowLink, Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { Button } from "@/components/ui/button";
 import { Combobox, type ComboOption } from "@/components/ui/combobox";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -43,18 +46,13 @@ export function ChangeOrdersList({
   const t = useTranslations("changeOrders");
   const tc = useTranslations("common");
   const router = useRouter();
-  const locale = useLocale();
   const { run, pending, error } = useActionRunner();
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [reason, setReason] = useState("");
-  const df = new Intl.DateTimeFormat(locale === "en" ? "en-GB" : "ar-EG-u-nu-latn", {
-    dateStyle: "medium",
-    timeZone: "Africa/Cairo",
-  });
   return (
     <>
-      <div className="mb-4 flex items-center justify-between gap-2">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-medium text-ink-900">{t("title")}</h2>
         {canManage && !closed ? (
           <Button onClick={() => setOpen(true)}>
@@ -63,11 +61,11 @@ export function ChangeOrdersList({
           </Button>
         ) : null}
       </div>
-      <Card className="overflow-hidden p-0 md:p-0">
+      <Card className="overflow-clip p-0 md:p-0">
         {rows.length === 0 ? (
           <EmptyState title={t("empty")} body={t("emptyBody")} />
         ) : (
-          <Table caption={t("title")}>
+          <Table stack caption={t("title")}>
             <THead>
               <tr>
                 <Th>{t("number")}</Th>
@@ -80,17 +78,19 @@ export function ChangeOrdersList({
             <TBody>
               {rows.map((r) => (
                 <Tr key={r.id}>
-                  <Td>
-                    <Link href={`/projects/${projectId}/change-orders/${r.id}`} className="font-medium hover:underline">
+                  <Td lead>
+                    <RowLink href={`/projects/${projectId}/change-orders/${r.id}`}>
                       <bdi dir="ltr">{r.number}</bdi>
-                    </Link>
+                    </RowLink>
                   </Td>
-                  <Td>{r.title}</Td>
-                  <Td className="tabular">{df.format(new Date(r.createdAt))}</Td>
-                  <Td>
+                  <Td label={t("titleLabel")}>{r.title}</Td>
+                  <Td className="tabular" label={tc("date")}>
+                    <DateText value={r.createdAt} />
+                  </Td>
+                  <Td label={t("statusLabel")}>
                     <ChangeOrderStatusChip status={r.status} />
                   </Td>
-                  <Td numeric>
+                  <Td numeric label={t("total")}>
                     <MoneyText value={r.total} />
                   </Td>
                 </Tr>
@@ -165,6 +165,7 @@ export function ChangeOrderEditor({
   const { run, pending } = useActionRunner();
   const [adding, setAdding] = useState(false);
   const [deciding, setDeciding] = useState(false);
+  const [ask, confirmDialog] = useConfirm();
   const draft = co.status === "DRAFT" && co.canEdit;
   const step = (s: "submit" | "withdraw" | "cancel" | "delete", msg?: string) =>
     run(
@@ -181,7 +182,7 @@ export function ChangeOrderEditor({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-sm text-ink-500">
-            <Link href={`/projects/${co.projectId}/change-orders`} className="hover:underline">
+            <Link href={`/projects/${co.projectId}/change-orders`} className="tap-area hover:underline">
               {t("back")}
             </Link>
           </p>
@@ -197,14 +198,6 @@ export function ChangeOrderEditor({
             {draft ? (
               <>
                 <Button
-                  variant="secondary"
-                  onClick={() => window.confirm(t("deleteConfirm")) && step("delete")}
-                  loading={pending}
-                >
-                  <Trash2 aria-hidden />
-                  {t("delete")}
-                </Button>
-                <Button
                   onClick={() => step("submit", t("submitted"))}
                   loading={pending}
                   disabled={co.lines.length === 0}
@@ -212,6 +205,23 @@ export function ChangeOrderEditor({
                   <Send aria-hidden className="rtl:-scale-x-100" />
                   {t("submit")}
                 </Button>
+                <MoreMenu
+                  items={[
+                    {
+                      label: t("delete"),
+                      icon: <Trash2 aria-hidden />,
+                      danger: true,
+                      onSelect: async () => {
+                        const ok = await ask({
+                          title: t("deleteConfirm", { number: co.number }),
+                          action: t("delete"),
+                          danger: true,
+                        });
+                        if (ok) step("delete");
+                      },
+                    },
+                  ]}
+                />
               </>
             ) : null}
             {co.status === "PENDING_CLIENT" ? (
@@ -220,30 +230,39 @@ export function ChangeOrderEditor({
                   <Undo2 aria-hidden className="rtl:-scale-x-100" />
                   {t("withdraw")}
                 </Button>
-                <Button
-                  variant="secondary"
-                  onClick={() => window.confirm(t("cancelConfirm")) && step("cancel")}
-                  loading={pending}
-                >
-                  <X aria-hidden />
-                  {t("cancel")}
-                </Button>
-                <Button variant="gold" onClick={() => setDeciding(true)}>
-                  {t("decision")}
-                </Button>
+                <Button onClick={() => setDeciding(true)}>{t("decision")}</Button>
+                <MoreMenu
+                  items={[
+                    {
+                      label: t("cancel"),
+                      icon: <X aria-hidden />,
+                      danger: true,
+                      onSelect: async () => {
+                        const ok = await ask({
+                          title: t("cancelConfirm", { number: co.number }),
+                          body: t("cancelConfirmBody"),
+                          action: t("cancel"),
+                          danger: true,
+                        });
+                        if (ok) step("cancel");
+                      },
+                    },
+                  ]}
+                />
               </>
             ) : null}
           </div>
         ) : null}
       </div>
 
+      {confirmDialog}
       {draft ? <HeaderForm co={co} /> : null}
 
-      <Card className="overflow-hidden p-0 md:p-0">
-        <div className="flex items-center justify-between px-5 pt-4">
+      <Card className="overflow-clip p-0 md:p-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
           <h3 className="font-medium text-ink-900">{t("lines")}</h3>
           {draft ? (
-            <Button size="sm" onClick={() => setAdding(true)}>
+            <Button size="sm" variant="secondary" onClick={() => setAdding(true)}>
               <Plus aria-hidden />
               {t("addLine")}
             </Button>
@@ -252,7 +271,7 @@ export function ChangeOrderEditor({
         {co.lines.length === 0 ? (
           <EmptyState title={t("emptyLines")} />
         ) : (
-          <Table caption={t("lines")}>
+          <Table stack caption={t("lines")}>
             <THead>
               <tr>
                 <Th>{t("description")}</Th>
@@ -270,15 +289,17 @@ export function ChangeOrderEditor({
             <TBody>
               {co.lines.map((l) => (
                 <Tr key={l.id}>
-                  <Td>{l.descriptionAr}</Td>
-                  <Td className="text-sm text-ink-500">{t(`sources.${l.source}`)}</Td>
-                  <Td numeric>
+                  <Td lead>{l.descriptionAr}</Td>
+                  <Td className="text-sm text-ink-500" label={t("source")}>
+                    {t(`sources.${l.source}`)}
+                  </Td>
+                  <Td numeric label={t("qtyDelta")}>
                     <QtyText value={l.qtyDelta} unit={l.unit} />
                   </Td>
-                  <Td numeric className="tabular">
+                  <Td numeric className="tabular" label={t("unitPrice")}>
                     <bdi dir="ltr">{formatRate(l.unitPrice)}</bdi>
                   </Td>
-                  <Td numeric>
+                  <Td numeric label={t("lineTotal")}>
                     <MoneyText value={l.lineTotal} />
                   </Td>
                   {draft ? (
@@ -643,7 +664,7 @@ function DecisionDialog({ co, onClose }: { co: ChangeOrderDto; onClose: () => vo
               {tc("cancel")}
             </Button>
             <Button type="submit" loading={pending}>
-              {tc("confirm")}
+              {decision === "REJECTED" ? tc("recordRejected") : tc("recordAccepted")}
             </Button>
           </div>
         </form>

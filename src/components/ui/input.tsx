@@ -2,7 +2,7 @@ import type { ComponentProps } from "react";
 import { cn } from "@/lib/utils";
 
 export const controlClass =
-  "block w-full rounded-control border border-ink-200 bg-surface px-4 text-ink-900 placeholder:text-ink-400 transition-colors hover:border-ink-300 focus-visible:border-gold-500 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-gold-500 disabled:cursor-not-allowed disabled:bg-ink-100 disabled:text-ink-500 aria-invalid:border-danger-600";
+  "block w-full rounded-control border border-ink-200 bg-surface px-4 text-ink-900 placeholder:text-ink-500 transition-colors hover:border-ink-300 focus-visible:border-gold-500 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-gold-500 disabled:cursor-not-allowed disabled:bg-ink-100 disabled:text-ink-500 aria-invalid:border-danger-600";
 
 export function Input({ className, ...props }: ComponentProps<"input">) {
   return <input className={cn(controlClass, "h-11", className)} {...props} />;
@@ -13,7 +13,7 @@ export function Textarea({ className, ...props }: ComponentProps<"textarea">) {
 }
 
 export function NativeSelect({ className, ...props }: ComponentProps<"select">) {
-  return <select className={cn(controlClass, "h-11 appearance-auto pe-3", className)} {...props} />;
+  return <select className={cn(controlClass, "h-11 select-chevron", className)} {...props} />;
 }
 
 export function Label({ className, ...props }: ComponentProps<"label">) {
@@ -45,7 +45,7 @@ export function Field({
           {error}
         </p>
       ) : hint ? (
-        <p id={`${id}-hint`} className="text-xs text-ink-500">
+        <p id={`${id}-hint`} className="text-xs leading-5 text-ink-500">
           {hint}
         </p>
       ) : null}

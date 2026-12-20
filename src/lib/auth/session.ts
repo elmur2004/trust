@@ -62,7 +62,10 @@ export const getCtx = cache(async (): Promise<SessionCtx | null> => {
   // Same rule as scopedProjectWhere: a client only gets memberships on projects their Client owns.
   const memberships = isScoped(role)
     ? await db.projectMember.findMany({
-        where: { userId: s.user.id, ...(role === "CLIENT" ? { project: { clientId: client?.id ?? "__no_client__" } } : {}) },
+        where: {
+          userId: s.user.id,
+          ...(role === "CLIENT" ? { project: { clientId: client?.id ?? "__no_client__" } } : {}),
+        },
         select: { projectId: true },
       })
     : [];

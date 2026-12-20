@@ -1,15 +1,17 @@
 "use client";
-import { CalendarPlus, CheckCircle2, FilePlus2, Pencil, StickyNote, XCircle } from "lucide-react";
+import { BellRing, Calculator, CalendarPlus, CheckCircle2, FilePlus2, Pencil, StickyNote, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { MoreMenu } from "@/components/trust/more-menu";
+import { DateText } from "@/components/trust/date-text";
 import { EmptyState } from "@/components/trust/empty-state";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
 import { StatusChip } from "@/components/trust/status-chip";
-import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
+import { RowLink, Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -57,16 +59,10 @@ export function ClientProfileScreen({
 }) {
   const t = useTranslations("crm");
   const tc = useTranslations("common");
-  const locale = useLocale();
   const router = useRouter();
   const [edit, setEdit] = useState(false);
   const [dlg, setDlg] = useState<Dlg>(null);
   const { run, pending } = useActionRunner();
-  const dt = new Intl.DateTimeFormat(locale === "en" ? "en-GB" : "ar-EG-u-nu-latn", {
-    dateStyle: "medium",
-    timeStyle: "short",
-    timeZone: "Africa/Cairo",
-  });
   const c = p.client;
 
   return (
@@ -74,7 +70,7 @@ export function ClientProfileScreen({
       <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
           <p className="text-sm text-ink-500">
-            <Link href="/clients" className="hover:underline">
+            <Link href="/clients" className="tap-area hover:underline">
               {t("title")}
             </Link>{" "}
             / <bdi dir="ltr">{c.code}</bdi>
@@ -92,20 +88,18 @@ export function ClientProfileScreen({
               className={`mt-2 text-sm ${c.nextActionAt && new Date(c.nextActionAt) < new Date() ? "text-danger-600" : "text-ink-700"}`}
             >
               {t("fields.nextAction")}: {c.nextAction}
-              {c.nextActionAt ? <span className="tabular"> · {dt.format(new Date(c.nextActionAt))}</span> : null}
+              {c.nextActionAt ? (
+                <>
+                  {" "}
+                  · <DateText value={c.nextActionAt} time />
+                </>
+              ) : null}
             </p>
           ) : null}
         </div>
         <div className="flex flex-wrap gap-2">
           {canManage ? (
             <>
-              <Button variant="secondary" onClick={() => setEdit(true)}>
-                <Pencil aria-hidden />
-                {tc("edit")}
-              </Button>
-              <Button variant="secondary" onClick={() => setDlg({ kind: "next" })}>
-                {t("nextAction")}
-              </Button>
               <Button variant="secondary" onClick={() => setDlg({ kind: "note" })}>
                 <StickyNote aria-hidden />
                 {t("addNote")}
@@ -115,6 +109,14 @@ export function ClientProfileScreen({
                 {t("scheduleVisit")}
               </Button>
             </>
+          ) : null}
+          {canManage ? (
+            <Button variant="secondary" asChild>
+              <Link href={`/estimates?new=1&client=${c.id}`}>
+                <Calculator aria-hidden />
+                {t("newEstimate")}
+              </Link>
+            </Button>
           ) : null}
           {canQuote ? (
             <Button
@@ -131,9 +133,12 @@ export function ClientProfileScreen({
             </Button>
           ) : null}
           {canManage ? (
-            <Button variant="gold" asChild>
-              <Link href={`/estimates?new=1&client=${c.id}`}>{t("newEstimate")}</Link>
-            </Button>
+            <MoreMenu
+              items={[
+                { label: t("editClient"), icon: <Pencil aria-hidden />, onSelect: () => setEdit(true) },
+                { label: t("nextAction"), icon: <BellRing aria-hidden />, onSelect: () => setDlg({ kind: "next" }) },
+              ]}
+            />
           ) : null}
         </div>
       </header>
@@ -177,8 +182,8 @@ export function ClientProfileScreen({
                     {a.body && a.type !== "stage_change" ? (
                       <p className="text-sm whitespace-pre-line text-ink-700">{a.body}</p>
                     ) : null}
-                    <p className="text-xs text-ink-400 tabular">
-                      {dt.format(new Date(a.at))}
+                    <p className="text-xs text-ink-500 tabular">
+                      <DateText value={a.at} time />
                       {a.actorName ? ` · ${a.actorName}` : ""}
                     </p>
                   </li>
@@ -188,11 +193,11 @@ export function ClientProfileScreen({
           </Card>
         </TabsContent>
         <TabsContent value="visits">
-          <Card className="overflow-hidden p-0 md:p-0">
+          <Card className="overflow-clip p-0 md:p-0">
             {p.visits.length === 0 ? (
               <EmptyState title={t("noVisits")} />
             ) : (
-              <Table>
+              <Table stack caption={t("tabs.visits")}>
                 <THead>
                   <tr>
                     <Th>{tc("date")}</Th>
@@ -208,23 +213,27 @@ export function ClientProfileScreen({
                 <TBody>
                   {p.visits.map((v) => (
                     <Tr key={v.id}>
-                      <Td className="tabular">{dt.format(new Date(v.scheduledAt))}</Td>
-                      <Td>{v.engineerName ?? "—"}</Td>
-                      <Td>{v.isPaid ? t("visit.paidYes") : t("visit.free")}</Td>
-                      <Td>
+                      <Td className="text-ink-900 tabular" lead>
+                        <DateText value={v.scheduledAt} time />
+                      </Td>
+                      <Td label={t("visit.engineer")}>{v.engineerName ?? "—"}</Td>
+                      <Td label={t("visit.paid")}>{v.isPaid ? t("visit.paidYes") : t("visit.free")}</Td>
+                      <Td side>
                         <StatusChip
                           tone={v.status === "DONE" ? "success" : v.status === "CANCELLED" ? "neutral" : "info"}
                         >
                           {t(`visit.statuses.${v.status}`)}
                         </StatusChip>
                       </Td>
-                      <Td className="text-ink-500">{v.outcome ?? v.cancelReason ?? "—"}</Td>
-                      <Td className="text-end whitespace-nowrap">
+                      <Td className="text-ink-500" label={t("visit.outcome")} full>
+                        {v.outcome ?? v.cancelReason ?? "—"}
+                      </Td>
+                      <Td className="space-x-1 whitespace-nowrap md:text-end">
                         {canManage && v.status === "SCHEDULED" ? (
                           <>
                             <Button
                               size="sm"
-                              variant="secondary"
+                              variant="tonal"
                               onClick={() => setDlg({ kind: "complete", visitId: v.id })}
                             >
                               <CheckCircle2 aria-hidden />
@@ -243,6 +252,7 @@ export function ClientProfileScreen({
                         {canQuote && v.isPaid && !v.quotationId && v.status !== "CANCELLED" ? (
                           <Button
                             size="sm"
+                            variant="tonal"
                             onClick={() =>
                               run(
                                 () => createQuotationAction({ clientId: c.id, fromVisitId: v.id, serviceIds: [] }),
@@ -254,7 +264,10 @@ export function ClientProfileScreen({
                           </Button>
                         ) : null}
                         {v.quotationId ? (
-                          <Link href={`/quotations/${v.quotationId}`} className="text-sm text-gold-700 underline">
+                          <Link
+                            href={`/quotations/${v.quotationId}`}
+                            className="text-sm text-ink-900 underline decoration-ink-300 underline-offset-4 hover:decoration-ink-900"
+                          >
                             {t("visit.openQuotation")}
                           </Link>
                         ) : null}
@@ -334,28 +347,28 @@ function DocTable({
 }) {
   const tc = useTranslations("common");
   return (
-    <Card className="overflow-hidden p-0 md:p-0">
+    <Card className="overflow-clip p-0 md:p-0">
       {rows.length === 0 ? (
         <EmptyState title={empty} />
       ) : (
-        <Table>
+        <Table stack caption={empty}>
           <THead>
             <tr>
               <Th>{tc("name")}</Th>
-              <Th>{tc("details")}</Th>
+              <Th>{tc("status")}</Th>
               <Th numeric>{tc("total")}</Th>
             </tr>
           </THead>
           <TBody>
             {rows.map((r) => (
               <Tr key={r.id}>
-                <Td>
-                  <Link href={r.href} className="font-medium text-ink-900 hover:underline">
+                <Td lead>
+                  <RowLink href={r.href}>
                     <bdi>{r.number}</bdi>
-                  </Link>
+                  </RowLink>
                 </Td>
-                <Td>{r.status}</Td>
-                <Td numeric>
+                <Td side>{r.status}</Td>
+                <Td numeric label={tc("total")}>
                   <MoneyText value={r.total} />
                 </Td>
               </Tr>

@@ -55,7 +55,7 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
                   </Link>
                   <p className="text-xs text-ink-500">
                     <bdi dir="ltr">{s.code}</bdi>
-                    {s.engineers.length ? ` · ${s.engineers.map((e) => e.name).join("، ")}` : ""}
+                    {s.engineers.length ? ` · ${s.engineers.map((e) => e.name).join(tc("listSeparator"))}` : ""}
                   </p>
                 </div>
                 {canAssign ? (

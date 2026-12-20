@@ -43,7 +43,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
         </Link>
         <span className="px-2 py-2 text-ink-500">{t("reviewed", { n: q.counts.reviewed })}</span>
       </nav>
-      <Card className="overflow-hidden p-0 md:p-0">
+      <Card className="overflow-clip p-0 md:p-0">
         <ReviewQueue rows={q.rows} canReview={can(ctx, "report.review")} />
       </Card>
     </>

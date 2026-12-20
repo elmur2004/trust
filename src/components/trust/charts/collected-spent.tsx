@@ -6,6 +6,7 @@
  */
 import { useTranslations } from "next-intl";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { DateText } from "@/components/trust/date-text";
 import { MoneyText } from "@/components/trust/money-text";
 import { formatEGP } from "@/lib/money";
 
@@ -30,7 +31,7 @@ export function CollectedSpentChart({ data }: { data: { month: string; collected
       <figcaption className="font-display text-lg text-ink-900">{t("title")}</figcaption>
       <div dir="ltr" className="h-64 w-full" aria-hidden>
         <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={points} margin={{ top: 8, right: 8, left: 8, bottom: 0 }}>
+          <BarChart data={points} accessibilityLayer={false} margin={{ top: 8, right: 8, left: 8, bottom: 0 }}>
             <CartesianGrid vertical={false} stroke="var(--ink-200)" />
             <XAxis dataKey="m" tick={{ fontSize: 12, fill: "var(--ink-500)" }} axisLine={false} tickLine={false} />
             <YAxis
@@ -78,7 +79,7 @@ export function CollectedSpentChart({ data }: { data: { month: string; collected
             {data.map((d) => (
               <tr key={d.month} className="border-t border-ink-100">
                 <td className="py-1">
-                  <bdi dir="ltr">{d.month.split("-").reverse().join("/")}</bdi>
+                  <DateText value={d.month} />
                 </td>
                 <td className="py-1 text-end">
                   <MoneyText value={d.collected} />

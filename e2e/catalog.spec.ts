@@ -46,7 +46,7 @@ test.describe("catalog", () => {
     await row.getByRole("checkbox").check();
     await page.getByRole("button", { name: /تعديل جماعي/ }).click();
     await page.getByLabel("النسبة %").fill("10");
-    await page.getByRole("button", { name: "تأكيد" }).click();
+    await page.getByRole("button", { name: "طبّق التعديل" }).click();
     await expect(page.getByText("اتضاف 1 سعر جديد")).toBeVisible();
     await expect(row).toContainText("110.00");
   });

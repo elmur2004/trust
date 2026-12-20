@@ -44,3 +44,11 @@ export const addDays = (ymd: string, days: number): string => {
   d.setUTCDate(d.getUTCDate() + days);
   return dateOnly(d);
 };
+
+/**
+ * The one way a date is written on screen: dd/mm/yyyy, as on the office's own papers. Takes a plain work date
+ * ("2026-12-19", shown as is) or an instant (shown as its Cairo day). Print it inside `<bdi dir="ltr">`, or use
+ * `DateText`, so right-to-left text does not reorder the parts.
+ */
+export const dmy = (v: Date | string): string =>
+  typeof v === "string" && /^\d{4}-\d{2}(-\d{2})?$/.test(v) ? v.split("-").reverse().join("/") : cairoDmy(v);

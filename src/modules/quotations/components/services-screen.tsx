@@ -3,6 +3,7 @@ import { Archive, ArchiveRestore, Pencil, Plus } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { FilterBar } from "@/components/trust/url-filters";
 import { EmptyState } from "@/components/trust/empty-state";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
@@ -38,18 +39,20 @@ export function ServicesScreen({ services, canEdit }: { services: Svc[]; canEdit
   return (
     <>
       {canEdit ? (
-        <div className="mb-4 flex justify-end">
-          <Button onClick={() => setEdit("new")}>
-            <Plus aria-hidden />
-            {t("new")}
-          </Button>
-        </div>
+        <FilterBar
+          action={
+            <Button onClick={() => setEdit("new")}>
+              <Plus aria-hidden />
+              {t("new")}
+            </Button>
+          }
+        />
       ) : null}
-      <Card className="overflow-hidden p-0 md:p-0">
+      <Card className="overflow-clip p-0 md:p-0">
         {services.length === 0 ? (
           <EmptyState title={t("empty")} />
         ) : (
-          <Table caption={t("title")}>
+          <Table stack caption={t("title")}>
             <THead>
               <tr>
                 <Th>{t("name")}</Th>
@@ -63,7 +66,7 @@ export function ServicesScreen({ services, canEdit }: { services: Svc[]; canEdit
             <TBody>
               {services.map((s) => (
                 <Tr key={s.id} className={s.isActive ? undefined : "opacity-60"}>
-                  <Td className="font-medium text-ink-900">
+                  <Td className="font-medium text-ink-900 max-sm:pe-20!" lead>
                     {s.nameAr}
                     {!s.isActive ? (
                       <StatusChip className="ms-2" tone="neutral">
@@ -71,15 +74,17 @@ export function ServicesScreen({ services, canEdit }: { services: Svc[]; canEdit
                       </StatusChip>
                     ) : null}
                   </Td>
-                  <Td className="text-ink-500">{t(`bases.${s.basis}`)}</Td>
-                  <Td numeric>
+                  <Td className="text-ink-500" label={t("basis")}>
+                    {t(`bases.${s.basis}`)}
+                  </Td>
+                  <Td numeric label={t("price")}>
                     {s.isFree ? (
                       <StatusChip tone="success">{t("free")}</StatusChip>
                     ) : (
                       <MoneyText value={s.defaultPrice} />
                     )}
                   </Td>
-                  <Td className="text-end whitespace-nowrap">
+                  <Td corner className="text-end whitespace-nowrap">
                     {canEdit ? (
                       <>
                         <Button
