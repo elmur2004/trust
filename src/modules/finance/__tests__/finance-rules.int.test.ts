@@ -63,7 +63,13 @@ describe("client finance rules (real Postgres)", () => {
     const w = await world();
     const older = await invoice(w.projectId, "3000", addDays(today, -10));
     const shown = await invoice(w.projectId, "2000", addDays(today, -4));
-    await lockPortal(acc, { projectId: w.projectId, invoiceId: shown, message: null, postCard: false });
+    await lockPortal(acc, {
+      projectId: w.projectId,
+      invoiceId: shown,
+      reason: "متأخر",
+      message: null,
+      postCard: false,
+    });
     expect((await portalLockState(w.ctx, w.projectId))?.amountDue).toBe("2000.00");
     const r = await pay(w.clientId, "2000.00");
     expect(await paid(shown)).toEqual(["PAID", "2000.00"]);

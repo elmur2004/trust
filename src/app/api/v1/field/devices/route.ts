@@ -9,7 +9,11 @@ export const dynamic = "force-dynamic";
 export const POST = route(async (req) => {
   const ctx = await requireFieldCtx();
   const i = deviceInput.parse(await req.json().catch(() => ({})));
-  const r = await registerDevice(ctx, { label: i.label, userAgent: req.headers.get("user-agent") });
+  const r = await registerDevice(ctx, {
+    label: i.label,
+    known: i.known,
+    userAgent: req.headers.get("user-agent"),
+  });
   const res = Response.json({ ok: true, data: r }, { status: 201 });
   const secure = new URL(req.url).protocol === "https:" ? "; Secure" : "";
   res.headers.append(

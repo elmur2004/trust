@@ -124,9 +124,16 @@ test.describe("custody, finance, portal lock and chat (phase 7)", () => {
     await page.goto("/finance/payments");
     await page.getByRole("button", { name: "تسجيل دفعة" }).click();
     const dlg = page.getByRole("dialog", { name: "تسجيل دفعة" });
-    await dlg.getByLabel("العميل").selectOption({ label: "منى فؤاد" });
+    await dlg.getByRole("combobox", { name: "العميل" }).fill("منى");
+    await page.getByRole("option", { name: /منى فؤاد/ }).click();
     await dlg.getByLabel("المبلغ").fill(open);
     await dlg.getByLabel("طريقة الدفع").selectOption({ label: "إنستاباي" });
+    await dlg.getByLabel("إيصال الدفع", { exact: true }).setInputFiles({
+      name: "instapay.pdf",
+      mimeType: "application/pdf",
+      buffer: Buffer.from(`%PDF-1.4\n% ${randomUUID()}\n%%EOF\n`),
+    });
+    await expect(dlg.getByText("instapay.pdf")).toBeVisible({ timeout: 20_000 });
     await dlg.getByRole("button", { name: "تسجيل دفعة" }).click();
     await expect(page.getByText("اتسجلت الدفعة — البوابة اتفتحت تلقائي")).toBeVisible({ timeout: 20_000 });
 

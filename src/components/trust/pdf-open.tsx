@@ -9,7 +9,10 @@ import { Button } from "@/components/ui/button";
  * Opens a PDF from /api/pdf/...: the tab is opened inside the click (popup blockers), the route answers 202 while
  * the worker renders, we poll HEAD and point the tab at the file when it is ready.
  */
-export function usePdfOpener() {
+export function usePdfOpener(
+  /** A screen's own words for a refusal (by status); nothing: the general failure. */
+  refusal?: (status: number) => string | undefined,
+) {
   const t = useTranslations("estimates.pdf");
   const [busy, setBusy] = useState(false);
   const open = async (url: string) => {
@@ -25,7 +28,7 @@ export function usePdfOpener() {
         }
         if (r.status !== 202) {
           tab?.close();
-          toast.error(t("failed"));
+          toast.error(refusal?.(r.status) ?? t("failed"));
           return;
         }
         if (i === 0) toast(t("preparing"));

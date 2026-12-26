@@ -6,10 +6,11 @@ import { Button } from "@/components/ui/button";
 
 export function MoreActions() {
   const t = useTranslations();
-  const signOut = useSignOut();
+  const [signOut, signOutDialog] = useSignOut();
   const { locale, toggle, pending } = useToggleLocale();
   return (
     <div className="grid gap-2">
+      {signOutDialog}
       <Button variant="secondary" size="lg" onClick={toggle} loading={pending}>
         <Languages aria-hidden />
         {locale === "ar" ? t("shell.switchToEnglish") : t("shell.switchToArabic")}

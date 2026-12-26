@@ -1,7 +1,6 @@
 import { requireFieldCtx } from "@/lib/auth/field";
 import { ok, route } from "@/lib/http/route";
-import { pushSubscriptionInput } from "@/modules/attendance/schema";
-import { subscribePush } from "@/modules/attendance/service";
+import { pushSubscriptionInput, subscribePush } from "@/modules/notifications/push";
 
 export const dynamic = "force-dynamic";
 

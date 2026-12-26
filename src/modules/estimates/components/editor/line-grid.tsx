@@ -1,7 +1,26 @@
 "use client";
-import { Copy, MessageSquareText, MoreHorizontal, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Copy,
+  CornerDownLeft,
+  MessageSquareText,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import { useTranslations } from "next-intl";
-import { useCallback, useRef, useState, type ClipboardEvent, type CSSProperties, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type CSSProperties,
+  type KeyboardEvent,
+} from "react";
 import { toast } from "sonner";
 import { useConfirm } from "@/components/trust/confirm";
 import { MoneyText, QtyText } from "@/components/trust/money-text";
@@ -13,6 +32,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -20,6 +40,7 @@ import { Input, NativeSelect } from "@/components/ui/input";
 import { normalizeNumberInput } from "@/lib/digits";
 import { cn } from "@/lib/utils";
 import { searchItemsAction } from "@/modules/catalog/actions";
+import { ContractorSelect } from "@/modules/catalog/components/contractor-select";
 import {
   addBundleAction,
   addLineAction,
@@ -27,6 +48,7 @@ import {
   deleteSectionAction,
   duplicateLineAction,
   renameSectionAction,
+  reorderSectionsAction,
   setLineNoteAction,
   setQuantitiesAction,
   updateLineAction,
@@ -35,6 +57,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Field, Textarea } from "@/components/ui/input";
 import type { EditorDto, EditorLine } from "../../repo";
 import { useEditor } from "./context";
+import { moveId, planPaste, qtyCommit } from "./grid-logic";
 
 type ItemOption = ComboOption & { unitCode: string };
 type Section = EditorDto["sections"][number];
@@ -89,6 +112,12 @@ function SectionBlock({
   const tc = useTranslations("common");
   const { dto, mutate, editable, internal } = useEditor();
   const [renaming, setRenaming] = useState(false);
+  // the order of the sections is the order the client PDF prints them
+  const sectionIds = dto.sections.map((s) => s.id);
+  const up = moveId(sectionIds, section.id, -1);
+  const down = moveId(sectionIds, section.id, 1);
+  const reorder = (ids: string[]) =>
+    mutate(() => reorderSectionsAction({ versionId: dto.version.id, sectionIds: ids }));
 
   return (
     <section
@@ -135,6 +164,18 @@ function SectionBlock({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
+                {up ? (
+                  <DropdownMenuItem onSelect={() => reorder(up)}>
+                    <ArrowUp aria-hidden />
+                    {t("moveUp")}
+                  </DropdownMenuItem>
+                ) : null}
+                {down ? (
+                  <DropdownMenuItem onSelect={() => reorder(down)}>
+                    <ArrowDown aria-hidden />
+                    {t("moveDown")}
+                  </DropdownMenuItem>
+                ) : null}
                 <DropdownMenuItem onSelect={() => setRenaming(true)}>
                   <Pencil aria-hidden />
                   {t("rename")}
@@ -256,7 +297,7 @@ function LineRow({
   const t = useTranslations("estimates.grid");
   const tf = useTranslations("estimates.flags");
   const tc = useTranslations("common");
-  const { dto, mutate, editable, internal, contractors } = useEditor();
+  const { dto, mutate, editable, internal, contractors, unsaved } = useEditor();
   const [qty, setQty] = useState(line.qty);
   const [noting, setNoting] = useState(false);
   const remove = async () => {
@@ -269,26 +310,54 @@ function LineRow({
   };
   // the server value changed (another edit, a paste): show it (state adjusted during render, no effect)
   const [seen, setSeen] = useState(line.qty);
+  const [failed, setFailed] = useState<string | null>(null);
   if (seen !== line.qty) {
     setSeen(line.qty);
     setQty(line.qty);
+    setFailed(null);
   }
   const pos = allLines.findIndex((x) => x.id === line.id);
 
-  // a key handler commits and moves focus; the blur that follows must not commit the same value again
-  const committedByKey = useRef(false);
+  // the value sent and not answered yet: leaving the field again (the blur after Enter) must not send it twice
+  const inflight = useRef<string | null>(null);
+  useEffect(() => {
+    inflight.current = null;
+  }, [line.qty]);
   const commitQty = (next?: () => void) => {
-    const v = normalizeNumberInput(qty);
-    if (v === line.qty || v === "") {
-      setQty(line.qty);
-      next?.();
-      return;
+    const c = qtyCommit(qty, line.qty, inflight.current);
+    if (c.kind === "invalid") return setFailed(t("qtyInvalid"));
+    setFailed(null);
+    if (c.kind !== "save") {
+      if (c.kind === "empty") setQty(line.qty);
+      return next?.();
     }
+    inflight.current = c.value;
     mutate(
-      () => setQuantitiesAction({ versionId: dto.version.id, rows: [{ lineId: line.id, qty: v }] }),
+      () => setQuantitiesAction({ versionId: dto.version.id, rows: [{ lineId: line.id, qty: c.value }] }),
       () => next?.(),
+      {
+        // the typed value stays in the field, with the reason it was not saved
+        onFail: (message) => {
+          inflight.current = null;
+          setFailed(message);
+        },
+      },
     );
   };
+
+  // a button that freezes the version saves this first if the field still shows something unsaved
+  useEffect(() => {
+    const fields = unsaved.current;
+    fields.set(line.id, () => {
+      const c = qtyCommit(qty, line.qty, null);
+      if (!editable || c.kind === "same" || c.kind === "empty") return null;
+      if (c.kind === "invalid") return { invalid: "VALIDATION" };
+      return {
+        save: () => setQuantitiesAction({ versionId: dto.version.id, rows: [{ lineId: line.id, qty: c.value }] }),
+      };
+    });
+    return () => void fields.delete(line.id);
+  });
 
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
     const go = (d: number) => {
@@ -298,14 +367,13 @@ function LineRow({
     };
     if (e.key === "Enter" || e.key === "ArrowDown") {
       e.preventDefault();
-      committedByKey.current = true;
       commitQty(() => go(1));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      committedByKey.current = true;
       commitQty(() => go(-1));
     } else if (e.key === "Escape") {
       setQty(line.qty);
+      setFailed(null);
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
       e.preventDefault();
       mutate(() => duplicateLineAction({ lineId: line.id }));
@@ -317,17 +385,19 @@ function LineRow({
 
   /** Paste a column of quantities from Excel: this row and the ones below it, in one transaction. */
   const onPaste = (e: ClipboardEvent<HTMLInputElement>) => {
-    const text = e.clipboardData.getData("text");
-    const values = text
-      .split(/\r?\n/)
-      .map((r) => normalizeNumberInput(r.split("\t")[0] ?? ""))
-      .filter((v) => v !== "");
-    if (values.length < 2) return;
+    const plan = planPaste(
+      e.clipboardData.getData("text"),
+      allLines.slice(pos).map((l) => l.id),
+    );
+    if (!plan) return;
     e.preventDefault();
-    const rows = values.slice(0, allLines.length - pos).map((v, i) => ({ lineId: allLines[pos + i]!.id, qty: v }));
+    if (!plan.rows.length) return;
     mutate(
-      () => setQuantitiesAction({ versionId: dto.version.id, rows }),
-      () => toast.success(t("pasted", { n: rows.length })),
+      () => setQuantitiesAction({ versionId: dto.version.id, rows: plan.rows }),
+      () => {
+        toast.success(t("pasted", { n: plan.rows.length }));
+        if (plan.dropped) toast.warning(t("pasteDropped", { n: plan.dropped }));
+      },
     );
   };
 
@@ -338,16 +408,17 @@ function LineRow({
       </Td>
       <Td lead>
         <span className="text-ink-900">{line.description}</span>
+        {line.overridden && line.overrideReason ? (
+          <span className="mt-0.5 block text-xs text-warning-700">
+            {t("overrideReason", { reason: line.overrideReason })}
+          </span>
+        ) : null}
         {line.clientNote ? <span className="mt-0.5 block text-xs text-ink-500">{line.clientNote}</span> : null}
         {noting ? <NoteDialog line={line} onClose={() => setNoting(false)} /> : null}
         <span className="mt-0.5 flex flex-wrap gap-1">
           {line.missingLabor && !line.overridden ? <StatusChip tone="danger">{tf("missingLabor")}</StatusChip> : null}
           {line.missingPrice && !line.missingLabor ? <StatusChip tone="danger">{tf("missingPrice")}</StatusChip> : null}
-          {line.overridden ? (
-            <StatusChip tone="warning" className="cursor-help">
-              <span title={line.overrideReason ?? undefined}>{tf("edited")}</span>
-            </StatusChip>
-          ) : null}
+          {line.overridden ? <StatusChip tone="warning">{tf("edited")}</StatusChip> : null}
           {line.clientSuppliedMaterials ? <StatusChip tone="info">{tf("clientSupplied")}</StatusChip> : null}
           {line.isCustom ? <StatusChip tone="neutral">{tf("custom")}</StatusChip> : null}
         </span>
@@ -365,10 +436,9 @@ function LineRow({
             dir="ltr"
             className="h-9 w-full px-2 text-end tabular max-sm:h-11"
             onChange={(e) => setQty(e.target.value)}
-            onBlur={() => {
-              if (committedByKey.current) committedByKey.current = false;
-              else commitQty();
-            }}
+            onBlur={() => commitQty()}
+            aria-invalid={failed ? true : undefined}
+            aria-describedby={failed ? `${qtyId(line.id)}-error` : undefined}
             onKeyDown={onKey}
             onPaste={onPaste}
             onFocus={(e) => e.currentTarget.select()}
@@ -376,6 +446,11 @@ function LineRow({
         ) : (
           <QtyText value={line.qty} />
         )}
+        {failed && editable ? (
+          <span id={`${qtyId(line.id)}-error`} role="alert" className="mt-1 block text-xs text-danger-600">
+            {failed}
+          </span>
+        ) : null}
       </Td>
       {internal ? (
         <>
@@ -411,7 +486,11 @@ function LineRow({
       {internal ? (
         <Td full={editable} label={t("contractor")}>
           {editable && !line.isCustom && line.pricingMode !== "FIXED" ? (
-            <NativeSelect
+            <ContractorSelect
+              itemId={line.catalogItemId!}
+              regionId={dto.version.region.id}
+              fallback={contractors}
+              emptyLabel={t("noContractor")}
               aria-label={`${t("contractor")} — ${line.description}`}
               className="h-9 ps-2 text-sm max-sm:h-11"
               value={line.contractorId ?? ""}
@@ -419,15 +498,20 @@ function LineRow({
                 mutate(() => updateLineAction({ lineId: line.id, contractorId: e.target.value || null }))
               }
             >
-              <option value="">{t("noContractor")}</option>
-              {contractors.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
+              {line.contractorId && !contractors.some((c) => c.id === line.contractorId) ? (
+                <option value={line.contractorId}>
+                  {line.contractorArchived
+                    ? t("archivedContractor", { name: line.contractorName ?? "" })
+                    : line.contractorName}
                 </option>
-              ))}
-            </NativeSelect>
+              ) : null}
+            </ContractorSelect>
           ) : (
-            <span className="text-ink-500">{line.contractorName ?? "—"}</span>
+            <span className="text-ink-500">
+              {line.contractorArchived
+                ? t("archivedContractor", { name: line.contractorName ?? "" })
+                : (line.contractorName ?? "—")}
+            </span>
           )}
         </Td>
       ) : null}
@@ -439,7 +523,7 @@ function LineRow({
                 <MoreHorizontal aria-hidden />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
+            <DropdownMenuContent align="end" className="max-h-[70vh] overflow-y-auto">
               <DropdownMenuItem onSelect={() => onOverride(line)}>
                 <Pencil aria-hidden />
                 {t("overridePrice")}
@@ -463,6 +547,23 @@ function LineRow({
                 <Copy aria-hidden />
                 {t("duplicate")}
               </DropdownMenuItem>
+              {dto.sections.length > 1 ? (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuLabel>{t("moveTo")}</DropdownMenuLabel>
+                  {dto.sections
+                    .filter((s) => s.id !== sectionId)
+                    .map((s) => (
+                      <DropdownMenuItem
+                        key={s.id}
+                        onSelect={() => mutate(() => updateLineAction({ lineId: line.id, sectionId: s.id }))}
+                      >
+                        <CornerDownLeft aria-hidden />
+                        {s.titleAr}
+                      </DropdownMenuItem>
+                    ))}
+                </>
+              ) : null}
               <DropdownMenuSeparator />
               <DropdownMenuItem className="text-danger-600" onSelect={() => void remove()}>
                 <Trash2 aria-hidden />
@@ -480,7 +581,8 @@ function LineRow({
 function AddLineRow({ sectionId }: { sectionId: string }) {
   const t = useTranslations("estimates.grid");
   const tc = useTranslations("common");
-  const { dto, mutate } = useEditor();
+  const { dto, mutate, suppliers } = useEditor();
+  const [supplierId, setSupplierId] = useState("");
   const [item, setItem] = useState<ItemOption | null>(null);
   const [qty, setQty] = useState("");
   const [bundles, setBundles] = useState<{
@@ -488,10 +590,13 @@ function AddLineRow({ sectionId }: { sectionId: string }) {
     items: { itemId: string; nameAr: string; qty: string; unitName: string }[];
   } | null>(null);
   const qtyRef = useRef<HTMLInputElement>(null);
-  const search = useCallback(async (q: string): Promise<ItemOption[]> => {
-    const r = await searchItemsAction({ q, limit: 20 });
-    return r.ok ? r.data : [];
-  }, []);
+  const search = useCallback(
+    async (q: string): Promise<ItemOption[]> => {
+      const r = await searchItemsAction({ q, limit: 20, ...(supplierId ? { supplierId } : {}) });
+      return r.ok ? r.data : [];
+    },
+    [supplierId],
+  );
 
   const add = () => {
     const v = normalizeNumberInput(qty);
@@ -532,6 +637,24 @@ function AddLineRow({ sectionId }: { sectionId: string }) {
           emptyText={tc("noResults")}
           loadingText={tc("searching")}
         />
+        {suppliers.length ? (
+          <NativeSelect
+            aria-label={t("supplierFilter")}
+            className="h-10 w-44 text-sm max-sm:w-full pointer-coarse:h-11"
+            value={supplierId}
+            onChange={(e) => {
+              setSupplierId(e.target.value);
+              setItem(null);
+            }}
+          >
+            <option value="">{t("allSuppliers")}</option>
+            {suppliers.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </NativeSelect>
+        ) : null}
         <Input
           ref={qtyRef}
           aria-label={t("qty")}

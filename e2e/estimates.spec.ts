@@ -14,6 +14,9 @@ test.describe("estimates", () => {
     await page.getByLabel("عنوان المقايسة").fill(title);
     await page.getByLabel("المنطقة").selectOption({ label: "الشروق" });
     await page.getByLabel("تبدأ من").selectOption({ label: "قالب: شقة ١٥٠ م² تشطيب كامل" });
+    // sending needs a client
+    await page.getByRole("dialog").getByRole("combobox", { name: "العميل", exact: true }).click();
+    await page.getByRole("listbox").getByRole("option").first().click();
     await page.getByRole("button", { name: "إنشاء المقايسة" }).click();
     await expect(page).toHaveURL(/\/estimates\/[^/]+\/v\/1$/);
     await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
@@ -89,8 +92,8 @@ test.describe("estimates", () => {
     await page.getByRole("link", { name: /EST-/ }).first().click();
     await expect(page.getByText("إجمالي المقايسة").first()).toBeVisible();
     await expect(page.getByText("هامش المكتب")).toHaveCount(0);
-    await page.getByRole("button", { name: "ملف PDF" }).click();
+    await page.getByRole("button", { name: "أشكال تانية للملف" }).click();
     await expect(page.getByRole("menuitem", { name: "تكلفة داخلية" })).toHaveCount(0);
-    await expect(page.getByRole("menuitem", { name: "ملخص للعميل" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: /ملخص للعميل/ })).toBeVisible();
   });
 });

@@ -18,11 +18,39 @@ import {
   type AssignmentInput,
   type ContractorPaymentInput,
 } from "./schema";
+import { isEnded } from "./status";
 
 async function activeContractor(tx: Tx, contractorId: string) {
   const c = await tx.contractor.findUnique({ where: { id: contractorId }, select: { isActive: true, name: true } });
   if (!c?.isActive) throw Validation("المقاول مؤرشف أو مش موجود", [{ message: "INACTIVE_REFERENCE" }]);
   return c;
+}
+
+/** Anything but cash leaves a paper trail: the payer's own upload, used for one payment only. */
+async function checkReceipt(
+  tx: Tx,
+  ctx: Ctx,
+  i: { projectId: string; method: string; receiptAssetId?: string | null },
+) {
+  const field = ["receiptAssetId"];
+  if (!i.receiptAssetId) {
+    if (i.method !== "CASH")
+      throw Validation("صوّر إيصال الدفع؛ لازم لأي دفعة مش كاش", [
+        { path: field, message: "CONTRACTOR_RECEIPT_REQUIRED" },
+      ]);
+    return null;
+  }
+  // the lock makes two payments naming the same receipt take turns
+  await tx.$queryRaw`SELECT "id" FROM "MediaAsset" WHERE "id" = ${i.receiptAssetId} FOR UPDATE`;
+  const m = await tx.mediaAsset.findUnique({
+    where: { id: i.receiptAssetId },
+    select: { kind: true, uploadedById: true, projectId: true, clientId: true, siteVisitId: true },
+  });
+  const used = await tx.contractorPayment.count({ where: { receiptAssetId: i.receiptAssetId, voidedAt: null } });
+  const elsewhere = !!m && (!!m.clientId || !!m.siteVisitId || (!!m.projectId && m.projectId !== i.projectId));
+  if (!m || m.kind !== "RECEIPT" || m.uploadedById !== ctx.userId || elsewhere || used)
+    throw Validation("صورة الإيصال مش صالحة", [{ path: field, message: "RECEIPT_INVALID" }]);
+  return i.receiptAssetId;
 }
 
 async function openProject(tx: Tx, projectId: string) {
@@ -37,7 +65,7 @@ export async function assignContractor(ctx: Ctx, raw: AssignmentInput) {
   const i = assignmentInput.parse(raw);
   return db.$transaction(async (tx) => {
     const status = await openProject(tx, i.projectId);
-    if (status === "CLOSED") throw Conflict("PROJECT_CLOSED", "المشروع مقفول");
+    if (isEnded(status)) throw Conflict("PROJECT_CLOSED", "المشروع مقفول");
     await activeContractor(tx, i.contractorId);
     const a = await tx.contractorAssignment.create({
       data: {
@@ -104,6 +132,7 @@ export async function recordContractorPayment(ctx: Ctx, raw: ContractorPaymentIn
         method: true,
         paidAt: true,
         createdById: true,
+        receiptAssetId: true,
       },
     });
     if (!p) return null;
@@ -113,6 +142,7 @@ export async function recordContractorPayment(ctx: Ctx, raw: ContractorPaymentIn
       p.contractorId !== i.contractorId ||
       !D(p.amount.toString()).eq(D(i.amount)) ||
       p.method !== i.method ||
+      p.receiptAssetId !== (i.receiptAssetId ?? null) ||
       p.paidAt.getTime() !== cairoTimeToUtc(i.paidAt, "12:00").getTime()
     )
       throw Conflict("DUPLICATE_MUTATION", "رقم العملية ده مستخدم لدفعة تانية");
@@ -123,12 +153,13 @@ export async function recordContractorPayment(ctx: Ctx, raw: ContractorPaymentIn
   return db
     .$transaction(async (tx) => {
       const status = await openProject(tx, i.projectId);
-      if (status === "CLOSED") throw Conflict("PROJECT_CLOSED", "المشروع مقفول");
+      if (isEnded(status)) throw Conflict("PROJECT_CLOSED", "المشروع مقفول");
       await activeContractor(tx, i.contractorId);
       const assigned = await tx.contractorAssignment.count({
         where: { projectId: i.projectId, contractorId: i.contractorId },
       });
       if (!assigned) throw Validation("المقاول مش متعيّن على المشروع ده", [{ message: "NOT_ASSIGNED" }]);
+      const receiptAssetId = await checkReceipt(tx, ctx, i);
       const paidAt = cairoTimeToUtc(i.paidAt, "12:00");
       const pay = await tx.contractorPayment.create({
         data: {
@@ -138,6 +169,7 @@ export async function recordContractorPayment(ctx: Ctx, raw: ContractorPaymentIn
           method: i.method,
           paidAt,
           note: i.note,
+          receiptAssetId,
           createdById: ctx.userId,
           clientMutationId: i.clientMutationId ?? null,
         },

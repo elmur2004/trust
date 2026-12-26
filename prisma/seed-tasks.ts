@@ -51,7 +51,9 @@ export async function seedTasks(db: PrismaClient) {
     orderBy: { workDate: "asc" },
   });
   // seeded history only (today belongs to whoever checks in now)
-  const days = [...new Set(sessions.map((s) => s.workDate.toISOString().slice(0, 10)))].filter((d) => d < todayCairo()).slice(-4);
+  const days = [...new Set(sessions.map((s) => s.workDate.toISOString().slice(0, 10)))]
+    .filter((d) => d < todayCairo())
+    .slice(-4);
   const line = villa.acceptedVersionId
     ? await db.estimateLine.findFirst({
         where: { versionId: villa.acceptedVersionId },
@@ -69,6 +71,16 @@ export async function seedTasks(db: PrismaClient) {
     title: "تنظيف الموقع آخر اليوم",
     clientLabel: "تنظيف الموقع",
     recurrence: "DAILY",
+    startsOn: days[0] ?? todayCairo(),
+  });
+  // a weekly one with a checklist (the daily cleaning above stays plain: it is finished with one photo on site)
+  await createTemplate(manager, {
+    projectId: villa.id,
+    title: "مراجعة أمان الموقع",
+    description: "قبل ما الصنايعية تبدأ",
+    recurrence: "WEEKLY:6",
+    priority: 1,
+    checklist: ["اللوحة العمومية", "السقالات", "طفاية الحريق"],
     startsOn: days[0] ?? todayCairo(),
   });
 
@@ -104,6 +116,14 @@ export async function seedTasks(db: PrismaClient) {
       workDate: d,
       title: "تأسيس كهربا المطبخ",
       clientLabel: "تأسيس كهربا المطبخ",
+      // the last day stays unfinished: it shows the checklist and the urgent chip
+      ...(k === days.length - 1
+        ? {
+            priority: 1,
+            description: "نقط الحوض والبوتاجاز",
+            checklist: ["تكسير المسارات", "مد الخراطيم", "تركيب العلب"],
+          }
+        : {}),
     });
     if (k === days.length - 1) continue; // the last day stays without a report → MISSING
     await fieldTask(eng, main.taskId, { op: "start", ...m() });

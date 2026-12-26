@@ -6,6 +6,7 @@ import type { db as Db, Tx } from "@/lib/db";
 import { bomRollup, D, estimateMargin, splitByPercents } from "@/lib/money";
 import { dateOnly, todayCairo, workDateOf } from "@/lib/time";
 import { getSettings } from "@/modules/settings/service";
+import { companyInfo } from "@/pdf/company";
 import type { PdfVariant } from "./schema";
 
 export interface PdfLine {
@@ -77,7 +78,7 @@ export async function buildEstimatePdfData(
   const units = new Map(
     (await client.unit.findMany({ select: { code: true, nameAr: true } })).map((u) => [u.code, u.nameAr]),
   );
-  const s = await getSettings(client, ["company.name", "company.address", "company.phone", "estimate.pdfFooterNote"]);
+  const s = await getSettings(client, ["estimate.pdfFooterNote"]);
   const internal = variant === "internal-costing";
   const sections = v.sections.map((sec) => {
     let n = 0; // numbered within each section, as in the company's estimates
@@ -141,10 +142,11 @@ export async function buildEstimatePdfData(
       )
     : null;
   const sent = !!v.sentAt;
+  // the reason is internal: client layouts print it only when staff ticked it
   return {
     variant,
     draft: !sent,
-    company: { name: s["company.name"], address: s["company.address"], phone: s["company.phone"] },
+    company: await companyInfo(client),
     estimate: {
       number: v.estimate.number,
       title: sent ? (v.titleSnapshot ?? v.estimate.title) : v.estimate.title,
@@ -167,7 +169,7 @@ export async function buildEstimatePdfData(
       supervisionPct: D(v.supervisionPct).toString(),
       supervisionAmount: v.supervisionAmount.toFixed(2),
       discount: v.discountAmount.toFixed(2),
-      discountReason: v.discountReason,
+      discountReason: internal || v.discountReasonOnPdf ? v.discountReason : null,
       taxAmount: v.taxAmount.toFixed(2),
       grandTotal: v.grandTotal.toFixed(2),
       ...(m

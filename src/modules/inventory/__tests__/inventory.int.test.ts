@@ -77,6 +77,14 @@ describe("projects + inventory (real Postgres)", () => {
       await db.contractor.create({ data: { name: `مقاول ${randomUUID().slice(0, 5)}`, trades: ["مباني"] } })
     ).id;
     fx = await buildAcceptedVersion(db, manager);
+    // these scenarios are about the ledger; photos and signatures have their own file (field-stock.int.test.ts)
+    await db.setting.createMany({
+      data: ["inventory.requireReceiptPhoto", "inventory.requireSignature"].map((key) => ({
+        key,
+        value: false,
+        updatedById: manager.userId,
+      })),
+    });
   });
 
   it("creates a project from the accepted version: plan = BOM roll-up, milestones Σ = total, once only", async () => {
@@ -146,7 +154,7 @@ describe("projects + inventory (real Postgres)", () => {
   it("receipt within plan posts; over plan needs a reason and waits for approval; approve bumps the plan", async () => {
     const { cement } = fx.cat.materials;
     const ton = fx.cat.units.ton!;
-    const r1 = await receipt(eng(), projectId, cement.id, ton, "2", { unitCost: "4100" });
+    const r1 = await receipt(manager, projectId, cement.id, ton, "2", { unitCost: "4100" });
     expect(r1.status).toBe("POSTED");
     expect((await balance(projectId, cement.id))!.onHand.toFixed(3)).toBe("2.000");
     const cost = await db.projectCostEntry.findFirstOrThrow({ where: { source: "STOCK", sourceId: r1.movementId } });
@@ -272,7 +280,7 @@ describe("projects + inventory (real Postgres)", () => {
 
   it("reversal: opposite effect, negative cost entry, once only; posted rows and cost entries are frozen", async () => {
     const { water } = fx.cat.materials;
-    const r = await receipt(eng(), projectId, water.id, fx.cat.units.m3!, "0.5", { unitCost: "20" });
+    const r = await receipt(manager, projectId, water.id, fx.cat.units.m3!, "0.5", { unitCost: "20" });
     const before = (await balance(projectId, water.id))!.onHand;
     expect(
       (await problem(svc.reverseMovement(eng(), { movementId: r.movementId, reason: "غلط في الإدخال" }))).status,
@@ -563,6 +571,7 @@ describe("projects + inventory (real Postgres)", () => {
     const w = await svc.postMovement(eng(), {
       projectId: x.projectId,
       type: "WRITE_OFF",
+      noPhotoReason: "من غير كاميرا",
       materialId: water.id,
       qty: "1",
       unitId: x.cat.units.m3!,
@@ -599,9 +608,9 @@ describe("projects + inventory (real Postgres)", () => {
         qty,
         unitId: pcs,
       });
-    await receipt(eng(), a.projectId, brick.id, pcs, "10", { unitCost: "100" });
+    await receipt(manager, a.projectId, brick.id, pcs, "10", { unitCost: "100" });
     const t1 = await t("10");
-    await receipt(eng(), a.projectId, brick.id, pcs, "10", { unitCost: "200" });
+    await receipt(manager, a.projectId, brick.id, pcs, "10", { unitCost: "200" });
     const t2 = await t("10");
     const out2 = await db.stockMovement.findUniqueOrThrow({ where: { id: t2.transferOutId } });
     expect(out2.totalCost!.toFixed(2)).toBe("2000.00");
@@ -616,7 +625,7 @@ describe("projects + inventory (real Postgres)", () => {
     expect(bal.onHand.toFixed(3)).toBe("0.000");
     expect(bal.value.toFixed(2)).toBe("0.00");
     // partial outflow takes value × qty / onHand
-    await receipt(eng(), a.projectId, brick.id, pcs, "3", { unitCost: "10" });
+    await receipt(manager, a.projectId, brick.id, pcs, "3", { unitCost: "10" });
     await svc.postMovement(eng(), {
       projectId: a.projectId,
       type: "ISSUE",

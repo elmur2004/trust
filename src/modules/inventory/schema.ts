@@ -28,6 +28,14 @@ export const movementInput = z.object({
   /** Reason for receiving more than the plan (required when the receipt is over plan). */
   varianceReason: optText(500),
   purchaseRequestId: id.optional().nullable(),
+  /** Photo of the goods / delivery note (RECEIPT) or of the damage (WRITE_OFF): a media id (office upload)… */
+  photoAssetId: id.optional().nullable(),
+  /** …or the clientMutationId of a photo the phone queued just before this movement. */
+  photoMutationId: z.string().uuid().optional().nullable(),
+  /** Why there is no photo (at least 3 characters, kept on the movement). */
+  noPhotoReason: optText(300),
+  signatureAssetId: id.optional().nullable(),
+  signatureMutationId: z.string().uuid().optional().nullable(),
   clientMutationId: z.string().uuid().optional().nullable(),
   capturedAt: z.iso.datetime({ offset: true }).optional().nullable(),
 });
@@ -42,6 +50,8 @@ export const transferInput = z.object({
   qty: zQtyPositive,
   unitId: id,
   reason: optText(500),
+  clientMutationId: z.string().uuid().optional().nullable(),
+  capturedAt: z.iso.datetime({ offset: true }).optional().nullable(),
 });
 export type TransferInput = z.input<typeof transferInput>;
 
@@ -60,5 +70,9 @@ export const purchaseRequestInput = z.object({
   capturedAt: z.iso.datetime({ offset: true }).optional().nullable(),
 });
 export type PurchaseRequestInput = z.input<typeof purchaseRequestInput>;
+
+/** A request the manager returned, edited by its requester and sent again. */
+export const resubmitRequestInput = purchaseRequestInput.extend({ requestId: id });
+export type ResubmitRequestInput = z.input<typeof resubmitRequestInput>;
 
 export const planCheckInput = z.object({ projectId: id, materialId: id, qty: zQtyPositive, unitId: id });

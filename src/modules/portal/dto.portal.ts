@@ -3,12 +3,14 @@
  * — costs, labour, contractors, margins, supervision %, internal notes, GPS fences — never reaches a client.
  */
 import { D, invoiceOpenAmount, round2, sum } from "@/lib/money";
+import type { ProjectStatus } from "@/modules/projects/status";
+import { displayStatus, type DisplayStatus } from "@/modules/quotations/status";
 
 export interface PortalProjectDTO {
   id: string;
   code: string;
   name: string;
-  status: "PLANNED" | "ACTIVE" | "ON_HOLD" | "HANDED_OVER" | "CLOSED";
+  status: ProjectStatus;
   startDate: string | null;
   plannedEndDate: string | null;
   handedOverAt: string | null;
@@ -43,17 +45,31 @@ export interface PortalPhotoDTO {
   id: string;
   takenOn: string | null;
   caption: string | null;
+  /** The section (بند) of the estimate the photo shows, by its name. */
+  section: string | null;
 }
 
-export function toPortalPhoto(m: {
-  id: string;
-  takenAt: Date | null;
-  publication?: { caption: string | null } | null; // the words written for the client, never the photo's own note
-}): PortalPhotoDTO {
+type SectionSource = {
+  estimateSection?: { titleAr: string } | null;
+  task?: { estimateLine: { section: { titleAr: string } } | null } | null;
+};
+
+/** The manager's choice wins over the section of the task the photo proves. */
+export const photoSection = (m: SectionSource): string | null =>
+  m.estimateSection?.titleAr ?? m.task?.estimateLine?.section.titleAr ?? null;
+
+export function toPortalPhoto(
+  m: SectionSource & {
+    id: string;
+    takenAt: Date | null;
+    publication?: { caption: string | null } | null; // the words written for the client, never the photo's own note
+  },
+): PortalPhotoDTO {
   return {
     id: m.id,
     takenOn: m.takenAt ? workDay(m.takenAt) : null,
     caption: m.publication?.caption ?? null,
+    section: photoSection(m),
   };
 }
 
@@ -221,13 +237,21 @@ export function toPortalCard(card: unknown): PortalCardDTO | null {
   }
 }
 
+/** A file on a message: a photo shows its thumbnail, a document its name and size. */
+export interface PortalAttachmentDTO {
+  id: string;
+  name: string | null;
+  size: number | null;
+  image: boolean;
+}
+
 export interface PortalMessageDTO {
   id: string;
   author: string | null;
   mine: boolean;
   body: string | null;
   card: PortalCardDTO | null;
-  attachments: string[];
+  attachments: PortalAttachmentDTO[];
   createdAt: string;
   edited: boolean;
   deleted: boolean;
@@ -243,7 +267,7 @@ export function toPortalMessage(
     createdAt: Date;
     editedAt: Date | null;
     deletedAt: Date | null;
-    media: { id: string }[];
+    media: { id: string; mime?: string; fileName?: string | null; sizeBytes?: number | null }[];
   },
   me: string,
 ): PortalMessageDTO {
@@ -254,18 +278,113 @@ export function toPortalMessage(
     mine: m.authorId === me,
     body: deleted ? null : m.body,
     card: deleted ? null : toPortalCard(m.card),
-    attachments: deleted ? [] : m.media.map((x) => x.id),
+    attachments: deleted
+      ? []
+      : m.media.map((x) => {
+          // images are stored as WebP; everything else (PDF, sheets, drawings) is a download
+          const image = !x.mime || x.mime === "image/webp";
+          return { id: x.id, name: image ? null : (x.fileName ?? null), size: x.sizeBytes ?? null, image };
+        }),
     createdAt: m.createdAt.toISOString(),
     edited: !!m.editedAt,
     deleted,
   };
 }
 
+// ───────── the client's own documents: quotations and estimates sent to them ─────────
+
+export interface PortalQuotationDTO {
+  id: string;
+  number: string;
+  status: DisplayStatus;
+  date: string | null;
+  validUntil: string | null;
+  total: string;
+}
+
+export function toPortalQuotation(q: {
+  id: string;
+  number: string;
+  status: string;
+  sentAt: Date | null;
+  validUntil: Date | null;
+  total: { toString(): string };
+  invoices: { status: string }[];
+}): PortalQuotationDTO {
+  return {
+    id: q.id,
+    number: q.number,
+    status: displayStatus(q.status, q.invoices),
+    date: q.sentAt ? workDay(q.sentAt) : null,
+    validUntil: day(q.validUntil),
+    total: money(q.total)!,
+  };
+}
+
+/** An estimate that was sent and awaits the client's decision (the office records it): read-only, no line prices. */
+export interface PortalSentEstimateDTO {
+  versionId: string;
+  number: string | null;
+  title: string;
+  versionNo: number;
+  date: string | null;
+  validUntil: string | null;
+  total: string;
+  sections: { title: string; lines: { description: string; qty: string; unit: string }[] }[];
+}
+
+export function toPortalSentEstimate(
+  v: {
+    id: string;
+    versionNo: number;
+    titleSnapshot: string | null;
+    sentAt: Date | null;
+    validUntil: Date | null;
+    grandTotal: { toString(): string };
+    estimate: { number: string | null; title: string };
+    sections: {
+      titleAr: string;
+      lines: { descriptionSnapshotAr: string; qty: { toString(): string }; unitSnapshot: string }[];
+    }[];
+  },
+  unit: (code: string) => string,
+): PortalSentEstimateDTO {
+  return {
+    versionId: v.id,
+    number: v.estimate.number,
+    title: v.titleSnapshot ?? v.estimate.title,
+    versionNo: v.versionNo,
+    date: v.sentAt ? workDay(v.sentAt) : null,
+    validUntil: day(v.validUntil),
+    total: money(v.grandTotal)!,
+    sections: v.sections.map((s) => ({
+      title: s.titleAr,
+      lines: s.lines.map((l) => ({
+        description: l.descriptionSnapshotAr,
+        qty: D(l.qty.toString()).toString(),
+        unit: unit(l.unitSnapshot),
+      })),
+    })),
+  };
+}
+
+/** What belongs to the client rather than to one project. */
+export interface PortalDocumentsDTO {
+  quotations: PortalQuotationDTO[];
+  estimates: PortalSentEstimateDTO[];
+  invoices: PortalInvoiceDTO[];
+  payments: PortalPaymentDTO[];
+}
+
 /** Accepted estimate in client terms: what will be done and the agreed total — no prices per line, no breakdown. */
 export interface PortalEstimateDTO {
+  /** The accepted version (for its client PDF). */
+  accepted: string | null;
   versionNo: number | null;
   total: string | null;
-  sections: { title: string; lines: { description: string; qty: string; unit: string }[] }[];
+  /** Estimates sent to the client that await a decision. */
+  sent: PortalSentEstimateDTO[];
+  sections: { title: string; lines: { description: string; qty: string; unit: string; progress: string | null }[] }[];
   changeOrders: {
     id: string;
     code: string;

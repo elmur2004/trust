@@ -15,12 +15,12 @@ export const attendanceAutoClose: Handler<"attendance.auto-close"> = async () =>
   console.log(`[attendance.auto-close] closed ${r.closed}, days ${r.days}`);
 };
 
-/** attendance.morning-reminder (06:55): push to engineers of sites without a status. */
+/** attendance.morning-reminder (before the window opens): push to engineers of sites without a status. */
 export const attendanceMorningReminder: Handler<"attendance.morning-reminder"> = async () => {
   await morningReminder();
 };
 
-/** attendance.morning-board (07:35): silent sites → exceptions; managers notified. */
+/** attendance.morning-board (after the window closes): silent sites → exceptions; managers notified. */
 export const attendanceMorningBoard: Handler<"attendance.morning-board"> = async () => {
   await morningBoard();
 };

@@ -3,7 +3,8 @@ import "server-only";
 import { assertCan, LIST, scopedProjectWhere, type Ctx } from "@/lib/auth/permissions";
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
-import { asDbDate, todayCairo } from "@/lib/time";
+import { addDays, asDbDate, dateOnly, todayCairo } from "@/lib/time";
+import { nextOccurrence, readChecklist, type ChecklistItem } from "./rules";
 import { generateRecurring } from "./service";
 import { unitNamer } from "@/modules/catalog/units";
 
@@ -22,6 +23,10 @@ const taskSelect = {
   addedBySelf: true,
   workDate: true,
   completedAt: true,
+  clientVisible: true,
+  estimateLineId: true,
+  contractorId: true,
+  checklist: true,
   estimateLine: { select: { descriptionSnapshotAr: true, unitSnapshot: true } },
   contractor: { select: { name: true } },
   assignee: { select: { id: true, name: true } },
@@ -49,6 +54,12 @@ export type TaskRow = {
   assignee: { id: string; name: string };
   photos: number;
   locked: boolean;
+  clientVisible: boolean;
+  estimateLineId: string | null;
+  contractorId: string | null;
+  checklist: ChecklistItem[];
+  /** The day this unfinished task was carried to (a copy was made). */
+  movedTo: string | null;
 };
 
 type Raw = Prisma.TaskGetPayload<{ select: typeof taskSelect }>;
@@ -75,7 +86,22 @@ const toRow =
     assignee: t.assignee,
     photos: t._count.media,
     locked: !!t.dailyReport && ["ACCEPTED", "REJECTED"].includes(t.dailyReport.status),
+    clientVisible: t.clientVisible,
+    estimateLineId: t.estimateLineId,
+    contractorId: t.contractorId,
+    checklist: readChecklist(t.checklist),
+    movedTo: null,
   });
+
+/** Marks the tasks that were carried to another day (their copy carries `move:<id>`). */
+async function withMoves(rows: TaskRow[]) {
+  const copies = await db.task.findMany({
+    where: { clientMutationId: { in: rows.map((r) => `move:${r.id}`) } },
+    select: { clientMutationId: true, workDate: true },
+  });
+  const to = new Map(copies.map((c) => [c.clientMutationId!.slice(5), dateOnly(c.workDate)]));
+  return rows.map((r) => ({ ...r, movedTo: to.get(r.id) ?? null }));
+}
 
 const order = [{ status: "asc" as const }, { priority: "asc" as const }, { createdAt: "asc" as const }];
 
@@ -136,21 +162,21 @@ export async function fieldTasksToday(ctx: Ctx) {
   };
 }
 
-/** A project's tasks for a period (project tab). */
-export async function projectTasks(ctx: Ctx, projectId: string, from: string, to: string) {
+/** A project's tasks from a day on (project tab: with no `to`, everything planned ahead too). */
+export async function projectTasks(ctx: Ctx, projectId: string, from: string, to?: string) {
   assertCan(ctx, "task.view", { projectId });
   const unit = await unitNamer();
   const rows = await db.task.findMany({
     where: {
       projectId,
-      workDate: { gte: asDbDate(from), lte: asDbDate(to) },
+      workDate: { gte: asDbDate(from), ...(to ? { lte: asDbDate(to) } : {}) },
       project: scopedProjectWhere(ctx),
       ...(ctx.role === "SITE_ENGINEER" || ctx.role === "STOREKEEPER" ? { assigneeId: ctx.userId } : {}),
     },
     select: taskSelect,
     orderBy: [{ workDate: "desc" }, ...order],
   });
-  return rows.map(toRow(unit));
+  return withMoves(rows.map(toRow(unit)));
 }
 
 /** Cross-site planner for one day (owner/manager/accountant): every active site with its tasks. */
@@ -176,12 +202,13 @@ export async function plannerDay(ctx: Ctx, workDate: string) {
     select: taskSelect,
     orderBy: order,
   });
+  const rows = await withMoves(tasks.map(toRow(unit)));
   return projects.map((p) => ({
     id: p.id,
     code: p.code,
     name: p.name,
     engineers: p.members.map((m) => m.user),
-    tasks: tasks.filter((t) => t.projectId === p.id).map(toRow(unit)),
+    tasks: rows.filter((t) => t.projectId === p.id),
   }));
 }
 
@@ -226,18 +253,41 @@ export async function assignOptions(ctx: Ctx, projectId: string) {
 
 export async function projectTemplates(ctx: Ctx, projectId: string) {
   assertCan(ctx, "task.view", { projectId });
-  return db.taskTemplate.findMany({
+  const today = todayCairo();
+  const rows = await db.taskTemplate.findMany({
     where: { projectId },
     select: {
       id: true,
       title: true,
       clientLabel: true,
+      description: true,
+      priority: true,
+      requiresPhoto: true,
+      checklist: true,
       recurrence: true,
       startsOn: true,
       endsOn: true,
       isActive: true,
+      assigneeId: true,
       assignee: { select: { name: true } },
+      tasks: { where: { workDate: asDbDate(today) }, select: { id: true }, take: 1 },
     },
     orderBy: [{ isActive: "desc" }, { createdAt: "desc" }],
   });
+  return rows.map(({ tasks, assignee, ...t }) => {
+    const startsOn = dateOnly(t.startsOn);
+    const endsOn = t.endsOn ? dateOnly(t.endsOn) : null;
+    return {
+      ...t,
+      startsOn,
+      endsOn,
+      assignee: assignee?.name ?? null,
+      checklist: readChecklist(t.checklist).map((x) => x.text),
+      // today's task already exists: the next one is after it
+      nextRun: t.isActive
+        ? nextOccurrence({ recurrence: t.recurrence, startsOn, endsOn }, tasks.length ? addDays(today, 1) : today)
+        : null,
+    };
+  });
 }
+export type TemplateRow = Awaited<ReturnType<typeof projectTemplates>>[number];

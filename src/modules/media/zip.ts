@@ -36,10 +36,10 @@ export async function zipStream(entries: ZipEntry[]): Promise<ReadableStream<Uin
 }
 
 /** Safe, unique entry names: `<prefix>-<yyyy-mm-dd>-<n>.webp`. */
-export function entryNames(prefix: string, items: { takenAt: Date | null }[]) {
+export function entryNames(prefix: string, items: { takenAt: Date | null }[], from = 0) {
   const clean = prefix.replace(/[^0-9A-Za-z_-]/g, "") || "photos";
   return items.map(
     (m, k) =>
-      `${clean}-${(m.takenAt ?? new Date(0)).toISOString().slice(0, 10)}-${String(k + 1).padStart(3, "0")}.webp`,
+      `${clean}-${(m.takenAt ?? new Date(0)).toISOString().slice(0, 10)}-${String(from + k + 1).padStart(3, "0")}.webp`,
   );
 }

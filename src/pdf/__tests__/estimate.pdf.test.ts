@@ -173,6 +173,11 @@ const withoutInternals = (d: EstimatePdfData): EstimatePdfData => ({
 describe("estimate PDFs (Chromium)", () => {
   afterAll(closeBrowser);
 
+  it.each(["client-summary", "client-detailed"] as const)("%s carries the estimate number and version", (variant) => {
+    const html = toHtml(createElement(EstimatePdf, { d: withoutInternals({ ...base, variant }) }));
+    expect(html).toMatch(/رقم المقايسة :<\/dt><dd class="num">EST-2026-0007 · v2</);
+  });
+
   it.each(["client-summary", "client-detailed", "internal-costing", "materials-list"] as const)(
     "%s renders an Arabic RTL A4 PDF",
     async (variant) => {

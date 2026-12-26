@@ -32,7 +32,8 @@ describe("i18n messages", () => {
   });
 
   it("placeholders match between locales", () => {
-    const ph = (s: string) => (s.match(/\{\w+\}/g) ?? []).sort();
+    // each name once: Arabic repeats {n} in every plural form
+    const ph = (s: string) => [...new Set(s.match(/\{\w+\}/g) ?? [])].sort();
     for (const k of Object.keys(arFlat)) expect(ph(arFlat[k]!), k).toEqual(ph(enFlat[k]!));
   });
 

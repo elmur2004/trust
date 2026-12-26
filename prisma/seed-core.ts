@@ -34,9 +34,7 @@ export async function seedCore(db: PrismaClient) {
     "attendance.pingOkMin": 10,
     "attendance.pingLateMin": 30,
     "attendance.morningWindow": { from: "07:00", to: "07:30" },
-    "attendance.requirePasskey": false,
     "attendance.autoCloseAt": "23:59",
-    "payroll.daysPerMonth": 30,
     "payroll.payoutDay": 2,
     "payroll.disputeWindowHours": 48,
     "finance.lock.overdueDays": 3,
@@ -65,8 +63,9 @@ export async function seedCore(db: PrismaClient) {
     ["2027-07-23", "عيد ثورة 23 يوليو"],
     ["2027-10-06", "عيد القوات المسلحة"],
   ];
-  if (!(await db.holiday.count())) for (const [d, name] of holidays) {
-    const date = new Date(`${d}T00:00:00Z`);
-    await db.holiday.upsert({ where: { date }, update: {}, create: { date, name } });
-  }
+  if (!(await db.holiday.count()))
+    for (const [d, name] of holidays) {
+      const date = new Date(`${d}T00:00:00Z`);
+      await db.holiday.upsert({ where: { date }, update: {}, create: { date, name } });
+    }
 }

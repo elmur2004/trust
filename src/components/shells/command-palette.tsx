@@ -20,7 +20,14 @@ type Status = "idle" | "loading" | "ok" | "error";
 const noop = () => () => undefined;
 const isApple = () => /Mac|iPhone|iPad/.test(navigator.platform);
 
-export function CommandPalette({ pages = [] }: { pages?: PalettePage[] }) {
+export function CommandPalette({
+  pages = [],
+  actions = [],
+}: {
+  pages?: PalettePage[];
+  /** "New …" shortcuts this role may use. */
+  actions?: PalettePage[];
+}) {
   const t = useTranslations("search");
   const tc = useTranslations("common");
   const router = useRouter();
@@ -33,13 +40,15 @@ export function CommandPalette({ pages = [] }: { pages?: PalettePage[] }) {
   const query = q.trim();
   const options = useMemo<Hit[]>(() => {
     const n = normalizeArabic(query);
-    const match = pages.filter((p) => !n || normalizeArabic(p.label).includes(n));
+    const fits = (p: PalettePage) => !n || normalizeArabic(p.label).includes(n);
+    const match = pages.filter(fits);
     // records first once there are any: people who type a name are looking for that client or project
     return [
       ...(query.length < 2 ? [] : hits),
+      ...actions.filter(fits).map((a) => ({ kind: "action", id: a.key, title: a.label, sub: null, href: a.href })),
       ...match.map((p) => ({ kind: "page", id: p.key, title: p.label, sub: null, href: p.href })),
     ];
-  }, [pages, query, hits]);
+  }, [pages, actions, query, hits]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

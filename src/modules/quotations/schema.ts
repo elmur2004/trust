@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { zMoney, zQtyPositive, zRate } from "@/lib/money";
+import { DISPLAY_STATUSES } from "./status";
 
 export const zId = z.string().min(1).max(64);
 const zOpt = (max: number) =>
@@ -74,7 +75,7 @@ export const decisionInput = z
 
 export const listFilter = z.object({
   q: z.string().trim().max(100).optional(),
-  status: z.enum(["DRAFT", "SENT", "ACCEPTED", "REJECTED", "EXPIRED", "INVOICED"]).optional(),
+  status: z.enum(DISPLAY_STATUSES).optional(),
   clientId: zId.optional(),
   page: z.coerce.number().int().min(1).max(10_000).default(1),
 });

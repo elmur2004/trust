@@ -398,6 +398,50 @@ Found by testing every stored figure and rule against the specs; each one has a 
 14. The margin report counts free-text and pass-through lines as 100% margin.
 15. Should quantities and prices have a sanity limit (a typo of 888,888 tons is accepted today)?
 
+### Completion (2026-12-23) — defaults applied, **owner to confirm**
+
+Every gap left in the phase-1 specs was built. Where a spec was silent, the default below was applied.
+
+**Estimates and quotations**
+
+- A client is needed to send an estimate, not to draft it. Once a version was sent, its client never changes; for another client the estimate is copied, and the copy takes today's prices.
+- Staff record the client's decision (no acceptance in the portal). The acceptance note and file are kept on the version. An expired estimate is never extended; a new version is made. There is no version comparison screen.
+- The reason of a discount is never on a quotation PDF. On an estimate PDF it shows only when ticked; versions sent before this change keep showing it.
+- With `crm.requirePaidEstimateQuotation` on, one paid invoice of an estimate-preparation quotation unlocks that client for good. A zero-price preparation quotation that was accepted counts as paid (**question**).
+- A new version of a sent quotation replaces it when it is sent. A cancelled draft frees its visit.
+
+**Stock, supplier bills and contractors**
+
+- A receipt needs a photo or a written reason; a write-off always does. The site engineer or storekeeper signs receipts and issues (`inventory.requireSignature`, on). Field roles never see or enter a price.
+- No purchase orders: an approved request leads straight to the receipt.
+- A supplier bill (`/finance/bills`) corrects the cost of receipts; paying suppliers and their balances are not tracked. Its lines may add up to less than its total, never more. It can be recorded on a handed-over or closed site.
+- When the supplier took goods back by the bill's date, the bill is taken to charge for what stayed (**question**: do suppliers bill the full delivery and give a separate credit note?).
+- The store is valued at the moving average as if the billed price had been known from the first day. Goods given out without a price come back at 0 until they are billed.
+- A contractor payment that is not cash needs a receipt, and a receipt proves one payment only.
+- A project cannot be cancelled while it has a supplier delivery that was not reversed, an issued or draft invoice, stock, cost, or a pending request or spend. Cancelling closes its open tasks and change orders and removes its uninvoiced milestones.
+
+**People, attendance and payroll**
+
+- Late grace comes from the work schedule (`attendance.graceLateMin` and `attendance.requirePasskey` were removed).
+- Leave has types (annual, sick, unpaid, mission) and counts working days only; one record covers at most 92 days. A manual day needs a reason, and nobody but the owner corrects their own.
+- Only a person's first phone is approved by itself. Revoking a phone signs the person out everywhere.
+- Trust flags can still be decided after a payroll run is approved; they never touch a payslip.
+- Overtime after a corrected day is capped at the corrected time, measured against the employee's current schedule (**question**: a schedule changed before the run is computed changes past days too). Morning jobs follow the settings' hour.
+- A payroll run that was never approved can be deleted, comments included. The owner sees their own payslip and cannot dispute it.
+- An employee who changes role leaves the sites of the old role; the last engineer of a running site must be replaced first.
+
+**Finance, custody and portal**
+
+- A transfer, InstaPay or cheque needs a receipt; cash and online do not. A payment plan above or below the contract is shown, never refused.
+- An edited spend is not decided from a page opened before the edit. A receipt proves one spend.
+- The client downloads the summary PDF of an estimate only. While a project is locked, only the invoice on the lock card opens; documents without a project close too. An accepted estimate follows its own project's lock.
+- Client files can be hidden, never deleted.
+
+**Platform**
+
+- Address search on the project map uses OpenStreetMap; only the typed text is sent. `GEOCODER_URL=off` switches it off.
+- The company logo is not editable in settings. Excel exports hold up to 5,000 rows and follow the page's permission and filters.
+
 ### Client estimate layout (2026-11-29) — from the company's current files, applied
 
 Source: the owner's current estimate files ("مقايسة سباكة وعزل - م احمد قمحاوي.pdf", "محارة.xlsx"), shared during phase 7. The client PDFs now follow that layout: landscape detailed sheet with the columns م · بيان الأعمال · الوحدة · الكمية · الفئة · إجمالي · ملاحظات; sections headed "أولاً : … / ثانياً : …" with lines numbered inside each section and a "إجمالي <القسم>" row; totals worded "الإجمالي العام للبنود" → "مستحق نسبة الإشراف (n%)" (hidden when the version charges 0 %) → "الإجمالي العام للمقايسة"; footer with "تاريخ تحرير المقايسة" (dd/mm/yyyy), "اسم العميل", "عنوان الموقع", "اشتراطات عامة" (one bullet per line of the version's terms) and the highlighted line "شركة TRUST For Construction & Decoration هي صاحبة الحق في تمديد صلاحية العرض أو تعديل الأسعار" (setting `estimate.pdfFooterNote`). The summary PDF adds "نسبة البند" per section (as in their "جدول إجمالى القيم"). New per-line **client note** (`EstimateLine.clientNote`, the "ملاحظات" column) with a one-tap insert of their usual sentence "السعر يختلف بناءً على تعديل اختيار الخامات من قبل العميل أو المهندس المسئول" (setting `estimate.materialsNote`). Defaults taken from the same files: `estimate.defaultTerms` = their three general terms; `estimate.validityDays` = 90 ("سارية لمدة 3 شهور"). Owner to confirm: the company name on PDFs (their files say "TRUST For Construction & Decoration"; the system setting `company.name` says "TRUST للمقاولات والتصميم الداخلي"), and whether the area-based cost-per-m² summary of their tower sheet ("تنسيب المساحات") is needed.

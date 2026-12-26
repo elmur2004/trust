@@ -1,17 +1,22 @@
 "use client";
-import { Plus } from "lucide-react";
+import { Plus, UserX } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { useConfirm } from "@/components/trust/confirm";
+import { DateText } from "@/components/trust/date-text";
 import { InlineError } from "@/components/trust/inline-error";
+import { MoneyText } from "@/components/trust/money-text";
+import { SumList, SumRow } from "@/components/trust/sum-list";
 import { Button } from "@/components/ui/button";
 import { DateInput } from "@/components/ui/date-input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Field, Input, NativeSelect } from "@/components/ui/input";
 import { useActionRunner } from "@/lib/actions/use-action";
 import { normalizeNumberInput } from "@/lib/digits";
-import { addSalaryAction, createEmployeeAction, updateEmployeeAction } from "../actions";
+import { setActiveAction } from "@/modules/users/actions";
+import { addSalaryAction, createEmployeeAction, updateEmployeeAction, voidSalaryAction } from "../actions";
 import type { EmployeeProfileDTO } from "../repo";
 
 const METHODS = ["CASH", "BANK_TRANSFER", "INSTAPAY", "CHEQUE", "ONLINE"] as const;
@@ -26,20 +31,33 @@ function ProfileFields({
   schedules,
   accounts,
   withHire,
+  linkLocked,
 }: {
   f: Form & { hireDate?: string };
   set: (f: Form & { hireDate?: string }) => void;
   schedules: { id: string; name: string }[];
   accounts: Account[];
   withHire?: boolean;
+  /** An office account's link: the owner's to change. */
+  linkLocked?: boolean;
 }) {
   const t = useTranslations("employees");
   const tp = useTranslations("payments.methods");
   const tr = useTranslations("roles");
   return (
     <>
-      <Field id="em-user" label={t("account")} className="sm:col-span-2">
-        <NativeSelect id="em-user" value={f.userId} onChange={(e) => set({ ...f, userId: e.target.value })}>
+      <Field
+        id="em-user"
+        label={t("account")}
+        hint={linkLocked ? t("linkOwnerOnly") : undefined}
+        className="sm:col-span-2"
+      >
+        <NativeSelect
+          id="em-user"
+          value={f.userId}
+          disabled={linkLocked}
+          onChange={(e) => set({ ...f, userId: e.target.value })}
+        >
           <option value="">{t("noAccount")}</option>
           {accounts.map((a) => (
             <option key={a.id} value={a.id}>
@@ -76,11 +94,10 @@ function ProfileFields({
           onChange={(e) => set({ ...f, phone: e.target.value })}
         />
       </Field>
-      {withHire ? (
-        <Field id="em-hire" label={t("hireDate")}>
-          <DateInput id="em-hire" required value={f.hireDate ?? ""} onValueChange={(v) => set({ ...f, hireDate: v })} />
-        </Field>
-      ) : (
+      <Field id="em-hire" label={t("hireDate")}>
+        <DateInput id="em-hire" required value={f.hireDate ?? ""} onValueChange={(v) => set({ ...f, hireDate: v })} />
+      </Field>
+      {withHire ? null : (
         <Field id="em-end" label={t("endDate")}>
           <DateInput id="em-end" value={f.endDate} onValueChange={(v) => set({ ...f, endDate: v })} />
         </Field>
@@ -116,7 +133,7 @@ function ProfileFields({
           onChange={(e) => set({ ...f, bankName: e.target.value })}
         />
       </Field>
-      <Field id="em-acc" label={t("bankAccountNo")}>
+      <Field id="em-acc" label={t(`accountNo.${f.paymentMethod}`)}>
         <Input
           id="em-acc"
           dir="ltr"
@@ -230,21 +247,33 @@ export function EmployeeProfileForm({
   const t = useTranslations("employees");
   const router = useRouter();
   const { run, pending, error } = useActionRunner();
-  const [f, setF] = useState(p.form);
+  const [f, setF] = useState<Form & { hireDate?: string }>({ ...p.form, hireDate: p.hireDate });
   return (
     <form
       className="grid gap-4 sm:grid-cols-2"
       onSubmit={(e) => {
         e.preventDefault();
         run(
-          () => updateEmployeeAction({ employeeId: p.id, ...payload(f), endDate: f.endDate || null }),
+          () =>
+            updateEmployeeAction({
+              employeeId: p.id,
+              ...payload(f),
+              hireDate: f.hireDate,
+              endDate: f.endDate || null,
+            }),
           () => (toast.success(t("saved")), router.refresh()),
           { inline: true },
         );
       }}
     >
       <fieldset disabled={!canEdit} className="contents">
-        <ProfileFields f={f} set={setF} schedules={p.schedules} accounts={accounts} />
+        <ProfileFields
+          f={f}
+          set={setF}
+          schedules={p.schedules}
+          accounts={accounts}
+          linkLocked={p.account?.linkLocked}
+        />
       </fieldset>
       <div className="sm:col-span-2">
         <InlineError error={error} />
@@ -339,6 +368,123 @@ export function AddSalaryButton({ employeeId, today }: { employeeId: string; tod
           </form>
         </DialogContent>
       </Dialog>
+    </>
+  );
+}
+
+/** Salary history; a row typed by mistake is cancelled with a reason and stays on file as cancelled. */
+export function SalaryList({ salaries, canVoid }: { salaries: EmployeeProfileDTO["salaries"]; canVoid: boolean }) {
+  const t = useTranslations("employees");
+  const tc = useTranslations("common");
+  const router = useRouter();
+  const { run, pending, error, setError } = useActionRunner();
+  const [voiding, setVoiding] = useState<EmployeeProfileDTO["salaries"][number] | null>(null);
+  const [reason, setReason] = useState("");
+  if (!salaries.length) return <p className="text-sm text-ink-500">{t("noSalary")}</p>;
+  return (
+    <>
+      <ul className="divide-y divide-ink-100">
+        {salaries.map((s) => (
+          <li key={s.id} className="py-3">
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm text-ink-500">
+                {t("effectiveFrom")} <DateText value={s.from} />
+                {s.note ? ` · ${s.note}` : ""}
+              </p>
+              {canVoid && !s.voided ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="min-h-11"
+                  onClick={() => (setError(null), setReason(""), setVoiding(s))}
+                >
+                  {t("voidSalary")}
+                </Button>
+              ) : null}
+            </div>
+            {s.voided ? (
+              <p className="mb-1.5 text-sm text-danger-600">{t("voidedMark", { reason: s.voided.reason })}</p>
+            ) : null}
+            <SumList className={s.voided ? "gap-y-1 line-through opacity-60" : "gap-y-1"}>
+              <SumRow label={t("base")} strong>
+                <MoneyText value={s.base} />
+              </SumRow>
+              <SumRow label={t("allowances")}>
+                <MoneyText value={s.allowances} />
+              </SumRow>
+            </SumList>
+          </li>
+        ))}
+      </ul>
+      {voiding ? (
+        <Dialog open onOpenChange={(v) => !v && setVoiding(null)}>
+          <DialogContent closeLabel={tc("close")}>
+            <DialogTitle>{t("voidSalaryTitle")}</DialogTitle>
+            <DialogDescription>{t("voidSalaryHint")}</DialogDescription>
+            <form
+              className="mt-4 space-y-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                run(
+                  () => voidSalaryAction({ salaryId: voiding.id, reason: reason.trim() }),
+                  () => (toast.success(t("voided")), setVoiding(null), router.refresh()),
+                  { inline: true },
+                );
+              }}
+            >
+              <Field id="sv-reason" label={t("voidReason")}>
+                <Input
+                  id="sv-reason"
+                  required
+                  minLength={3}
+                  maxLength={300}
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                />
+              </Field>
+              <InlineError error={error} />
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="ghost" onClick={() => setVoiding(null)}>
+                  {tc("cancel")}
+                </Button>
+                <Button type="submit" variant="danger" loading={pending}>
+                  {t("voidConfirm")}
+                </Button>
+              </div>
+            </form>
+          </DialogContent>
+        </Dialog>
+      ) : null}
+    </>
+  );
+}
+
+/** Someone who left and can still sign in: the owner is offered to close the account. */
+export function CloseAccountButton({ userId, name }: { userId: string; name: string }) {
+  const t = useTranslations("employees");
+  const router = useRouter();
+  const { run, pending } = useActionRunner();
+  const [ask, confirmDialog] = useConfirm();
+  const close = async () => {
+    const ok = await ask({
+      title: t("deactivateTitle", { name }),
+      body: t("deactivateBody"),
+      action: t("deactivate"),
+      danger: true,
+    });
+    if (ok)
+      run(
+        () => setActiveAction({ userId, active: false, reason: t("deactivateReason") }),
+        () => (toast.success(t("deactivated")), router.refresh()),
+      );
+  };
+  return (
+    <>
+      <Button variant="secondary" loading={pending} onClick={() => void close()}>
+        <UserX aria-hidden />
+        {t("deactivate")}
+      </Button>
+      {confirmDialog}
     </>
   );
 }

@@ -23,3 +23,7 @@ Spec: `docs/modules/11-dashboards-notifications-settings.md` (Notifications). De
   off, and sends through `src/lib/push/index.ts` (VAPID keys in env; without keys nothing is sent).
 - **Retention:** `notifications.prune` runs daily at 03:30. Read rows go after 180 days, disabled subscriptions after
   30 days.
+- **Roles and defaults:** `groupsFor(role)` lists only the groups a role can receive. A person's choice wins, then the
+  setting `notifications.defaults`, then on. Add a group to `ROLE_GROUPS` when a role starts receiving it.
+- **Channels** (`channels.ts`): `deliver()` sends through every `NotificationChannel`; WhatsApp is a no-op until a
+  provider is chosen, and nothing on screen mentions it.

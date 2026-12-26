@@ -1,5 +1,6 @@
 /** Payslip (قسيمة المرتب) PDF: employee, month, earnings and deductions with their basis, totals. */
 import { formatEGP } from "@/lib/money";
+import { dmy } from "@/lib/time";
 import { PdfLayout, type Company } from "../layout";
 
 export interface PayslipPdfData {
@@ -13,6 +14,8 @@ export interface PayslipPdfData {
   net: string;
   adjusted: boolean;
   status: string;
+  /** The planned payout day; the day it was paid once the run is PAID. */
+  payoutDate: string | null;
 }
 
 const n = (x: string) => <span className="num">{x}</span>;
@@ -73,6 +76,12 @@ export function PayslipPdf({ d }: { d: PayslipPdfData }) {
           <dt>الكود:</dt>
           <dd className="num">{d.employee.code}</dd>
         </div>
+        {d.payoutDate ? (
+          <div>
+            <dt>{d.status === "PAID" ? "اتصرف يوم:" : "ميعاد الصرف:"}</dt>
+            <dd className="num">{dmy(d.payoutDate)}</dd>
+          </div>
+        ) : null}
         {d.employee.jobTitle ? (
           <div>
             <dt>الوظيفة:</dt>

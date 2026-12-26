@@ -20,6 +20,7 @@ export const JOBS = {
   payrollCompute: "payroll.compute",
   payrollLockWindow: "payroll.lock-window",
   payrollReminders: "payroll.reminders",
+  employeesDeactivateLeft: "employees.deactivate-left",
   notificationsPush: "notifications.push",
   notificationsPrune: "notifications.prune",
   backupVerify: "backup.verify",
@@ -34,8 +35,9 @@ export const JOB_TZ = "Africa/Cairo";
 /** Cron schedules (Cairo wall clock). */
 export const SCHEDULES: Partial<Record<JobName, string>> = {
   "system.heartbeat": "* * * * *",
-  "attendance.morning-reminder": "55 6 * * *",
-  "attendance.morning-board": "35 7 * * *",
+  // every 5 minutes: each decides by the morning window in Settings and acts once a day (attendance/jobs.ts)
+  "attendance.morning-reminder": "*/5 * * * *",
+  "attendance.morning-board": "*/5 * * * *",
   "attendance.auto-close": "59 23 * * *",
   "attendance.pings.sweep": "* * * * *",
   "attendance.challenges.purge": "15 3 * * *",
@@ -48,6 +50,7 @@ export const SCHEDULES: Partial<Record<JobName, string>> = {
   "quotations.expire": "5 1 * * *",
   "payroll.lock-window": "*/15 * * * *",
   "payroll.reminders": "0 9 * * *",
+  "employees.deactivate-left": "10 0 * * *",
   "notifications.push": "* * * * *",
   "notifications.prune": "30 3 * * *",
 };
@@ -71,6 +74,7 @@ export interface JobPayloads {
   "payroll.compute": { runId: string };
   "payroll.lock-window": Record<string, never>;
   "payroll.reminders": Record<string, never>;
+  "employees.deactivate-left": Record<string, never>;
   "notifications.push": Record<string, never>;
   "notifications.prune": Record<string, never>;
   "backup.verify": Record<string, never>;

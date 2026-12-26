@@ -7,6 +7,7 @@ import { MoneyText } from "@/components/trust/money-text";
 import { RowLink, Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { Pager, SearchBox, SelectFilter, FilterBar, ListEmpty } from "@/components/trust/url-filters";
 import { Card } from "@/components/ui/skeleton";
+import { DISPLAY_STATUSES, type DisplayStatus } from "../status";
 import { QuotationStatusChip } from "./status";
 
 export function QuotationsList({
@@ -17,7 +18,8 @@ export function QuotationsList({
     rows: {
       id: string;
       number: string;
-      status: string;
+      status: DisplayStatus;
+      invoice: { id: string; number: string | null } | null;
       total: string;
       createdAt: string;
       validUntil: string | null;
@@ -37,7 +39,7 @@ export function QuotationsList({
           param="status"
           label={t("statusLabel")}
           allLabel={t("allStatuses")}
-          options={(["DRAFT", "SENT", "ACCEPTED", "REJECTED", "EXPIRED", "INVOICED"] as const).map((s) => ({
+          options={DISPLAY_STATUSES.map((s) => ({
             value: s,
             label: t(`status.${s}`),
           }))}
@@ -73,7 +75,17 @@ export function QuotationsList({
                     </Link>
                   </Td>
                   <Td side>
-                    <QuotationStatusChip status={q.status} />
+                    {q.invoice ? (
+                      <Link
+                        href={`/finance/invoices/${q.invoice.id}`}
+                        className="tap-area"
+                        aria-label={`${t(`status.${q.status}`)}، ${t("openInvoice", { number: q.number })}`}
+                      >
+                        <QuotationStatusChip status={q.status} />
+                      </Link>
+                    ) : (
+                      <QuotationStatusChip status={q.status} />
+                    )}
                   </Td>
                   <Td numeric label={t("total")}>
                     <MoneyText value={q.total} />

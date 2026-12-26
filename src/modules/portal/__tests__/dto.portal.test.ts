@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { expectPortalSafe, findForbiddenKeys } from "@/test/portal-safety";
-import { toPortalPhoto, toPortalProject } from "../dto.portal";
+import { toPortalPhoto, toPortalProject, toPortalQuotation, toPortalSentEstimate } from "../dto.portal";
 
 /** A full Project row as the DB returns it, plus joined internals, to prove the whitelist drops them. */
 const fullRow = {
@@ -52,6 +52,56 @@ describe("toPortalPhoto", () => {
     const photo = { id: "m1", takenAt: new Date("2026-12-20T08:00:00Z"), caption: "الحيطة مايلة، المقاول غلط" };
     expect(toPortalPhoto({ ...photo, publication: null }).caption).toBeNull();
     expect(toPortalPhoto({ ...photo, publication: { caption: "محارة الصالة" } }).caption).toBe("محارة الصالة");
+  });
+});
+
+describe("the client's own documents", () => {
+  const row = {
+    id: "q1",
+    number: "QUO-2026-0001",
+    status: "INVOICED",
+    sentAt: new Date("2026-12-20T22:30:00Z"),
+    validUntil: null,
+    total: "1500",
+    invoices: [{ status: "PARTIALLY_PAID" }],
+    discount: "100",
+    discountReason: "عميل قديم",
+    clientId: "c1",
+    contentHash: "x",
+  };
+
+  it("a quotation carries its number, status, date and total, nothing about how it was priced", () => {
+    expect(toPortalQuotation(row)).toEqual({
+      id: "q1",
+      number: "QUO-2026-0001",
+      status: "PARTIAL",
+      date: "2026-12-21",
+      validUntil: null,
+      total: "1500.00",
+    });
+  });
+
+  it("a sent estimate has quantities and the total: no line prices, discount reason or internal notes", () => {
+    const dto = toPortalSentEstimate(
+      {
+        ...row,
+        versionNo: 2,
+        titleSnapshot: null,
+        grandTotal: "90000",
+        estimate: { number: "EST-2026-0001", title: "فيلا" },
+        sections: [
+          { titleAr: "محارة", lines: [{ descriptionSnapshotAr: "محارة حوائط", qty: "40.000", unitSnapshot: "m2" }] },
+        ],
+      },
+      () => "م²",
+    );
+    expect(dto).toMatchObject({ title: "فيلا", versionNo: 2, total: "90000.00" });
+    expect(dto.sections[0]!.lines).toEqual([{ description: "محارة حوائط", qty: "40", unit: "م²" }]);
+    expect(() => expectPortalSafe(dto)).not.toThrow();
+  });
+
+  it("the scanner catches a discount reason or another record's client", () => {
+    expect(findForbiddenKeys({ discountReason: "x", clientId: "c2" })).toHaveLength(2);
   });
 });
 

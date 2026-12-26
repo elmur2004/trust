@@ -1,16 +1,20 @@
 "use client";
 import { useTranslations } from "next-intl";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { type Attachment, FileUpload } from "@/components/trust/file-upload";
 import { InlineError } from "@/components/trust/inline-error";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Combobox } from "@/components/ui/combobox";
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
+import { SignaturePad } from "@/field/signature-pad";
 import type { ActionResult } from "@/lib/actions/define-action";
 import { useErrorText } from "@/lib/actions/use-action";
 import { normalizeNumberInput } from "@/lib/digits";
 import { formatQty } from "@/lib/money";
-import type { MaterialOption } from "../repo";
+import { dmy } from "@/lib/time";
+import type { MaterialOption, PurchaseRequestRow } from "../repo";
+import { PhotoProof, type Shot } from "./photo-proof";
 
 export type FormType =
   "RECEIPT" | "ISSUE" | "RETURN_FROM_WORKER" | "RETURN_TO_SUPPLIER" | "WRITE_OFF" | "ADJUST_IN" | "ADJUST_OUT";
@@ -27,13 +31,50 @@ export interface MovementPayload {
   contractorId?: string | null;
   reason?: string | null;
   varianceReason?: string | null;
+  purchaseRequestId?: string | null;
+  photoAssetId?: string | null;
+  photoMutationId?: string | null;
+  noPhotoReason?: string | null;
+  signatureMutationId?: string | null;
   clientMutationId: string;
 }
 
 export type MovementOutcome = { movementId: string; status: string; overQty: string | null };
 
+/** What a movement recorded on site carries besides its fields (uploaded before it, referred to by id). */
+export interface SiteFiles {
+  photo: Shot | null;
+  signature: { id: string; blob: Blob } | null;
+}
+
+/** Set by the field app: the camera and the signature pad replace the office's file field. */
+export interface SiteProof {
+  stamp: string;
+  requirePhoto: boolean;
+  requireSignature: boolean;
+}
+
 type Party = { id: string; name: string };
 type MatOpt = MaterialOption & { label: string };
+type RequestLine = PurchaseRequestRow["lines"][number];
+
+/** The form's fields for receiving one line of a request: its material, unit and what is left of it. */
+function choiceOf(l: RequestLine, list: MaterialOption[]) {
+  const known = list.find((m) => m.id === l.materialId) ?? {
+    id: l.materialId,
+    name: l.material,
+    inPlan: false,
+    onHand: "0.000",
+    units: [{ id: l.unitId, name: l.unit, factor: "1" }],
+  };
+  return { material: { ...known, label: l.material }, unitId: l.unitId, qty: l.remaining.replace(/\.?0+$/, "") };
+}
+
+/** The request's only line still to arrive, if there is exactly one. */
+function onlyLineLeft(r: PurchaseRequestRow | undefined) {
+  const left = r?.lines.filter((l) => Number(l.remaining) > 0);
+  return left?.length === 1 ? left[0]! : null;
+}
 
 /**
  * One form for every single-material movement. An over-plan receipt comes back as 422 OVER_PLAN_REASON with the
@@ -52,6 +93,9 @@ export function MovementForm({
   showCost,
   big,
   offlineOk,
+  site,
+  requests,
+  initialRequestId,
 }: {
   projectId: string;
   types: FormType[];
@@ -61,7 +105,7 @@ export function MovementForm({
   contractors: Party[];
   submit: (
     p: MovementPayload,
-    meta: { materialName: string; unitName: string },
+    meta: { materialName: string; unitName: string; files: SiteFiles },
   ) => Promise<ActionResult<MovementOutcome>>;
   onDone: (r: MovementOutcome) => void;
   onCancel?: () => void;
@@ -69,6 +113,10 @@ export function MovementForm({
   big?: boolean;
   /** The caller queues the movement in the outbox when offline (field app). */
   offlineOk?: boolean;
+  site?: SiteProof;
+  /** The site's purchase requests: a receipt can be recorded against an approved one. */
+  requests?: PurchaseRequestRow[];
+  initialRequestId?: string | null;
 }) {
   const t = useTranslations("stock");
   const tc = useTranslations("common");
@@ -91,11 +139,29 @@ export function MovementForm({
   const [busy, setBusy] = useState(false);
   const [mutationId, setMutationId] = useState(() => crypto.randomUUID());
   const [planList, setPlanList] = useState<MaterialOption[]>([]);
+  const [requestId, setRequestId] = useState(initialRequestId ?? "");
+  const [shot, setShot] = useState<Shot | null>(null);
+  const [scan, setScan] = useState<Attachment[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [noPhoto, setNoPhoto] = useState("");
+  const [signature, setSignature] = useState<SiteFiles["signature"]>(null);
+
+  // opened from a request with one line left: filled as soon as the materials are there
+  const firstLine = useRef(onlyLineLeft(requests?.find((r) => r.id === initialRequestId)));
 
   useEffect(() => {
     let live = true;
     searchMaterials("")
-      .then((r) => live && setPlanList(r))
+      .then((r) => {
+        if (!live) return;
+        setPlanList(r);
+        if (!firstLine.current) return;
+        const c = choiceOf(firstLine.current, r);
+        firstLine.current = null;
+        setMaterial(c.material);
+        setUnitId(c.unitId);
+        setQty(c.qty);
+      })
       .catch(() => {});
     return () => {
       live = false;
@@ -114,6 +180,20 @@ export function MovementForm({
     touched();
   };
 
+  const open = (requests ?? []).filter((r) => r.status === "APPROVED" && !r.complete);
+  const request = type === "RECEIPT" ? open.find((r) => r.id === requestId) : undefined;
+  const fromLine = (l: RequestLine) => {
+    const c = choiceOf(l, planList);
+    setMaterial(c.material);
+    setUnitId(c.unitId);
+    setQty(c.qty);
+    touched();
+  };
+
+  const needsPhoto = type === "RECEIPT" || type === "WRITE_OFF";
+  const needsSignature = !!site && (type === "RECEIPT" || type === "ISSUE");
+  // the office cannot know the setting before asking: the server says so, a write-off always needs one
+  const photoRequired = needsPhoto && (type === "WRITE_OFF" || (site ? site.requirePhoto : false));
   const needsSupplier = type === "RECEIPT" || type === "RETURN_TO_SUPPLIER";
   const needsWorker = type === "ISSUE" || type === "RETURN_FROM_WORKER";
   const needsReason =
@@ -139,6 +219,9 @@ export function MovementForm({
       !reason.trim()
     )
       return setError(te("REASON_REQUIRED"));
+    const hasPhoto = site ? !!shot : scan.length > 0;
+    if (photoRequired && !hasPhoto && noPhoto.trim().length < 3) return setError(te("MOVEMENT_PHOTO_REQUIRED"));
+    if (needsSignature && site.requireSignature && !signature) return setError(te("SIGNATURE_REQUIRED"));
     if (!offlineOk && typeof navigator !== "undefined" && navigator.onLine === false)
       return setError(errorText({ ok: false, code: "OFFLINE", messageAr: "" }));
     setBusy(true);
@@ -158,9 +241,18 @@ export function MovementForm({
           contractorId: needsWorker ? contractorId || null : null,
           reason: reason || null,
           varianceReason: overQty ? varianceReason || null : null,
+          purchaseRequestId: request?.lines.some((l) => l.materialId === material.id) ? request.id : null,
+          photoAssetId: needsPhoto && !site ? (scan[0]?.id ?? null) : null,
+          photoMutationId: needsPhoto && site ? (shot?.id ?? null) : null,
+          noPhotoReason: needsPhoto && !hasPhoto ? noPhoto.trim() || null : null,
+          signatureMutationId: needsSignature ? (signature?.id ?? null) : null,
           clientMutationId: mutationId,
         },
-        { materialName: material.name, unitName },
+        {
+          materialName: material.name,
+          unitName,
+          files: { photo: needsPhoto ? shot : null, signature: needsSignature ? signature : null },
+        },
       );
       if (r.ok) {
         onDone(r.data);
@@ -189,6 +281,8 @@ export function MovementForm({
             value={type}
             onChange={(e) => {
               setType(e.target.value as FormType);
+              setSignature(null);
+              setShot(null);
               touched();
             }}
           >
@@ -201,6 +295,50 @@ export function MovementForm({
         </Field>
       ) : null}
       {type in hint ? <p className="text-sm text-ink-500">{tf(hint[type as keyof typeof hint])}</p> : null}
+
+      {type === "RECEIPT" && open.length ? (
+        <div className="space-y-2">
+          <Field id={`${uid}-req`} label={t("receiveAgainst")}>
+            <NativeSelect
+              id={`${uid}-req`}
+              className={ctl}
+              value={requestId}
+              onChange={(e) => {
+                setRequestId(e.target.value);
+                const line = onlyLineLeft(open.find((r) => r.id === e.target.value));
+                if (line) fromLine(line);
+                else touched();
+              }}
+            >
+              <option value="">{t("noRequest")}</option>
+              {open.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {dmy(r.createdAt)} — {r.lines.map((l) => l.material).join("، ")}
+                </option>
+              ))}
+            </NativeSelect>
+          </Field>
+          {request ? (
+            <ul aria-label={t("requestLines")} className="space-y-2">
+              {request.lines.map((l, i) => (
+                <li key={`${l.materialId}-${i}`}>
+                  <button
+                    type="button"
+                    disabled={Number(l.remaining) <= 0}
+                    onClick={() => fromLine(l)}
+                    className="min-h-11 w-full rounded-xl border border-ink-200 px-3 py-2 text-start text-sm hover:border-ink-950 disabled:opacity-50"
+                  >
+                    <span className="block font-medium text-ink-900">{l.material}</span>
+                    <span className="text-ink-500">
+                      {t("receivedOf", { received: formatQty(l.received), qty: formatQty(l.qty), unit: l.unit })}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="space-y-2">
         <label htmlFor={`${uid}-mat`} className="text-sm font-medium text-ink-700">
@@ -238,6 +376,11 @@ export function MovementForm({
           clearLabel={tc("clear")}
           inputClassName={ctl}
         />
+        {site && material ? (
+          <p className="text-xs text-ink-500">
+            {t("onHand")}: {formatQty(material.onHand)} {material.units[0]?.name}
+          </p>
+        ) : null}
       </div>
 
       <div className="phone-pair gap-3 sm:grid-cols-2">
@@ -339,6 +482,49 @@ export function MovementForm({
         </Field>
       ) : null}
 
+      {needsPhoto ? (
+        site ? (
+          <PhotoProof
+            label={type === "WRITE_OFF" ? t("damagePhoto") : t("goodsPhoto")}
+            stamp={site.stamp}
+            shot={shot}
+            onShot={setShot}
+            reason={noPhoto}
+            onReason={setNoPhoto}
+            required={photoRequired}
+          />
+        ) : (
+          <div className="space-y-2">
+            <FileUpload
+              label={type === "WRITE_OFF" ? t("damagePhoto") : t("goodsPhoto")}
+              kind="RECEIPT"
+              target={{ projectId }}
+              value={scan}
+              onChange={setScan}
+              onBusy={setUploading}
+            />
+            {!scan.length ? (
+              <Field id={`${uid}-nophoto`} label={tf("noPhotoReason")}>
+                <Textarea
+                  id={`${uid}-nophoto`}
+                  rows={2}
+                  maxLength={300}
+                  value={noPhoto}
+                  onChange={(e) => setNoPhoto(e.target.value)}
+                />
+              </Field>
+            ) : null}
+          </div>
+        )
+      ) : null}
+      {needsSignature ? (
+        <SignaturePad
+          key={type}
+          label={tf("signature")}
+          onChange={(blob) => setSignature(blob ? { id: crypto.randomUUID(), blob } : null)}
+        />
+      ) : null}
+
       {overQty ? (
         <div role="alert" className="space-y-2 rounded-xl bg-warning-50 p-3">
           <p className="text-sm font-medium text-warning-700">{t("overPlan", { qty: formatQty(overQty) })}</p>
@@ -363,7 +549,13 @@ export function MovementForm({
             {tc("cancel")}
           </Button>
         ) : null}
-        <Button type="submit" loading={busy} size={big ? "lg" : undefined} className={big ? "w-full" : undefined}>
+        <Button
+          type="submit"
+          loading={busy}
+          disabled={uploading}
+          size={big ? "lg" : undefined}
+          className={big ? "w-full" : undefined}
+        >
           {t("record")}
         </Button>
       </div>

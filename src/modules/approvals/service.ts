@@ -97,6 +97,8 @@ export async function decide(ctx: Ctx, input: { requestId: string; decision: Dec
     const handler = registry[req.subjectType];
     if (!handler) throw new Error(`no approval handler for ${req.subjectType}`);
     assertCan(ctx, handler.permission);
+    if (input.decision === "RETURNED" && handler.returnable === false)
+      throw Validation("الطلب ده مينفعش يرجع للتعديل؛ وافق أو ارفض", [{ message: "RETURN_NOT_ALLOWED" }]);
     const step = req.steps.find((s) => s.stepNo === req.currentStep);
     if (!step) throw Conflict("APPROVAL_CLOSED", "طلب الموافقة اتقفل قبل كده");
     if (ctx.role !== "OWNER" && ctx.role !== (step.requiredRole as Role)) throw Forbidden();

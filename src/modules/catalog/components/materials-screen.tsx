@@ -1,7 +1,7 @@
 "use client";
-import { Archive, ArchiveRestore, Percent, Plus, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, Download, Percent, Plus, Trash2 } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { SelectionBar } from "@/components/trust/selection-bar";
 import { DateText } from "@/components/trust/date-text";
@@ -11,7 +11,7 @@ import { MoneyText } from "@/components/trust/money-text";
 import { Sparkline } from "@/components/trust/sparkline";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
-import { SearchBox, useUrlParams, FilterBar, ListEmpty } from "@/components/trust/url-filters";
+import { Pager, SearchBox, useUrlParams, FilterBar, ListEmpty } from "@/components/trust/url-filters";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DateInput } from "@/components/ui/date-input";
@@ -20,29 +20,41 @@ import { Field, Input, NativeSelect } from "@/components/ui/input";
 import { Sheet, SheetBody, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Card } from "@/components/ui/skeleton";
 import { useActionRunner } from "@/lib/actions/use-action";
+import { D } from "@/lib/money";
 import {
   addMaterialPriceAction,
   bulkAdjustPricesAction,
+  materialIdsAction,
+  previewBulkPricesAction,
   priceHistoryAction,
   saveMaterialAction,
   setActiveAction,
 } from "../actions";
 import type { MaterialRow } from "../repo";
+import { Scheduled, useLaterPrices, type OfferLater } from "./later-prices";
 
 type L = { id: string; nameAr: string };
+type Unit = L & { isActive: boolean };
 const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "Africa/Cairo" });
 
 export function MaterialsScreen({
   rows,
+  total,
+  page,
+  pageSize,
   regions,
   suppliers,
   units,
   canEdit,
 }: {
   rows: MaterialRow[];
+  total: number;
+  page: number;
+  pageSize: number;
   regions: L[];
   suppliers: { id: string; name: string }[];
-  units: L[];
+  /** Archived ones too: a material keeps the units it has. */
+  units: Unit[];
   canEdit: boolean;
 }) {
   const t = useTranslations("catalog");
@@ -53,20 +65,42 @@ export function MaterialsScreen({
   const [priceFor, setPriceFor] = useState<MaterialRow | null>(null);
   const [bulk, setBulk] = useState(false);
   const { run, pending } = useActionRunner();
+  const [offerLater, laterDialog] = useLaterPrices("price");
   const showArchived = sp.get("archived") === "true";
   const allSelected = rows.length > 0 && rows.every((r) => sel.has(r.id));
+
+  const toggleAll = (on: boolean) => {
+    const n = new Set(sel);
+    for (const r of rows) {
+      if (on) n.add(r.id);
+      else n.delete(r.id);
+    }
+    setSel(n);
+  };
 
   return (
     <>
       <FilterBar
         search={<SearchBox placeholder={t("materials.searchPlaceholder")} />}
         action={
-          canEdit ? (
-            <Button onClick={() => setSheet("new")}>
-              <Plus aria-hidden />
-              {t("materials.new")}
+          <>
+            <Button asChild variant="secondary" size="icon">
+              <a
+                href="/api/catalog/export?kind=materials"
+                download
+                aria-label={t("materials.export")}
+                title={t("materials.export")}
+              >
+                <Download aria-hidden />
+              </a>
             </Button>
-          ) : null
+            {canEdit ? (
+              <Button onClick={() => setSheet("new")}>
+                <Plus aria-hidden />
+                {t("materials.new")}
+              </Button>
+            ) : null}
+          </>
         }
       >
         <label className="flex items-center gap-2 text-sm text-ink-700 pointer-coarse:min-h-11">
@@ -75,6 +109,10 @@ export function MaterialsScreen({
         </label>
       </FilterBar>
 
+      <p className="mb-3 text-sm text-ink-500">
+        {t("materials.count", { n: total })}
+        {canEdit && rows.length > 0 ? <span className="block">{t("materials.inlineHint")}</span> : null}
+      </p>
       <Card className="overflow-clip p-0 md:p-0">
         {rows.length === 0 ? (
           <ListEmpty>
@@ -90,7 +128,7 @@ export function MaterialsScreen({
                       <Checkbox
                         aria-label={tc("selectAll")}
                         checked={allSelected}
-                        onChange={(e) => setSel(e.target.checked ? new Set(rows.map((r) => r.id)) : new Set())}
+                        onChange={(e) => toggleAll(e.target.checked)}
                       />
                     </label>
                   </Th>
@@ -149,15 +187,9 @@ export function MaterialsScreen({
                   </Td>
                   <Td className="text-ink-500">{m.baseUnit.nameAr}</Td>
                   <Td numeric>{m.defaultWastePct}%</Td>
-                  {["", ...regions.map((r) => r.id)].map((rid) => (
-                    <Td key={rid || "g"} numeric>
-                      {m.current[rid] ? (
-                        <span title={m.current[rid]!.supplierName ?? undefined}>
-                          <MoneyText value={m.current[rid]!.price} currency={false} />
-                        </span>
-                      ) : (
-                        <span className="text-ink-500">—</span>
-                      )}
+                  {[{ id: "", nameAr: t("global") }, ...regions].map((region) => (
+                    <Td key={region.id || "g"} numeric>
+                      <PriceCell material={m} region={region} canEdit={canEdit && m.isActive} onLater={offerLater} />
                     </Td>
                   ))}
                   <Td>
@@ -191,8 +223,28 @@ export function MaterialsScreen({
             </TBody>
           </Table>
         )}
+        <Pager
+          page={page}
+          total={total}
+          pageSize={pageSize}
+          labels={{ prev: tc("prev"), next: tc("next"), of: tc("pages") }}
+        />
       </Card>
       <SelectionBar count={sel.size} onClear={() => setSel(new Set())}>
+        {sel.size < total ? (
+          <Button
+            variant="secondary"
+            disabled={pending}
+            onClick={() =>
+              run(
+                () => materialIdsAction({ q: sp.get("q") ?? undefined, includeArchived: showArchived }),
+                (ids) => setSel(new Set(ids)),
+              )
+            }
+          >
+            {t("materials.selectMatching", { n: total })}
+          </Button>
+        ) : null}
         <Button variant="gold" onClick={() => setBulk(true)}>
           <Percent aria-hidden />
           {t("materials.bulk")}
@@ -205,6 +257,7 @@ export function MaterialsScreen({
             key={sheet === "new" ? "new" : sheet.id}
             material={sheet === "new" ? null : sheet}
             units={units}
+            regions={regions}
             canEdit={canEdit}
             onDone={() => setSheet(null)}
           />
@@ -218,6 +271,7 @@ export function MaterialsScreen({
             regions={regions}
             suppliers={suppliers}
             units={units}
+            onLater={offerLater}
             onDone={() => setPriceFor(null)}
           />
         ) : null}
@@ -229,6 +283,7 @@ export function MaterialsScreen({
             count={sel.size}
             regions={regions}
             suppliers={suppliers}
+            preview={(v) => previewBulkPricesAction({ materialIds: [...sel], ...v })}
             onSubmit={(v) => bulkAdjustPricesAction({ materialIds: [...sel], ...v })}
             onDone={() => {
               setBulk(false);
@@ -237,6 +292,140 @@ export function MaterialsScreen({
           />
         ) : null}
       </Dialog>
+      {laterDialog}
+    </>
+  );
+}
+
+/** Where a price came from, in words: typed by hand, a bulk change, or an imported sheet. */
+function sourceLabel(source: string | null, t: (key: string) => string) {
+  const kind = source?.split(":")[0];
+  return kind === "manual" || kind === "bulk" || kind === "import" ? t(`materials.sources.${kind}`) : "—";
+}
+
+/** "100" and "100.00" are the same price; text that isn't a number goes to the server to be refused. */
+const samePrice = (typed: string, shown: string | undefined) => {
+  if (!shown) return false;
+  try {
+    return D(typed).eq(D(shown));
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * One price of the grid, edited in place: Enter or leaving the field saves a dated price from today (no supplier, so it
+ * is the one the grid and costing then use), Esc cancels. The old price stays in the history.
+ */
+/** Exported for its tests. */
+export function PriceCell({
+  material,
+  region,
+  canEdit,
+  onLater,
+}: {
+  material: MaterialRow;
+  region: L;
+  canEdit: boolean;
+  onLater: OfferLater;
+}) {
+  const t = useTranslations("catalog.materials");
+  const { run, pending } = useActionRunner();
+  const [draft, setDraft] = useState<string | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  /** Closing the field by key can blur it once more: that blur must not save. */
+  const closed = useRef(false);
+  const price = material.current[region.id];
+  const next = material.scheduled[region.id];
+  useEffect(() => {
+    if (draft !== null || !refocus.current) return;
+    refocus.current = false;
+    button.current?.focus();
+  }, [draft]);
+  const leave = () => {
+    closed.current = true;
+    refocus.current = true;
+    setDraft(null);
+  };
+  // leaving by a tap or Tab saves too: a phone's number pad has no Enter key. The focus stays where the person went.
+  const commit = (typed: string, keepFocus: boolean) => {
+    const done = keepFocus ? leave : () => setDraft(null);
+    const unitPrice = typed.trim();
+    if (!unitPrice || samePrice(unitPrice, price?.price)) return done();
+    run(
+      () =>
+        addMaterialPriceAction({
+          materialId: material.id,
+          regionId: region.id,
+          supplierId: "",
+          unitPrice,
+          effectiveFrom: today(),
+        }),
+      (r) => {
+        toast.success(t("priceAdded"));
+        done();
+        onLater(r.id, r.unitPrice, r.later);
+      },
+    );
+  };
+
+  const value = price ? (
+    <span className={price.inherited ? "text-ink-500" : undefined}>
+      <MoneyText value={price.price} currency={false} />
+    </span>
+  ) : (
+    <span className="text-ink-500">—</span>
+  );
+  const note = price?.inherited ? t("inherited") : price?.supplierName;
+
+  if (draft !== null)
+    return (
+      <Input
+        autoFocus
+        aria-label={`${t("editCell")} — ${material.nameAr} — ${region.nameAr}`}
+        value={draft}
+        inputMode="decimal"
+        dir="ltr"
+        className="w-28 text-start tabular"
+        readOnly={pending}
+        onFocus={(e) => e.target.select()}
+        onChange={(e) => setDraft(e.target.value)}
+        enterKeyHint="done"
+        onBlur={() => {
+          if (!pending && !closed.current) commit(draft, false);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            leave();
+          }
+          if (e.key !== "Enter" || pending) return;
+          e.preventDefault();
+          commit(draft, true);
+        }}
+      />
+    );
+  return (
+    <>
+      {canEdit ? (
+        <button
+          ref={button}
+          type="button"
+          className="-mx-2 min-w-12 rounded-lg px-2 py-1 hover:bg-gold-50 focus-visible:outline-2 focus-visible:outline-gold-500 ltr:text-end rtl:text-start pointer-coarse:min-h-11"
+          aria-label={`${t("editCell")} — ${material.nameAr} — ${region.nameAr}: ${price?.price ?? t("noPrice")}`}
+          onClick={() => {
+            closed.current = false; // every opening starts clean
+            setDraft(price?.price ?? "");
+          }}
+        >
+          {value}
+        </button>
+      ) : (
+        value
+      )}
+      {note ? <span className="block text-xs text-ink-500">{note}</span> : null}
+      {next ? <Scheduled from={next.effectiveFrom} value={next.price} /> : null}
     </>
   );
 }
@@ -244,11 +433,13 @@ export function MaterialsScreen({
 function MaterialSheet({
   material,
   units,
+  regions,
   canEdit,
   onDone,
 }: {
   material: MaterialRow | null;
-  units: L[];
+  units: Unit[];
+  regions: L[];
   canEdit: boolean;
   onDone: () => void;
 }) {
@@ -257,6 +448,12 @@ function MaterialSheet({
   const { run, pending, error } = useActionRunner();
   const [baseUnitId, setBase] = useState(material?.baseUnit.id ?? "");
   const [conv, setConv] = useState(material?.conversions ?? []);
+  const used = new Set([
+    material?.baseUnit.id,
+    material?.purchaseUnitId,
+    ...(material?.conversions.map((c) => c.fromUnitId) ?? []),
+  ]);
+  const choices = units.filter((u) => u.isActive || used.has(u.id));
   const [history, setHistory] = useState<
     | {
         id: string;
@@ -327,7 +524,7 @@ function MaterialSheet({
                 <option value="" disabled>
                   {t("unit")}
                 </option>
-                {units.map((u) => (
+                {choices.map((u) => (
                   <option key={u.id} value={u.id}>
                     {u.nameAr}
                   </option>
@@ -337,7 +534,7 @@ function MaterialSheet({
             <Field id="m-purchase" label={t("materials.purchaseUnit")}>
               <NativeSelect id="m-purchase" name="purchaseUnitId" defaultValue={material?.purchaseUnitId ?? ""}>
                 <option value="">{tc("none")}</option>
-                {units.map((u) => (
+                {choices.map((u) => (
                   <option key={u.id} value={u.id}>
                     {u.nameAr}
                   </option>
@@ -365,7 +562,7 @@ function MaterialSheet({
                     onChange={(e) => setConv(conv.map((x, j) => (j === i ? { ...x, fromUnitId: e.target.value } : x)))}
                   >
                     <option value="">{t("unit")}</option>
-                    {units
+                    {choices
                       .filter((u) => u.id !== baseUnitId)
                       .map((u) => (
                         <option key={u.id} value={u.id}>
@@ -406,6 +603,26 @@ function MaterialSheet({
             </fieldset>
           </fieldset>
           <InlineError error={error} />
+          {material && Object.keys(material.scheduled).length ? (
+            <section aria-label={t("later.heading")} className="pt-2">
+              <h3 className="mb-2 text-sm font-medium text-ink-900">{t("later.heading")}</h3>
+              <ul className="space-y-2 text-sm">
+                {[{ id: "", nameAr: t("global") }, ...regions].map((r) => {
+                  const next = material.scheduled[r.id];
+                  const now = material.current[r.id];
+                  return next ? (
+                    <li key={r.id} className="flex flex-wrap items-baseline justify-between gap-2">
+                      <span className="text-ink-900">{r.nameAr}</span>
+                      <span className="text-end">
+                        {now ? <MoneyText value={now.price} /> : "—"}
+                        <Scheduled from={next.effectiveFrom} value={next.price} />
+                      </span>
+                    </li>
+                  ) : null;
+                })}
+              </ul>
+            </section>
+          ) : null}
           {history ? (
             <section aria-label={t("materials.history")} className="pt-2">
               <h3 className="mb-2 text-sm font-medium text-ink-900">{t("materials.history")}</h3>
@@ -424,6 +641,11 @@ function MaterialSheet({
                     <Tr key={h.id}>
                       <Td className="text-ink-900 tabular" lead>
                         <DateText value={h.effectiveFrom} />
+                        {h.effectiveFrom > today() ? (
+                          <StatusChip tone="warning" className="ms-2">
+                            {t("later.chip")}
+                          </StatusChip>
+                        ) : null}
                       </Td>
                       <Td label={t("region")}>{h.regionName ?? t("global")}</Td>
                       <Td label={t("supplier")}>{h.supplierName ?? "—"}</Td>
@@ -431,7 +653,7 @@ function MaterialSheet({
                         <MoneyText value={h.unitPrice} />
                       </Td>
                       <Td className="text-xs text-ink-500" label={t("materials.source")}>
-                        <bdi dir="ltr">{h.source?.split(":")[0] ?? ""}</bdi>
+                        {sourceLabel(h.source, t)}
                       </Td>
                     </Tr>
                   ))}
@@ -457,12 +679,14 @@ function PriceDialog({
   regions,
   suppliers,
   units,
+  onLater,
   onDone,
 }: {
   material: MaterialRow;
   regions: L[];
   suppliers: { id: string; name: string }[];
   units: L[];
+  onLater: OfferLater;
   onDone: () => void;
 }) {
   const t = useTranslations("catalog");
@@ -493,9 +717,11 @@ function PriceDialog({
                 priceUnitId: s("priceUnitId"),
                 effectiveFrom: s("effectiveFrom"),
               }),
-            () => {
+            (r) => {
               toast.success(t("materials.priceAdded"));
               onDone();
+              // the answer is per base unit, whichever unit the form was filled in
+              onLater(r.id, r.unitPrice, r.later);
             },
             { inline: true },
           );
@@ -560,21 +786,31 @@ function PriceDialog({
 export function BulkDialog({
   count,
   title,
+  hint,
   regions,
   suppliers,
+  preview,
   onSubmit,
   onDone,
 }: {
   count: number;
   title?: string;
+  hint?: string;
   regions: L[];
   suppliers?: { id: string; name: string }[];
+  /** How many of the series have a price dated after the chosen date. */
+  preview: (v: {
+    effectiveFrom: string;
+    regionId: string;
+    supplierId?: string;
+  }) => ReturnType<typeof previewBulkPricesAction>;
   onSubmit: (v: {
     clientMutationId: string;
     pct: string;
     effectiveFrom: string;
     regionId: string;
     supplierId?: string;
+    includeLater: boolean;
   }) => ReturnType<typeof bulkAdjustPricesAction>;
   onDone: () => void;
 }) {
@@ -583,10 +819,27 @@ export function BulkDialog({
   // one id per dialog: a double click or a retry returns the first result (no compounding)
   const [mutationId] = useState(() => crypto.randomUUID());
   const { run, pending, error } = useActionRunner();
+  const [from, setFrom] = useState(today);
+  const [regionId, setRegionId] = useState("");
+  const [supplierId, setSupplierId] = useState("");
+  const [scheduled, setScheduled] = useState(0);
+  const [includeLater, setIncludeLater] = useState(false);
+  useEffect(() => {
+    if (!from) return;
+    let stale = false;
+    void preview({ effectiveFrom: from, regionId, supplierId: suppliers ? supplierId : undefined }).then((r) => {
+      if (!stale) setScheduled(r.ok ? r.data.scheduled : 0);
+    });
+    return () => {
+      stale = true;
+    };
+    // `preview` is rebuilt on every render of the parent; the inputs are what matter
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [from, regionId, supplierId]);
   return (
     <DialogContent closeLabel={tc("close")}>
       <DialogTitle>{title ?? t("materials.bulkTitle", { n: count })}</DialogTitle>
-      <DialogDescription>{t("materials.pctHint")}</DialogDescription>
+      <DialogDescription>{hint ?? t("materials.pctHint")}</DialogDescription>
       <form
         className="mt-6 space-y-4"
         onSubmit={(e) => {
@@ -601,6 +854,7 @@ export function BulkDialog({
                 effectiveFrom: s("effectiveFrom"),
                 regionId: s("regionId"),
                 supplierId: suppliers ? s("supplierId") : undefined,
+                includeLater: scheduled > 0 && includeLater,
               }),
             (r) => {
               toast.success(t("materials.bulkDone", { n: r.created }));
@@ -624,10 +878,10 @@ export function BulkDialog({
             />
           </Field>
           <Field id="b-from" label={t("effectiveFrom")}>
-            <DateInput id="b-from" name="effectiveFrom" defaultValue={today()} required />
+            <DateInput id="b-from" name="effectiveFrom" value={from} onValueChange={setFrom} required />
           </Field>
           <Field id="b-region" label={t("region")}>
-            <NativeSelect id="b-region" name="regionId" defaultValue="">
+            <NativeSelect id="b-region" name="regionId" value={regionId} onChange={(e) => setRegionId(e.target.value)}>
               <option value="">{tc("all")}</option>
               {regions.map((r) => (
                 <option key={r.id} value={r.id}>
@@ -638,7 +892,12 @@ export function BulkDialog({
           </Field>
           {suppliers ? (
             <Field id="b-supplier" label={t("supplier")}>
-              <NativeSelect id="b-supplier" name="supplierId" defaultValue="">
+              <NativeSelect
+                id="b-supplier"
+                name="supplierId"
+                value={supplierId}
+                onChange={(e) => setSupplierId(e.target.value)}
+              >
                 <option value="">{tc("all")}</option>
                 {suppliers.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -649,6 +908,15 @@ export function BulkDialog({
             </Field>
           ) : null}
         </div>
+        {scheduled > 0 ? (
+          <div className="rounded-panel bg-warning-50 px-4 py-3 text-sm text-warning-700">
+            <p>{t("later.bulkCount", { n: scheduled })}</p>
+            <label className="mt-1 flex items-center gap-2 pointer-coarse:min-h-11">
+              <Checkbox checked={includeLater} onChange={(e) => setIncludeLater(e.target.checked)} />
+              {t("later.bulkInclude")}
+            </label>
+          </div>
+        ) : null}
         <InlineError error={error} />
         <div className="flex justify-end">
           <Button type="submit" loading={pending}>

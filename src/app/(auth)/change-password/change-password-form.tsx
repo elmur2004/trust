@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState, useTransition } from "react";
@@ -9,7 +10,14 @@ import { Field } from "@/components/ui/input";
 import { PASSWORD_MIN } from "@/lib/auth/constants";
 import { changePasswordAction } from "@/modules/users/actions";
 
-export function ChangePasswordForm({ home }: { home: string }) {
+export function ChangePasswordForm({
+  home,
+  canGoBack = false,
+}: {
+  home: string;
+  /** Opened by choice, not forced: there must be a way out without changing anything (no browser "back" in the app). */
+  canGoBack?: boolean;
+}) {
   const t = useTranslations("auth.changePassword");
   const tErr = useTranslations("errors");
   const router = useRouter();
@@ -56,6 +64,11 @@ export function ChangePasswordForm({ home }: { home: string }) {
       <Button type="submit" size="lg" className="w-full" loading={pending}>
         {t("submit")}
       </Button>
+      {canGoBack ? (
+        <Button asChild variant="ghost" size="lg" className="w-full">
+          <Link href={home}>{t("back")}</Link>
+        </Button>
+      ) : null}
     </form>
   );
 }

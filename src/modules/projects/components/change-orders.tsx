@@ -1,5 +1,5 @@
 "use client";
-import { Plus, Send, Trash2, Undo2, X } from "lucide-react";
+import { Pencil, Plus, Send, Trash2, Undo2, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -28,6 +28,7 @@ import {
   deleteChangeOrderLineAction,
   searchCatalogItemsAction,
   updateChangeOrderHeaderAction,
+  updateChangeOrderLineAction,
 } from "../actions";
 import type { ChangeOrderDto } from "../work-repo";
 import { ChangeOrderStatusChip } from "./status";
@@ -165,11 +166,35 @@ export function ChangeOrderEditor({
   const { run, pending } = useActionRunner();
   const [adding, setAdding] = useState(false);
   const [deciding, setDeciding] = useState(false);
+  const [editing, setEditing] = useState<ChangeOrderDto["lines"][number] | null>(null);
   const [ask, confirmDialog] = useConfirm();
   const draft = co.status === "DRAFT" && co.canEdit;
+  // the header as typed; what differs from the saved one is saved before the client gets it
+  const saved = { title: co.title, reason: co.reason ?? "", supervisionPct: co.supervisionPct };
+  const [header, setHeader] = useState(saved);
+  const [headerSeen, setHeaderSeen] = useState(saved);
+  if (JSON.stringify(headerSeen) !== JSON.stringify(saved)) {
+    setHeaderSeen(saved);
+    setHeader(saved);
+  }
+  const headerForm = useActionRunner();
+  const saveHeader = () =>
+    updateChangeOrderHeaderAction({
+      changeOrderId: co.id,
+      projectId: co.projectId,
+      title: header.title,
+      reason: header.reason || null,
+      supervisionPct: header.supervisionPct,
+    });
   const step = (s: "submit" | "withdraw" | "cancel" | "delete", msg?: string) =>
     run(
-      () => changeOrderStepAction({ changeOrderId: co.id, projectId: co.projectId, step: s }),
+      async () => {
+        if (s === "submit" && draft && JSON.stringify(header) !== JSON.stringify(saved)) {
+          const r = await saveHeader();
+          if (!r.ok) return r; // shown as the error; nothing is submitted
+        }
+        return changeOrderStepAction({ changeOrderId: co.id, projectId: co.projectId, step: s });
+      },
       () => {
         if (msg) toast.success(msg);
         if (s === "delete") router.push(`/projects/${co.projectId}/change-orders`);
@@ -256,7 +281,24 @@ export function ChangeOrderEditor({
       </div>
 
       {confirmDialog}
-      {draft ? <HeaderForm co={co} /> : null}
+      {draft ? (
+        <HeaderForm
+          value={header}
+          onChange={setHeader}
+          pending={headerForm.pending}
+          error={headerForm.error}
+          onSubmit={() =>
+            headerForm.run(
+              saveHeader,
+              () => {
+                toast.success(t("saved"));
+                router.refresh();
+              },
+              { inline: true },
+            )
+          }
+        />
+      ) : null}
 
       <Card className="overflow-clip p-0 md:p-0">
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
@@ -281,7 +323,7 @@ export function ChangeOrderEditor({
                 <Th numeric>{t("lineTotal")}</Th>
                 {draft ? (
                   <Th>
-                    <span className="sr-only">{tc("remove")}</span>
+                    <span className="sr-only">{tc("edit")}</span>
                   </Th>
                 ) : null}
               </tr>
@@ -303,7 +345,15 @@ export function ChangeOrderEditor({
                     <MoneyText value={l.lineTotal} />
                   </Td>
                   {draft ? (
-                    <Td>
+                    <Td className="whitespace-nowrap">
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label={`${tc("edit")}: ${l.descriptionAr}`}
+                        onClick={() => setEditing(l)}
+                      >
+                        <Pencil aria-hidden />
+                      </Button>
                       <Button
                         size="icon-sm"
                         variant="ghost"
@@ -372,38 +422,34 @@ export function ChangeOrderEditor({
       </Card>
 
       {adding ? <AddLineDialog co={co} estimateLines={estimateLines} onClose={() => setAdding(false)} /> : null}
+      {editing ? <EditLineDialog co={co} line={editing} onClose={() => setEditing(null)} /> : null}
       {deciding ? <DecisionDialog co={co} onClose={() => setDeciding(false)} /> : null}
     </div>
   );
 }
 
-function HeaderForm({ co }: { co: ChangeOrderDto }) {
+function HeaderForm({
+  value: f,
+  onChange: setF,
+  pending,
+  error,
+  onSubmit,
+}: {
+  value: { title: string; reason: string; supervisionPct: string };
+  onChange: (next: { title: string; reason: string; supervisionPct: string }) => void;
+  pending: boolean;
+  error: string | null;
+  onSubmit: () => void;
+}) {
   const t = useTranslations("changeOrders");
   const tc = useTranslations("common");
-  const router = useRouter();
-  const { run, pending, error } = useActionRunner();
-  const [f, setF] = useState({ title: co.title, reason: co.reason ?? "", supervisionPct: co.supervisionPct });
   return (
     <Card>
       <form
         className="grid gap-3 sm:grid-cols-4"
         onSubmit={(e) => {
           e.preventDefault();
-          run(
-            () =>
-              updateChangeOrderHeaderAction({
-                changeOrderId: co.id,
-                projectId: co.projectId,
-                title: f.title,
-                reason: f.reason || null,
-                supervisionPct: f.supervisionPct,
-              }),
-            () => {
-              toast.success(t("saved"));
-              router.refresh();
-            },
-            { inline: true },
-          );
+          onSubmit();
         }}
       >
         <Field id="coh-title" label={t("titleLabel")} className="sm:col-span-2">
@@ -587,6 +633,85 @@ function AddLineDialog({
             </Button>
             <Button type="submit" loading={pending}>
               {tc("add")}
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function EditLineDialog({
+  co,
+  line,
+  onClose,
+}: {
+  co: ChangeOrderDto;
+  line: ChangeOrderDto["lines"][number];
+  onClose: () => void;
+}) {
+  const t = useTranslations("changeOrders");
+  const tc = useTranslations("common");
+  const router = useRouter();
+  const { run, pending, error } = useActionRunner();
+  const [qty, setQty] = useState(line.qtyDelta);
+  const [price, setPrice] = useState(line.unitPrice);
+  return (
+    <Dialog open onOpenChange={(v) => !v && onClose()}>
+      <DialogContent closeLabel={tc("close")}>
+        <DialogTitle>{t("editLine")}</DialogTitle>
+        <DialogDescription>{line.descriptionAr}</DialogDescription>
+        <form
+          className="mt-4 space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            run(
+              () =>
+                updateChangeOrderLineAction({
+                  lineId: line.id,
+                  changeOrderId: co.id,
+                  projectId: co.projectId,
+                  qtyDelta: qty,
+                  unitPrice: price || null,
+                }),
+              () => {
+                toast.success(t("saved"));
+                onClose();
+                router.refresh();
+              },
+              { inline: true },
+            );
+          }}
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <Field id="el-qty" label={t("qtyDelta")}>
+              <Input
+                id="el-qty"
+                required
+                dir="ltr"
+                inputMode="decimal"
+                value={qty}
+                onChange={(e) => setQty(normalizeNumberInput(e.target.value))}
+              />
+            </Field>
+            <Field id="el-price" label={t("unitPrice")}>
+              <Input
+                id="el-price"
+                required
+                dir="ltr"
+                inputMode="decimal"
+                value={price}
+                onChange={(e) => setPrice(normalizeNumberInput(e.target.value))}
+              />
+            </Field>
+          </div>
+          <InlineError error={error} />
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={onClose}>
+              {tc("cancel")}
+            </Button>
+            <Button type="submit" loading={pending}>
+              {tc("save")}
             </Button>
           </div>
         </form>

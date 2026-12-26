@@ -1,4 +1,5 @@
 "use client";
+import { useOpenOnParam } from "@/components/shells/use-open-on-param";
 import { Plus } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -18,6 +19,7 @@ import { useActionRunner } from "@/lib/actions/use-action";
 import { createProjectAction } from "../actions";
 import type { ProjectListItem } from "../dto";
 import { ProjectStatusChip } from "./status";
+import { PROJECT_STATUSES } from "../status";
 
 type VersionOption = { versionId: string; label: string };
 type ClientOption = { id: string; name: string; code: string };
@@ -39,6 +41,7 @@ export function ProjectsList({
   const t = useTranslations("projects");
   const ts = useTranslations("projectStatus");
   const [open, setOpen] = useState(!!fromVersion);
+  useOpenOnParam("new", () => canCreate && setOpen(true));
   return (
     <>
       <FilterBar
@@ -56,7 +59,7 @@ export function ProjectsList({
           param="status"
           label={t("statusLabel")}
           allLabel={t("allStatuses")}
-          options={(["PLANNED", "ACTIVE", "ON_HOLD", "HANDED_OVER", "CLOSED"] as const).map((s) => ({
+          options={PROJECT_STATUSES.map((s) => ({
             value: s,
             label: ts(s),
           }))}

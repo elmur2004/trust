@@ -3,43 +3,28 @@ import { Cloud, CloudOff } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useSyncExternalStore } from "react";
 import type { FieldNavItem } from "@/app/(field)/field/_nav";
 import { Logo } from "@/components/trust/logo";
+import { useOnline } from "@/field/use-online";
 import type { Role } from "@/lib/auth/permissions";
 import { cn } from "@/lib/utils";
+import { CountBadge } from "@/modules/chat/components/unread-badge";
+import { useUnread } from "@/modules/chat/components/use-unread";
 import { FIELD_ICONS } from "./icons";
+import { NotificationBell } from "./notification-bell";
 import { UserMenu } from "./user-menu";
 
 /** Pages opened from a tab that live under their own address: the tab they came from stays marked. */
 const SUB_PAGES: Record<string, string[]> = {
-  "/field": ["/field/morning", "/field/report", "/field/ping", "/field/onboarding"],
+  "/field": ["/field/morning", "/field/report", "/field/ping"],
   "/field/tasks": ["/field/photos"],
-  "/field/more": ["/field/payslip", "/field/chat", "/field/notifications"],
+  "/field/more": ["/field/payslip", "/field/chat", "/field/notifications", "/field/visits", "/field/onboarding"],
 };
 const isActive = (pathname: string | null, href: string) =>
   !!pathname &&
   (pathname === href ||
     (href !== "/field" && pathname.startsWith(href + "/")) ||
     (SUB_PAGES[href] ?? []).some((p) => pathname === p || pathname.startsWith(p + "/")));
-
-const subscribeOnline = (cb: () => void) => {
-  window.addEventListener("online", cb);
-  window.addEventListener("offline", cb);
-  return () => {
-    window.removeEventListener("online", cb);
-    window.removeEventListener("offline", cb);
-  };
-};
-
-/** Connectivity only for now; phase 5 adds the Dexie outbox count ("قيد الإرسال"). */
-function useOnline() {
-  return useSyncExternalStore(
-    subscribeOnline,
-    () => navigator.onLine,
-    () => true,
-  );
-}
 
 /** Mobile PWA shell: compact header, content, thumb-reachable bottom nav with 48 px+ targets. */
 export function FieldShell({
@@ -54,6 +39,7 @@ export function FieldShell({
   const t = useTranslations();
   const pathname = usePathname();
   const online = useOnline();
+  const unread = useUnread().total;
   return (
     <div className="flex min-h-dvh flex-col bg-canvas" data-shell="field">
       <header className="@container sticky top-0 z-30 flex min-h-16 items-center gap-2 border-b border-ink-200 bg-canvas/90 px-4 pt-[env(safe-area-inset-top)] backdrop-blur">
@@ -70,6 +56,7 @@ export function FieldShell({
           {online ? <Cloud className="size-3.5" aria-hidden /> : <CloudOff className="size-3.5" aria-hidden />}
           <span className="sr-only @min-[14rem]:not-sr-only">{online ? t("shell.online") : t("shell.offline")}</span>
         </span>
+        <NotificationBell settingsHref="/field/notifications" />
         <UserMenu name={user.name} role={user.role} compact />
       </header>
 
@@ -93,6 +80,7 @@ export function FieldShell({
                   className={cn(
                     "flex min-h-14 flex-col items-center justify-center gap-0.5 text-xs focus-visible:outline-2 focus-visible:outline-gold-500",
                     active ? "text-ink-950" : "text-ink-500",
+                    item.key === "more" && unread > 0 && "relative",
                   )}
                 >
                   <span
@@ -101,6 +89,8 @@ export function FieldShell({
                     <Icon className="size-5" aria-hidden />
                   </span>
                   {t(`field.nav.${item.key}`)}
+                  {/* the chats live under "المزيد" */}
+                  {item.key === "more" ? <CountBadge n={unread} className="absolute end-1 top-1" /> : null}
                 </Link>
               </li>
             );

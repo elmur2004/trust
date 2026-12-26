@@ -3,6 +3,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { assertCan, type Ctx } from "@/lib/auth/permissions";
 import { db } from "@/lib/db";
 import { addDays, cairoTimeToUtc } from "@/lib/time";
+import { describeRecords } from "./records";
 
 export interface AuditRow {
   id: string;
@@ -12,6 +13,10 @@ export interface AuditRow {
   entityType: string;
   entityId: string;
   entityLabel: string | null;
+  /** The page that shows the record, when there is one. */
+  href: string | null;
+  /** Where the request came from: the owner only. */
+  ip?: string | null;
   /** Redacted before/after: the owner only (phase 9 Q14). */
   before?: unknown;
   after?: unknown;
@@ -65,31 +70,34 @@ export async function listAudit(
         actorId: true,
         entityType: true,
         entityId: true,
-        ...(owner ? { before: true, after: true } : {}),
+        ...(owner ? { before: true, after: true, ip: true } : {}),
       },
     }),
     db.auditLog.count({ where }),
   ]);
-  const userIds = [...new Set(rows.flatMap((r) => [r.actorId, r.entityType === "User" ? r.entityId : null]))].filter(
-    (x): x is string => !!x,
-  );
-  const users = await db.user.findMany({
-    where: { id: { in: userIds } },
-    select: { id: true, name: true, username: true },
-  });
+  const userIds = [...new Set(rows.map((r) => r.actorId))].filter((x): x is string => !!x);
+  const [users, records] = await Promise.all([
+    db.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } }),
+    describeRecords(rows),
+  ]);
   const byId = new Map(users.map((u) => [u.id, u]));
   return {
     total,
-    rows: rows.map((r) => ({
-      id: r.id,
-      at: r.at.toISOString(),
-      action: r.action,
-      actorName: r.actorId ? (byId.get(r.actorId)?.name ?? null) : null,
-      entityType: r.entityType,
-      entityId: r.entityId,
-      entityLabel: r.entityType === "User" ? (byId.get(r.entityId)?.username ?? null) : null,
-      ...(owner ? { before: (r as { before?: unknown }).before, after: (r as { after?: unknown }).after } : {}),
-    })),
+    rows: rows.map((r) => {
+      const record = records.get(`${r.entityType}:${r.entityId}`);
+      const secret = r as { before?: unknown; after?: unknown; ip?: string | null };
+      return {
+        id: r.id,
+        at: r.at.toISOString(),
+        action: r.action,
+        actorName: r.actorId ? (byId.get(r.actorId)?.name ?? null) : null,
+        entityType: r.entityType,
+        entityId: r.entityId,
+        entityLabel: record?.label ?? null,
+        href: record?.href ?? null,
+        ...(owner ? { before: secret.before, after: secret.after, ip: secret.ip ?? null } : {}),
+      };
+    }),
   };
 }
 

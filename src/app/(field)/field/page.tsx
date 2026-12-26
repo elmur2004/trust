@@ -1,4 +1,4 @@
-import { ChevronLeft, MapPin, Wallet } from "lucide-react";
+import { CalendarCheck, ChevronLeft, MapPin, Wallet } from "lucide-react";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { EmptyState } from "@/components/trust/empty-state";
@@ -8,10 +8,16 @@ import { Card } from "@/components/ui/skeleton";
 import { can, LIST } from "@/lib/auth/permissions";
 import { requireCtx } from "@/lib/auth/session";
 import { cairoHm } from "@/lib/time";
+import { SetupCard } from "@/modules/attendance/components/setup-card";
 import { TodayAttendance } from "@/modules/attendance/components/today-attendance";
+import { myVisitsToday } from "@/modules/crm/repo";
 import { myCustody } from "@/modules/custody/repo";
+import { DesignerHome } from "@/modules/dashboards/components/designer-home";
 import { ownPayslips } from "@/modules/payroll/repo";
 import { listProjects } from "@/modules/projects/repo";
+import { titleFrom } from "@/lib/i18n/metadata";
+
+export const generateMetadata = titleFrom("titles", "today");
 
 export default async function FieldToday() {
   const ctx = await requireCtx();
@@ -23,6 +29,7 @@ export default async function FieldToday() {
     can(ctx, "custody.spend", { list: true, ownerUserId: ctx.userId }) ? myCustody(ctx) : Promise.resolve(null),
     can(ctx, "payroll.viewOwnPayslip", LIST) ? ownPayslips(ctx) : Promise.resolve([]),
   ]);
+  const visits = can(ctx, "visit.viewOwn", LIST) ? await myVisitsToday(ctx) : 0;
   // the payslip card shows only while its dispute window is open
   const openPayslip = payslips.find((p) => p.status === "DISPUTE_WINDOW" && p.windowEndsAt);
   const firstName = (ctx.name ?? "").replace(/^(م|أ|د)\.\s*/u, "").split(" ")[0] ?? "";
@@ -33,7 +40,24 @@ export default async function FieldToday() {
         {t(cairoHm(new Date()) < "12:00" ? "field.today.greeting" : "field.today.greetingEvening", { name: firstName })}
       </h1>
 
-      {canSeeProjects ? <TodayAttendance /> : null}
+      {canSeeProjects ? (
+        <>
+          <SetupCard username={ctx.username ?? ctx.userId} />
+          <TodayAttendance userId={ctx.userId} />
+        </>
+      ) : null}
+
+      {ctx.role === "DESIGNER" ? <DesignerHome ctx={ctx} /> : null}
+
+      {visits && ctx.role !== "DESIGNER" ? (
+        <Link href="/field/visits" className="block rounded-card">
+          <Card className="flex min-h-16 items-center gap-3 p-4" data-testid="visits-today">
+            <CalendarCheck className="size-5 text-gold-700" aria-hidden />
+            <span className="min-w-0 flex-1 font-medium text-ink-900">{t("crm.field.todayCard", { n: visits })}</span>
+            <ChevronLeft className="size-4 text-ink-400 ltr:-scale-x-100" aria-hidden />
+          </Card>
+        </Link>
+      ) : null}
 
       {openPayslip ? (
         <Link href={`/field/payslip/${openPayslip.id}`} className="block rounded-card">

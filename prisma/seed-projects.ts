@@ -4,6 +4,8 @@
  * order, a contractor with a payment, and a transfer to the Zagazig flat waiting for confirmation. Idempotent: skips
  * when the villa already has a linked version. Also bumps the PROJECT sequence past the scope-demo codes.
  */
+import sharp from "sharp";
+import { uploadImage } from "../src/modules/media/service";
 import type { PrismaClient } from "../src/generated/prisma/client";
 import type { Ctx } from "../src/lib/auth/permissions";
 import * as stock from "../src/modules/inventory/service";
@@ -51,6 +53,18 @@ export async function seedProjects(db: PrismaClient) {
   const contractor = await db.contractor.findFirst({ where: { isActive: true, trades: { has: "مباني" } } });
   if (!supplier || plan.length < 3) return { linked: true };
 
+  // what a site movement carries: the engineer's signature, and why the delivery has no photo (sample data has none)
+  const scribble = await sharp(
+    Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160"><rect width="320" height="160" fill="#fff"/><path d="M20 110 C70 20 100 150 150 80 S230 60 300 95" stroke="#111" stroke-width="3" fill="none"/></svg>',
+    ),
+  )
+    .png()
+    .toBuffer();
+  const signed = async () =>
+    (await uploadImage(shaimaa, { data: scribble, mime: "image/png", kind: "SIGNATURE", projectId: villa.id })).mediaId;
+  const noPhotoReason = "بيانات تجريبية";
+
   // receipts within plan: half of the three biggest materials
   const [a, b, c] = plan;
   for (const p of [a!, b!, c!]) {
@@ -63,6 +77,8 @@ export async function seedProjects(db: PrismaClient) {
       qty,
       unitId: p.material.baseUnitId,
       supplierId: supplier.id,
+      noPhotoReason,
+      signatureAssetId: await signed(),
     });
   }
   // issue to a contractor and the end-of-day return ("طلع 10 ورجع 3")
@@ -75,6 +91,7 @@ export async function seedProjects(db: PrismaClient) {
       qty: issued,
       unitId: a!.material.baseUnitId,
       contractorId: contractor.id,
+      signatureAssetId: await signed(),
     });
     await stock.postMovement(shaimaa, {
       projectId: villa.id,
@@ -110,6 +127,8 @@ export async function seedProjects(db: PrismaClient) {
     unitId: c!.material.baseUnitId,
     supplierId: supplier.id,
     varianceReason: "هالك زيادة في أعمال الدور الأرضي",
+    noPhotoReason,
+    signatureAssetId: await signed(),
   });
   // approved change order: more walls
   const line = await db.estimateLine.findFirst({

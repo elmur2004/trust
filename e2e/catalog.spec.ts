@@ -47,8 +47,35 @@ test.describe("catalog", () => {
     await page.getByRole("button", { name: /تعديل جماعي/ }).click();
     await page.getByLabel("النسبة %").fill("10");
     await page.getByRole("button", { name: "طبّق التعديل" }).click();
-    await expect(page.getByText("اتضاف 1 سعر جديد")).toBeVisible();
+    await expect(page.getByText("اتضاف سعر جديد")).toBeVisible();
     await expect(row).toContainText("110.00");
+  });
+
+  test("the cost preview keeps the region after a save, and prices are edited in the grid", async ({ page }) => {
+    await login(page, "mahmoud", undefined, /\/dashboard$/);
+    await page.goto("/catalog/items?q=BW-25");
+    await page.getByTestId("item-row-BW-25").getByRole("button", { name: "مباني طوب أحمر ٢٥ سم" }).click();
+    await page.getByRole("tab", { name: "تفصيل التكلفة" }).click();
+    await page.getByLabel("معاينة في منطقة").selectOption({ label: "الشروق" });
+    await expect(page.getByRole("dialog")).toContainText("422.83");
+    await page.getByRole("tab", { name: "البيانات" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "حفظ", exact: true }).click();
+    await expect(page.getByText("البند اتحفظ")).toBeVisible();
+    await page.getByRole("tab", { name: "تفصيل التكلفة" }).click();
+    await expect(page.getByRole("dialog")).toContainText("422.83");
+
+    const name = `خامة شبكة ${Date.now()}`;
+    await page.goto("/catalog/materials");
+    await page.getByRole("button", { name: "خامة جديدة" }).click();
+    await page.getByLabel("الاسم بالعربي").fill(name);
+    await page.getByLabel("الوحدة الأساسية").selectOption({ label: "كجم" });
+    await page.getByRole("button", { name: "حفظ" }).click();
+    await page.getByRole("searchbox", { name: "ابحث باسم الخامة أو الكود" }).fill(name);
+    const row = page.getByRole("row").filter({ hasText: name });
+    await row.getByRole("button", { name: /عدّل السعر — .* — عام/ }).click();
+    await row.getByRole("textbox").fill("75");
+    await row.getByRole("textbox").press("Enter");
+    await expect(row).toContainText("75.00");
   });
 
   test("accountant can view but not edit; site engineer has no access", async ({ browser }) => {

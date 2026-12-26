@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { itemProgressPct, qtyAboveExpected } from "@/lib/money";
-import { canMove, formatRecurrence, occursOn, parseRecurrence, reportFlags, type FlagInput } from "../rules";
+import {
+  canMove,
+  formatRecurrence,
+  occursOn,
+  parseRecurrence,
+  reportFlags,
+  type FlagInput,
+  mergeChecklist,
+  takesTasks,
+  nextOccurrence,
+  readChecklist,
+} from "../rules";
 
 const base: FlagInput = {
   status: "SUBMITTED",
@@ -95,5 +106,37 @@ describe("money helpers for tasks", () => {
     expect(itemProgressPct(["10", "15.5"], "40")!.toString()).toBe("63.8");
     expect(itemProgressPct(["50"], "40")!.toString()).toBe("100");
     expect(itemProgressPct(["5"], "0")).toBeNull();
+  });
+});
+
+describe("checklist and next run", () => {
+  it("keeps the tick of a line that keeps its words and ignores anything malformed", () => {
+    const old = readChecklist([{ text: "أ", done: true }, { text: "ب" }, "x", null]);
+    expect(old).toEqual([
+      { text: "أ", done: true },
+      { text: "ب", done: false },
+    ]);
+    expect(mergeChecklist(old, ["ج", "أ"])).toEqual([
+      { text: "ج", done: false },
+      { text: "أ", done: true },
+    ]);
+    expect(readChecklist(null)).toEqual([]);
+  });
+
+  it("finds the next day a template runs, or none once it ended", () => {
+    // 2026-12-23 is a Wednesday; 6 = Saturday
+    const weekly = { recurrence: "WEEKLY:6", startsOn: "2026-12-01", endsOn: null };
+    expect(nextOccurrence(weekly, "2026-12-23")).toBe("2026-12-26");
+    expect(nextOccurrence({ ...weekly, recurrence: "DAILY", startsOn: "2027-01-05" }, "2026-12-23")).toBe("2027-01-05");
+    expect(nextOccurrence({ ...weekly, endsOn: "2026-12-25" }, "2026-12-23")).toBeNull();
+  });
+});
+
+describe("takesTasks", () => {
+  it("only a planned or running project takes new or changed tasks", () => {
+    expect(["PLANNED", "ACTIVE", "ON_HOLD", "HANDED_OVER", "CLOSED", "CANCELLED"].filter(takesTasks)).toEqual([
+      "PLANNED",
+      "ACTIVE",
+    ]);
   });
 });

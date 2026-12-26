@@ -6,6 +6,57 @@ _Update at the end of every task._
 
 **All phases (0–9) done** (2026-11-29). Phase 9 — Dashboards, notifications, settings and hardening: done. Defaults applied without owner answers are in `docs/00-requirements.md` §5 (Phase 0–9 decisions — owner to confirm). Git on `main`, pushed to `origin` = `https://github.com/elmur2004/trust.git` (first commit 2026-11-29).
 
+## Completion of the phase-1 scope (2026-12-26)
+
+Every gap the specs still had before go-live was built, tests first. Defaults applied without an owner answer, and the
+questions they raise: `docs/00-requirements.md` §5 "Completion (2026-12-23)".
+
+**Built**
+
+- **Estimates and quotations**: copy for another client, acceptance note and file, scheduled prices, archive and Excel
+  export in the catalog, preparation-fee gate, discount reason only when ticked; quotation versions, cancel and payment
+  status; what is typed but not saved goes with the send.
+- **Clients**: files, visits on the phone (`/field/visits`), portal account from the client's page.
+- **Projects and stores**: address search and geofence map, cancelling a project, contractor receipts and accepted
+  quantities; photo and signature on stock movements, returned requests, history per material; supplier bills
+  (`/finance/bills`) and contractor payments of every site.
+- **Attendance and payroll**: leave records, days corrected by hand, phones per person, overtime with its measured
+  time, evidence pages, own payslip for office staff, deleting a run that was never approved.
+- **Finance, custody, portal**: payment plan editing, payment requests, lock overrides, editing a pending spend, custody
+  statement; portal home with stage, documents and notifications.
+- **Chats, media, platform**: files, mentions and unread counts (`/chats`), section galleries, Excel exports, audit log
+  with record names, settings screens, dashboards for each role, offline reading in the field app.
+
+**Money rules corrected by the last reviews**
+
+- Supplier bills replay the store's movements at the moving average (`src/modules/inventory/valuation.ts`): goods the
+  supplier took back are not taken off twice, the order of bills does not matter, and voiding leaves no trace.
+- A disputed custody deduction leaves the rest held as custody; it used to be credited in full and refunded too.
+
+**Database**: `20261223100000_completion_enums`, `20261223101000_completion`. Also run on a database at the previous
+migration that held data: no row lost, no drift from the schema, no trigger left disabled. Rollback note:
+`docs/runbook.md`.
+
+**Checks (2026-12-26)**
+
+- Lint and typecheck clean; production build passes; a fresh database migrates and seeds twice.
+- 1122 unit tests, 7 PDF tests and the full integration suite in four parts (109 + 175 + 85 + 111) pass, with the
+  ledger reconciliation after every integration file.
+- Browser tests on the production build with a fresh database: every scenario passes, but not all in one run. The full
+  run gave 51 passed, 5 failed, 1 not run. One failure was a connection reset; the others were specs that sent an old
+  emulated position, their follow-ons, and the phone-setup screen. No app code changed; the specs did, and those
+  scenarios then passed on fresh databases.
+- `links.spec.ts` opens every link each of the seven roles can reach.
+- `ledger-money-reviewer` and `authz-auditor` ran on the change; their findings are fixed.
+
+**Left**
+
+- New screens without their own e2e spec (integration, unit and link tests cover them): supplier bills, leave and manual
+  days, field visits, client files, exports, project cancel, portal documents.
+- A real iPhone and Android phone, a real screen reader, and address search against the live service.
+- `scripts/perf/dashboard-queries.ts` was not rerun after the dashboards gained queries.
+- The Dokploy deployment cannot be seen from this machine.
+
 ## Business-logic and money audit (2026-12-20)
 
 Every stored figure and business rule was tested against the specs; each bug below has a test that failed before its fix. Decisions and the 15 questions it raised for the owner: `docs/00-requirements.md` §5 "Business-logic and money audit".
@@ -479,7 +530,6 @@ Requirements, architecture, roadmap, module specs, screens, design system, Prism
 - Confirm the Phase 0 defaults (STOREKEEPER sees all sites; DESIGNER uses the field app; usernames Latin-only; session lengths; who manages which accounts).
 - **Client passwords are issued by staff**, so a manager/accountant could sign in as a client. Before phase 3 adds "client accepts estimate": deliver client passwords by SMS/WhatsApp, or require the client to change it and tag client decisions with the session?
 - Original vector logo (SVG/AI) for crisp PDFs and icons.
-- Turn on passkey/biometric at check-in (`attendance.requirePasskey`)? Default OFF.
 - Domain name for production and the offsite backup storage provider (restic on S3-compatible storage: Backblaze / Wasabi / Contabo Object Storage).
 - Which tables need an Excel export (phase 9 Q13).
 - Weekend days and working hours for site vs office staff (seed uses Friday, 08–16 site, 09–17 office).

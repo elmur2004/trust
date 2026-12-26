@@ -24,7 +24,8 @@ export type NavIcon =
   | "banknote"
   | "settings"
   | "user-cog"
-  | "history";
+  | "history"
+  | "chat";
 
 export interface NavItem {
   key: string; // i18n key under nav.*
@@ -69,6 +70,8 @@ export const NAV: NavGroup[] = [
       },
       { key: "tasks", href: "/tasks", icon: "check", actions: ["task.assign"], ready: true },
       { key: "reports", href: "/reports", icon: "report", actions: ["report.review"], ready: true },
+      // every office role; engineers and clients read chats in their own apps
+      { key: "chats", href: "/chats", icon: "chat", actions: ["dashboard.view"], ready: true },
       { key: "inventory", href: "/inventory", icon: "box", actions: ["inventory.view"], ready: true },
     ],
   },

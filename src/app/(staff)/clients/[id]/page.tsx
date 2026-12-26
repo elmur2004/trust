@@ -8,14 +8,21 @@ import { getClientProfile, staffOptions } from "@/modules/crm/repo";
 
 export const generateMetadata = titleFrom("crm", "profile");
 
-export default async function ClientPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function ClientPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ visit?: string }>;
+}) {
   const ctx = await requirePermission("client.view");
   const { id } = await params;
   const p = await getClientProfile(ctx, id);
   if (!p) notFound();
-  const [staff, regions] = await Promise.all([
+  const [staff, regions, { visit }] = await Promise.all([
     staffOptions(ctx),
     can(ctx, "catalog.view") ? listRegions(ctx) : Promise.resolve([]),
+    searchParams,
   ]);
   return (
     <ClientProfileScreen
@@ -24,6 +31,8 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
       staff={staff.map((u) => ({ id: u.id, name: u.name }))}
       canManage={can(ctx, "client.manage")}
       canQuote={can(ctx, "quotation.manage")}
+      canAccount={can(ctx, "user.manageClientAccounts")}
+      openVisit={visit ?? null}
     />
   );
 }

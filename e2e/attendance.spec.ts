@@ -21,8 +21,12 @@ test.describe("attendance (staff)", () => {
     }
 
     await page.goto("/attendance/sheet");
-    await expect(page.getByRole("table")).toBeVisible();
+    // the day grid, then each person's totals; a cell opens the day
+    await expect(page.getByRole("table", { name: "كشف الشهر" })).toBeVisible();
+    await expect(page.getByRole("table", { name: "إجمالي الشهر" })).toBeVisible();
     await expect(page.getByRole("rowheader", { name: "م. شيماء علي" })).toBeVisible();
+    await page.getByRole("button", { name: /^م\. شيماء علي — 01\// }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
   });
 
   test("engineers cannot open the staff attendance pages", async ({ page }) => {

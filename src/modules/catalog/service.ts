@@ -10,17 +10,24 @@ import { db, type Tx } from "@/lib/db";
 import { Conflict, NotFound, Validation } from "@/lib/errors";
 import { applyPctChange, D, perBaseUnit } from "@/lib/money";
 import { asDbDate, dateOnly } from "@/lib/time";
+import { itemWhere, subtreeIds } from "./filters";
+import { lockItems } from "./lock";
 import type {
+  BulkFixedInput,
   BulkLaborInput,
+  BulkLaborPreviewInput,
   BulkPriceInput,
+  BulkPricePreviewInput,
   CategoryInput,
   ContractorInput,
+  FixedPreviewInput,
   ItemInput,
   LaborRateInput,
   MaterialInput,
   PriceInput,
   RegionInput,
   SetActiveInput,
+  SetBundlesInput,
   SetComponentsInput,
   SupplierInput,
   UnitInput,
@@ -84,7 +91,14 @@ export async function saveRegion(ctx: Ctx, input: RegionInput) {
 /** New references must point at active rows (archived ones stay visible on old data only). 422 otherwise. */
 async function assertActiveRefs(
   tx: Tx,
-  refs: { materialIds?: string[]; supplierId?: string | null; contractorId?: string | null; regionId?: string | null },
+  refs: {
+    materialIds?: string[];
+    supplierId?: string | null;
+    contractorId?: string | null;
+    regionId?: string | null;
+    categoryId?: string | null;
+    unitId?: string | null;
+  },
 ) {
   const bad = (n: number, expected: number) => n !== expected;
   if (refs.materialIds?.length) {
@@ -98,6 +112,10 @@ async function assertActiveRefs(
     throw Validation("المقاول مؤرشف أو مش موجود", [{ message: "INACTIVE_REFERENCE" }]);
   if (refs.regionId && bad(await tx.region.count({ where: { id: refs.regionId, isActive: true } }), 1))
     throw Validation("المنطقة مؤرشفة أو مش موجودة", [{ message: "INACTIVE_REFERENCE" }]);
+  if (refs.categoryId && bad(await tx.itemCategory.count({ where: { id: refs.categoryId, isActive: true } }), 1))
+    throw Validation("القسم مؤرشف أو مش موجود", [{ message: "INACTIVE_REFERENCE" }]);
+  if (refs.unitId && bad(await tx.unit.count({ where: { id: refs.unitId, isActive: true } }), 1))
+    throw Validation("الوحدة مؤرشفة أو مش موجودة", [{ message: "INACTIVE_REFERENCE" }]);
 }
 
 // ───────────── archive (any catalog entity) ─────────────
@@ -297,7 +315,120 @@ export async function addMaterialPrice(ctx: Ctx, input: PriceInput) {
       ...row,
       entered: { unitPrice: input.unitPrice, priceUnitId: input.priceUnitId ?? null },
     });
-    return { id: row.id };
+    const later = laterValues(await laterPrices(tx, row), row.unitPrice);
+    return { id: row.id, unitPrice: row.unitPrice.toString(), later };
+  });
+}
+
+// ───────────── prices scheduled for later ─────────────
+// A new price never changes a later row of its series: the answer names them, and the user may ask for the new value
+// on those dates too (more rows; on one day the newest row wins, as in pricing.ts).
+
+export interface LaterPrice {
+  effectiveFrom: string;
+  value: string;
+}
+
+/** The winning row of every later date, oldest date first. `rows` come ordered date asc, createdAt desc, id desc. */
+const winnerPerDate = <T extends { effectiveFrom: Date }>(rows: T[]) =>
+  [...new Map([...rows].reverse().map((r) => [r.effectiveFrom.getTime(), r])).values()].reverse();
+
+const laterOrder = [{ effectiveFrom: "asc" }, { createdAt: "desc" }, { id: "desc" }] as const;
+
+interface PriceSeries {
+  materialId: string;
+  regionId: string | null;
+  supplierId: string | null;
+  effectiveFrom: Date;
+}
+const laterPrices = async (tx: Tx, s: PriceSeries) =>
+  winnerPerDate(
+    await tx.materialPrice.findMany({
+      where: {
+        materialId: s.materialId,
+        regionId: s.regionId,
+        supplierId: s.supplierId,
+        effectiveFrom: { gt: s.effectiveFrom },
+      },
+      orderBy: [...laterOrder],
+    }),
+  ).map((r) => ({ ...r, value: r.unitPrice }));
+
+interface RateSeries {
+  itemId: string;
+  regionId: string | null;
+  contractorId: string | null;
+  effectiveFrom: Date;
+}
+const laterRates = async (tx: Tx, s: RateSeries) =>
+  winnerPerDate(
+    await tx.laborRate.findMany({
+      where: {
+        itemId: s.itemId,
+        regionId: s.regionId,
+        contractorId: s.contractorId,
+        effectiveFrom: { gt: s.effectiveFrom },
+      },
+      orderBy: [...laterOrder],
+    }),
+  ).map((r) => ({ ...r, value: r.unitRate }));
+
+/** The later dates whose value differs from the one just written. */
+const laterValues = (rows: { effectiveFrom: Date; value: { toString(): string } }[], now: { toString(): string }) =>
+  rows
+    .filter((r) => r.value.toString() !== now.toString())
+    .map((r): LaterPrice => ({ effectiveFrom: dateOnly(r.effectiveFrom), value: r.value.toString() }));
+
+/** Writes a price already added on every later date of its series that still differs. Safe to repeat. */
+export async function applyPriceToLater(ctx: Ctx, input: { id: string }) {
+  editor(ctx);
+  return db.$transaction(async (tx) => {
+    await lockBulk(tx);
+    const row = await tx.materialPrice.findUnique({ where: { id: input.id } });
+    if (!row) throw NotFound("السعر");
+    const later = (await laterPrices(tx, row)).filter((l) => !l.unitPrice.eq(row.unitPrice));
+    for (const l of later) {
+      const added = await tx.materialPrice.create({
+        data: {
+          materialId: row.materialId,
+          regionId: row.regionId,
+          supplierId: row.supplierId,
+          unitPrice: row.unitPrice,
+          effectiveFrom: l.effectiveFrom,
+          effectiveTo: l.effectiveTo,
+          source: "manual",
+          createdById: ctx.userId,
+        },
+      });
+      await log(tx, ctx, "catalog.price.add", "MaterialPrice", added.id, { replaces: l.id }, added);
+    }
+    return { created: later.length };
+  });
+}
+
+/** The same for a labour rate. */
+export async function applyRateToLater(ctx: Ctx, input: { id: string }) {
+  editor(ctx);
+  return db.$transaction(async (tx) => {
+    await lockBulk(tx);
+    const row = await tx.laborRate.findUnique({ where: { id: input.id } });
+    if (!row) throw NotFound("المصنعية");
+    const later = (await laterRates(tx, row)).filter((l) => !l.unitRate.eq(row.unitRate));
+    for (const l of later) {
+      const added = await tx.laborRate.create({
+        data: {
+          itemId: row.itemId,
+          regionId: row.regionId,
+          contractorId: row.contractorId,
+          unitRate: row.unitRate,
+          effectiveFrom: l.effectiveFrom,
+          effectiveTo: l.effectiveTo,
+          createdById: ctx.userId,
+        },
+      });
+      await log(tx, ctx, "catalog.labor.add", "LaborRate", added.id, { replaces: l.id }, added);
+    }
+    return { created: later.length };
   });
 }
 
@@ -325,14 +456,50 @@ function latestPerSeries<T extends SeriesRow>(rows: T[]): T[] {
   return [...best.values()];
 }
 
+const lockBulk = (tx: Tx) => tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('catalog.bulk'))`;
+
 /**
  * Bulk updates are serialised (advisory lock) and idempotent by the client's mutation id: a double click or a retry
  * returns the first result instead of compounding the percentage on the row it just created.
  */
-async function beginBulk(tx: Tx, action: "catalog.price.bulk" | "catalog.labor.bulk", batchId: string) {
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('catalog.bulk'))`;
+async function beginBulk(
+  tx: Tx,
+  action: "catalog.price.bulk" | "catalog.labor.bulk" | "catalog.item.fixedBulk",
+  batchId: string,
+) {
+  await lockBulk(tx);
   const prev = await tx.auditLog.findFirst({ where: { action, entityId: batchId }, select: { after: true } });
   return prev ? { created: Number((prev.after as { created?: number } | null)?.created ?? 0), batchId } : null;
+}
+
+/** The current series a bulk price change touches, and for those with later prices the winner of each later date. */
+async function bulkPriceSeries(tx: Tx, input: BulkPricePreviewInput) {
+  const at = asDbDate(input.effectiveFrom);
+  const where = {
+    materialId: { in: input.materialIds },
+    ...(input.regionId ? { regionId: input.regionId } : {}),
+    ...(input.supplierId ? { supplierId: input.supplierId } : {}),
+  };
+  const keyOf = (r: { materialId: string; regionId: string | null; supplierId: string | null }) =>
+    `${r.materialId}|${r.regionId ?? ""}|${r.supplierId ?? ""}`;
+  const rows = await tx.materialPrice.findMany({
+    where: { ...where, effectiveFrom: { lte: at }, OR: [{ effectiveTo: null }, { effectiveTo: { gte: at } }] },
+  });
+  const latest = latestPerSeries(rows.map((r) => ({ ...r, key: keyOf(r), value: r.unitPrice.toString() })));
+  const keys = new Set(latest.map((r) => r.key));
+  const later = await tx.materialPrice.findMany({
+    where: { ...where, effectiveFrom: { gt: at } },
+    orderBy: [...laterOrder],
+  });
+  const bySeries = new Map<string, typeof later>();
+  for (const r of later) if (keys.has(keyOf(r))) bySeries.set(keyOf(r), [...(bySeries.get(keyOf(r)) ?? []), r]);
+  return { at, latest, scheduled: bySeries.size, later: [...bySeries.values()].flatMap(winnerPerDate) };
+}
+
+export async function previewBulkPrices(ctx: Ctx, input: BulkPricePreviewInput) {
+  editor(ctx);
+  const s = await bulkPriceSeries(db, input);
+  return { series: s.latest.length, scheduled: s.scheduled };
 }
 
 /** "+7% from <date>" on every current (region, supplier) series of the selected materials. One audit row. */
@@ -342,41 +509,16 @@ export async function bulkAdjustPrices(ctx: Ctx, input: BulkPriceInput) {
   return db.$transaction(async (tx) => {
     const done = await beginBulk(tx, "catalog.price.bulk", batchId);
     if (done) return done;
-    const at = asDbDate(input.effectiveFrom);
-    const rows = await tx.materialPrice.findMany({
-      where: {
-        materialId: { in: input.materialIds },
-        effectiveFrom: { lte: at },
-        OR: [{ effectiveTo: null }, { effectiveTo: { gte: at } }],
-        ...(input.regionId !== undefined && input.regionId !== null ? { regionId: input.regionId } : {}),
-        ...(input.supplierId ? { supplierId: input.supplierId } : {}),
-      },
-      select: {
-        id: true,
-        materialId: true,
-        regionId: true,
-        supplierId: true,
-        unitPrice: true,
-        effectiveFrom: true,
-        effectiveTo: true,
-        createdAt: true,
-      },
-    });
-    const latest = latestPerSeries(
-      rows.map((r) => ({
-        ...r,
-        key: `${r.materialId}|${r.regionId ?? ""}|${r.supplierId ?? ""}`,
-        value: r.unitPrice.toString(),
-      })),
-    );
+    const { at, latest, scheduled, later } = await bulkPriceSeries(tx, input);
     if (latest.length === 0) throw Validation("مفيش أسعار حالية للخامات دي", [{ message: "NO_CURRENT_PRICES" }]);
+    const rows = [...latest.map((r) => ({ ...r, effectiveFrom: at })), ...(input.includeLater ? later : [])];
     await tx.materialPrice.createMany({
-      data: latest.map((r) => ({
+      data: rows.map((r) => ({
         materialId: r.materialId,
         regionId: r.regionId,
         supplierId: r.supplierId,
         unitPrice: applyPctChange(r.unitPrice, input.pct),
-        effectiveFrom: at,
+        effectiveFrom: r.effectiveFrom,
         effectiveTo: r.effectiveTo,
         source: `bulk:${batchId}`,
         createdById: ctx.userId,
@@ -386,11 +528,13 @@ export async function bulkAdjustPrices(ctx: Ctx, input: BulkPriceInput) {
       pct: input.pct,
       effectiveFrom: input.effectiveFrom,
       materials: input.materialIds.length,
-      created: latest.length,
+      created: rows.length,
+      scheduled,
+      includeLater: !!input.includeLater,
       regionId: input.regionId ?? null,
       supplierId: input.supplierId ?? null,
     });
-    return { created: latest.length, batchId };
+    return { created: rows.length, batchId };
   });
 }
 
@@ -399,8 +543,20 @@ export async function bulkAdjustPrices(ctx: Ctx, input: BulkPriceInput) {
 export async function saveItem(ctx: Ctx, input: ItemInput) {
   editor(ctx);
   return db.$transaction(async (tx) => {
+    if (input.id) await lockItems(tx, [input.id]);
     const before = input.id ? await tx.catalogItem.findUnique({ where: { id: input.id } }) : null;
     if (input.id && !before) throw NotFound("البند");
+    // the form posts the fixed price it was opened with: it must not undo a change made meanwhile
+    if (before && input.revision !== before.revision)
+      throw Conflict("STALE", "سعر البند اتغيّر وانت فاتحه؛ حمّل البند تاني وشوف السعر الجديد", [
+        { message: "ITEM_STALE" },
+      ]);
+    // an archived category, unit or supplier the item already has stays; a new archived one is refused
+    await assertActiveRefs(tx, {
+      categoryId: input.categoryId === before?.categoryId ? null : input.categoryId,
+      unitId: input.unitId === before?.unitId ? null : input.unitId,
+      supplierId: input.supplierId === before?.supplierId ? null : input.supplierId,
+    });
     const fixed = input.pricingMode === "FIXED" && input.fixedUnitPrice ? D(input.fixedUnitPrice) : null;
     const priceShapeChanged =
       !!before &&
@@ -429,7 +585,7 @@ export async function saveItem(ctx: Ctx, input: ItemInput) {
         })
       : await tx.catalogItem.create({ data });
     await log(tx, ctx, "catalog.item.save", "CatalogItem", after.id, before, after);
-    return { id: after.id };
+    return { id: after.id, revision: after.revision };
   });
 }
 
@@ -462,6 +618,108 @@ export async function setItemComponents(ctx: Ctx, input: SetComponentsInput) {
   });
 }
 
+// ───────────── related items ("بند بياخد معاه") ─────────────
+
+/** Replaces the related items of one item. Archived items can't be added (ones already there may stay). */
+export async function setItemBundles(ctx: Ctx, input: SetBundlesInput) {
+  editor(ctx);
+  return db.$transaction(async (tx) => {
+    const item = await tx.catalogItem.findUnique({ where: { id: input.itemId }, include: { bundleFrom: true } });
+    if (!item) throw NotFound("البند");
+    const ids = input.bundles.map((b) => b.childItemId);
+    if (ids.includes(item.id)) throw Validation("البند مينفعش ياخد نفسه", [{ message: "BUNDLE_SELF" }]);
+    const before = item.bundleFrom.map((b) => ({ childItemId: b.childItemId, qtyRatio: b.qtyRatio.toString() }));
+    const kept = new Set(before.map((b) => b.childItemId));
+    const added = ids.filter((id) => !kept.has(id));
+    if ((await tx.catalogItem.count({ where: { id: { in: added }, isActive: true } })) !== added.length)
+      throw Validation("بند مؤرشف أو مش موجود", [{ message: "INACTIVE_REFERENCE" }]);
+    await tx.itemBundle.deleteMany({ where: { parentItemId: item.id } });
+    if (input.bundles.length)
+      await tx.itemBundle.createMany({
+        data: input.bundles.map((b) => ({
+          parentItemId: item.id,
+          childItemId: b.childItemId,
+          qtyRatio: D(b.qtyRatio),
+        })),
+      });
+    await log(tx, ctx, "catalog.item.bundles", "CatalogItem", item.id, before, input.bundles);
+    return { id: item.id };
+  });
+}
+
+// ───────────── bulk +% on fixed prices ─────────────
+
+const fixedSelect = { id: true, code: true, nameAr: true, fixedUnitPrice: true } as const;
+
+/** Old → new price of every active FIXED item the filter finds. Reads only. */
+export async function previewFixedPrices(ctx: Ctx, input: FixedPreviewInput) {
+  editor(ctx);
+  const categoryIds = input.categoryId ? await subtreeIds(db, input.categoryId) : undefined;
+  const rows = await db.catalogItem.findMany({
+    where: {
+      AND: [
+        itemWhere({ q: input.q, supplierId: input.supplierId, mode: "FIXED" }, categoryIds),
+        { fixedUnitPrice: { not: null } },
+      ],
+    },
+    orderBy: { nameAr: "asc" },
+    select: fixedSelect,
+  });
+  return rows.map((r) => ({
+    id: r.id,
+    code: r.code,
+    nameAr: r.nameAr,
+    from: r.fixedUnitPrice!.toString(),
+    to: applyPctChange(r.fixedUnitPrice!, input.pct).toString(),
+  }));
+}
+
+/** Applies the previewed raise now (fixed prices have no dated history): one audit row per item, one for the batch. */
+export async function bulkAdjustFixedPrices(ctx: Ctx, input: BulkFixedInput) {
+  editor(ctx);
+  const batchId = input.clientMutationId;
+  return db.$transaction(
+    async (tx) => {
+      const done = await beginBulk(tx, "catalog.item.fixedBulk", batchId);
+      if (done) return done;
+      const shown = new Map(input.items.map((i) => [i.id, D(i.from)]));
+      // held until commit, so no price can move between the comparison and the write
+      await lockItems(tx, [...shown.keys()]);
+      const rows = await tx.catalogItem.findMany({
+        where: { id: { in: [...shown.keys()] }, isActive: true, pricingMode: "FIXED" },
+        select: fixedSelect,
+      });
+      if (
+        rows.length !== shown.size ||
+        rows.some((r) => !r.fixedUnitPrice || !shown.get(r.id)!.eq(r.fixedUnitPrice.toString()))
+      )
+        throw Conflict("PRICES_CHANGED", "الأسعار اتغيّرت من ساعة المعاينة، اعملها تاني");
+      for (const r of rows) {
+        const next = applyPctChange(r.fixedUnitPrice!, input.pct);
+        await tx.catalogItem.update({
+          where: { id: r.id },
+          data: { fixedUnitPrice: next, revision: { increment: 1 } },
+        });
+        await log(
+          tx,
+          ctx,
+          "catalog.item.fixedPrice",
+          "CatalogItem",
+          r.id,
+          { fixedUnitPrice: r.fixedUnitPrice!.toString() },
+          { fixedUnitPrice: next.toString(), pct: input.pct, batchId },
+        );
+      }
+      await log(tx, ctx, "catalog.item.fixedBulk", "CatalogItem", batchId, null, {
+        pct: input.pct,
+        created: rows.length,
+      });
+      return { created: rows.length, batchId };
+    },
+    { timeout: 120_000, maxWait: 10_000 },
+  );
+}
+
 // ───────────── labour ─────────────
 
 export async function addLaborRate(ctx: Ctx, input: LaborRateInput) {
@@ -483,8 +741,38 @@ export async function addLaborRate(ctx: Ctx, input: LaborRateInput) {
       },
     });
     await log(tx, ctx, "catalog.labor.add", "LaborRate", row.id, null, row);
-    return { id: row.id };
+    const later = laterValues(await laterRates(tx, row), row.unitRate);
+    return { id: row.id, unitRate: row.unitRate.toString(), later };
   });
+}
+
+/** The current default (non-contractor) series of the selected items, and their later winners. */
+async function bulkLaborSeries(tx: Tx, input: BulkLaborPreviewInput) {
+  const at = asDbDate(input.effectiveFrom);
+  const where = {
+    itemId: { in: input.itemIds },
+    contractorId: null,
+    ...(input.regionId ? { regionId: input.regionId } : {}),
+  };
+  const keyOf = (r: { itemId: string; regionId: string | null }) => `${r.itemId}|${r.regionId ?? ""}`;
+  const rows = await tx.laborRate.findMany({
+    where: { ...where, effectiveFrom: { lte: at }, OR: [{ effectiveTo: null }, { effectiveTo: { gte: at } }] },
+  });
+  const latest = latestPerSeries(rows.map((r) => ({ ...r, key: keyOf(r), value: r.unitRate.toString() })));
+  const keys = new Set(latest.map((r) => r.key));
+  const later = await tx.laborRate.findMany({
+    where: { ...where, effectiveFrom: { gt: at } },
+    orderBy: [...laterOrder],
+  });
+  const bySeries = new Map<string, typeof later>();
+  for (const r of later) if (keys.has(keyOf(r))) bySeries.set(keyOf(r), [...(bySeries.get(keyOf(r)) ?? []), r]);
+  return { at, latest, scheduled: bySeries.size, later: [...bySeries.values()].flatMap(winnerPerDate) };
+}
+
+export async function previewBulkLabor(ctx: Ctx, input: BulkLaborPreviewInput) {
+  editor(ctx);
+  const s = await bulkLaborSeries(db, input);
+  return { series: s.latest.length, scheduled: s.scheduled };
 }
 
 /** "+5% from <date>" on every current default (non-contractor) labour series of the selected items. */
@@ -494,36 +782,16 @@ export async function bulkAdjustLaborRates(ctx: Ctx, input: BulkLaborInput) {
   return db.$transaction(async (tx) => {
     const done = await beginBulk(tx, "catalog.labor.bulk", batchId);
     if (done) return done;
-    const at = asDbDate(input.effectiveFrom);
-    const rows = await tx.laborRate.findMany({
-      where: {
-        itemId: { in: input.itemIds },
-        contractorId: null,
-        effectiveFrom: { lte: at },
-        OR: [{ effectiveTo: null }, { effectiveTo: { gte: at } }],
-        ...(input.regionId ? { regionId: input.regionId } : {}),
-      },
-      select: {
-        id: true,
-        itemId: true,
-        regionId: true,
-        unitRate: true,
-        effectiveFrom: true,
-        effectiveTo: true,
-        createdAt: true,
-      },
-    });
-    const latest = latestPerSeries(
-      rows.map((r) => ({ ...r, key: `${r.itemId}|${r.regionId ?? ""}`, value: r.unitRate.toString() })),
-    );
+    const { at, latest, scheduled, later } = await bulkLaborSeries(tx, input);
     if (latest.length === 0) throw Validation("مفيش مصنعيات حالية للبنود دي", [{ message: "NO_CURRENT_PRICES" }]);
+    const rows = [...latest.map((r) => ({ ...r, effectiveFrom: at })), ...(input.includeLater ? later : [])];
     await tx.laborRate.createMany({
-      data: latest.map((r) => ({
+      data: rows.map((r) => ({
         itemId: r.itemId,
         regionId: r.regionId,
         contractorId: null,
         unitRate: applyPctChange(r.unitRate, input.pct),
-        effectiveFrom: at,
+        effectiveFrom: r.effectiveFrom,
         effectiveTo: r.effectiveTo,
         createdById: ctx.userId,
       })),
@@ -532,9 +800,11 @@ export async function bulkAdjustLaborRates(ctx: Ctx, input: BulkLaborInput) {
       pct: input.pct,
       effectiveFrom: dateOnly(at),
       items: input.itemIds.length,
-      created: latest.length,
+      created: rows.length,
+      scheduled,
+      includeLater: !!input.includeLater,
       regionId: input.regionId ?? null,
     });
-    return { created: latest.length, batchId };
+    return { created: rows.length, batchId };
   });
 }

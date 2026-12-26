@@ -9,3 +9,8 @@ Office-managed accounts (no self sign-up). Spec: `docs/modules/01-auth-roles.md`
 - Users are written with Prisma directly (not Better Auth's admin API) so the audit row shares the transaction; the credential account mirrors Better Auth (`providerId: "credential"`, `accountId = user.id`, scrypt hash from `better-auth/crypto`).
 - Usernames: Latin lowercase `^[a-z][a-z0-9_.]{2,31}$`. Phones: normalised `01XXXXXXXXX`, unique, usable as login identifier.
 - Accounts without an email get `<username>@users.trust.invalid` (Better Auth requires a unique email).
+- `updateUser`: name, username and phone, normalised and unique as at creation, same `canManageAccount` rules, audited
+  (`user.update`); sessions are kept, and a synthetic email follows the username.
+- `repo.ts`: `listUsers(ctx, { q })` matches Arabic spellings; `searchLinkableClients` backs the client picker.
+- Language: `setLocaleAction` writes the cookie and `User.locale`; `syncLocaleAction` (after sign-in) sets the cookie
+  from the account.

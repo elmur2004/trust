@@ -4,16 +4,19 @@
  */
 import "server-only";
 import { z } from "zod";
-import type { Ctx } from "@/lib/auth/permissions";
+import type { Ctx, Role } from "@/lib/auth/permissions";
 import { db } from "@/lib/db";
 import { Validation } from "@/lib/errors";
-import { sendPush } from "@/lib/push";
-import { groupOf, isMandatory, NOTIFICATION_GROUPS, safeNotificationUrl, type NotificationGroup } from "./events";
+import { getSetting } from "@/modules/settings/service";
+import { deliver } from "./channels";
+import { groupOf, groupsFor, isMandatory, NOTIFICATION_GROUPS, type NotificationGroup } from "./events";
+import { hrefForRole } from "./links";
 
 export async function myPreferences(ctx: Ctx) {
   const rows = await db.notificationPreference.findMany({ where: { userId: ctx.userId } });
-  return NOTIFICATION_GROUPS.map((g) => {
-    const r = rows.find((x) => x.type === g);
+  const defaults = await getSetting(db, "notifications.defaults");
+  return groupsFor(ctx.role).map((g) => {
+    const r = rows.find((x) => x.type === g) ?? defaults[g];
     return {
       group: g,
       mandatory: isMandatory(g),
@@ -53,7 +56,7 @@ export async function myNotifications(ctx: Ctx, take = 30) {
       group: groupOf(r.type),
       title: r.title,
       body: r.body,
-      url: safeNotificationUrl(r.url),
+      url: hrefForRole(ctx.role, r.url),
       read: !!r.readAt,
       at: r.createdAt.toISOString(),
     })),
@@ -89,24 +92,28 @@ export async function pushPending() {
   if (!rows.length) return { claimed: 0, sent: 0 };
   const userIds = [...new Set(rows.map((r) => r.userId))];
   // a deactivated account gets nothing on its phones (setActive also disables its subscriptions)
-  const banned = new Set(
-    (await db.user.findMany({ where: { id: { in: userIds }, banned: true }, select: { id: true } })).map((u) => u.id),
-  );
-  const prefs = await db.notificationPreference.findMany({
-    where: { userId: { in: userIds }, push: false },
-    select: { userId: true, type: true },
+  const users = await db.user.findMany({
+    where: { id: { in: userIds } },
+    select: { id: true, banned: true, role: true },
   });
-  const off = new Set(prefs.map((p) => `${p.userId}|${p.type}`));
+  const banned = new Set(users.filter((u) => u.banned).map((u) => u.id));
+  const roleOf = new Map(users.map((u) => [u.id, u.role as Role]));
+  const prefs = await db.notificationPreference.findMany({
+    where: { userId: { in: userIds } },
+    select: { userId: true, type: true, push: true },
+  });
+  const chosen = new Map(prefs.map((p) => [`${p.userId}|${p.type}`, p.push]));
+  const defaults = await getSetting(db, "notifications.defaults");
   let sent = 0;
   for (const r of rows) {
     if (banned.has(r.userId)) continue;
     const g: NotificationGroup = groupOf(r.type);
-    if (!isMandatory(g) && off.has(`${r.userId}|${g}`)) continue;
+    if (!isMandatory(g) && !(chosen.get(`${r.userId}|${g}`) ?? defaults[g]?.push ?? true)) continue;
     sent +=
-      (await sendPush(r.userId, {
+      (await deliver(r.userId, {
         title: r.title,
         body: r.body ?? undefined,
-        url: safeNotificationUrl(r.url) ?? undefined,
+        url: hrefForRole(roleOf.get(r.userId)!, r.url) ?? undefined,
         tag: r.type,
       }).catch(() => 0)) > 0
         ? 1

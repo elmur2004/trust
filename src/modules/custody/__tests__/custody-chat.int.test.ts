@@ -208,7 +208,7 @@ describe("custody and chats (real Postgres)", () => {
     await db.$executeRaw`UPDATE "Message" SET "createdAt" = now() - interval '1 hour' WHERE "id" = ${m.messageId}`.catch(
       () => undefined,
     );
-    await deleteMessage(manager, { messageId: m.messageId }); // moderation
+    await deleteMessage(manager, { messageId: m.messageId, reason: "رسالة مش مناسبة" }); // moderation
     const after = await messagesPage(client, clientConv.id);
     expect(after.messages.find((x) => x.id === m.messageId)).toMatchObject({ deleted: true, body: null });
     // cards are fixed and whitelisted for the client

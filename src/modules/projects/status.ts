@@ -1,13 +1,21 @@
 /** Project lifecycle (phase 4 Q5). Pure: transitions and what each status allows. */
-export const PROJECT_STATUSES = ["PLANNED", "ACTIVE", "ON_HOLD", "HANDED_OVER", "CLOSED"] as const;
+export const PROJECT_STATUSES = ["PLANNED", "ACTIVE", "ON_HOLD", "HANDED_OVER", "CLOSED", "CANCELLED"] as const;
 export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
 
+/**
+ * Finished for good: CLOSED after its handover, CANCELLED before it started (made by mistake; its estimate may start
+ * another project). Neither takes stock, spending, contractors, tasks or documents any more, and lists hide both.
+ */
+export const ENDED_STATUSES = ["CLOSED", "CANCELLED"] as const satisfies readonly ProjectStatus[];
+export const isEnded = (s: string) => (ENDED_STATUSES as readonly string[]).includes(s);
+
 const NEXT: Record<ProjectStatus, readonly ProjectStatus[]> = {
-  PLANNED: ["ACTIVE"],
+  PLANNED: ["ACTIVE", "CANCELLED"],
   ACTIVE: ["ON_HOLD", "HANDED_OVER"],
   ON_HOLD: ["ACTIVE", "HANDED_OVER"],
   HANDED_OVER: ["CLOSED"],
   CLOSED: [],
+  CANCELLED: [],
 };
 
 export const nextStatuses = (from: ProjectStatus): readonly ProjectStatus[] => NEXT[from];

@@ -28,11 +28,17 @@ describe("estimates lifecycle (real Postgres)", () => {
   let accountant: Ctx;
   let cat: Awaited<ReturnType<typeof buildBrickCatalog>>;
 
+  let clientNo = 0;
   async function draftWithLine(qty = "120") {
+    // sending needs a client
+    const client = await db.client.create({
+      data: { code: `CL-E-${++clientNo}`, name: "عميل المقايسة", phone: "01000000009" },
+    });
     const e = await svc.createEstimate(manager, {
       from: { kind: "blank" },
       title: "شقة اختبار",
       regionId: cat.region.id,
+      clientId: client.id,
     });
     const { sectionId } = await svc.addSection(manager, { versionId: e.versionId, titleAr: "مباني" });
     const { lineId } = await svc.addLine(manager, {
@@ -171,15 +177,14 @@ describe("estimates lifecycle (real Postgres)", () => {
 
     // the sent v1 PDF never follows later edits of the estimate or the client
     const pdfBefore = await buildEstimatePdfData(db, d.versionId, "client-detailed");
-    const otherClient = await db.client.create({
-      data: { code: `CL-X-${Date.now()}`, name: "عميل تاني", phone: "01000000001" },
-    });
+    // (the estimate's client can no longer be swapped once sent: the client record itself is edited instead)
+    const { clientId } = await db.estimate.findUniqueOrThrow({ where: { id: d.estimateId } });
+    await db.client.update({ where: { id: clientId! }, data: { name: "اسم متعدّل", address: "عنوان تاني" } });
     const rev2 = (await db.estimateVersion.findUniqueOrThrow({ where: { id: v2.versionId } })).editRevision;
     await svc.updateHeader(manager, {
       versionId: v2.versionId,
       expectedRevision: rev2,
       title: "عنوان جديد",
-      clientId: otherClient.id,
     });
     expect(await buildEstimatePdfData(db, d.versionId, "client-detailed")).toEqual(pdfBefore);
     expect(contentHashOf(await svc.snapshotOf(db, d.versionId))).toBe(sent.contentHash);

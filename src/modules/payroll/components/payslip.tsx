@@ -1,12 +1,13 @@
 "use client";
 /** A payslip for staff: lines with their evidence, manual lines and the custody deduction while the run is COMPUTED. */
-import { Coins, Plus, Trash2 } from "lucide-react";
+import { Coins, MessageSquarePlus, Plus, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
 import { formatEGP, formatQty } from "@/lib/money";
+import { dmy } from "@/lib/time";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
 import { StatusChip } from "@/components/trust/status-chip";
@@ -15,23 +16,28 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { useActionRunner } from "@/lib/actions/use-action";
 import { normalizeNumberInput } from "@/lib/digits";
-import { addManualLineAction, removeManualLineAction, setCustodyDeductionAction } from "../actions";
+import { addCommentAction, addManualLineAction, removeManualLineAction, setCustodyDeductionAction } from "../actions";
 import type { PayslipDetailDTO } from "../repo";
+import { TextDialog } from "./run";
 
+/** Where a line comes from: the report itself, else the evidence page for the day, request, leave or adjustment. */
 const evidenceHref = (type: string | null, id: string | null) =>
-  !type || !id
-    ? null
-    : type === "DailyReport"
-      ? `/reports/${id}`
-      : type === "AttendanceException"
-        ? "/attendance/exceptions?status=CONFIRMED"
-        : null;
+  !type || !id ? null : type === "DailyReport" ? `/reports/${id}` : `/payroll/evidence/${type}/${id}`;
 
-export function PayslipLines({ p, editable }: { p: PayslipDetailDTO; editable: boolean }) {
+export function PayslipLines({
+  p,
+  editable,
+  canComment,
+}: {
+  p: PayslipDetailDTO;
+  editable: boolean;
+  canComment?: boolean;
+}) {
   const t = useTranslations("payroll");
   const router = useRouter();
   const { run, pending } = useActionRunner();
   const [dialog, setDialog] = useState<null | "line" | "custody">(null);
+  const [commenting, setCommenting] = useState<PayslipDetailDTO["lines"][number] | null>(null);
   const custodyLine = p.lines.find((l) => l.ruleKind === "CUSTODY");
   const groups = [
     { kind: "EARNING", title: t("earnings"), total: p.earnings },
@@ -84,7 +90,7 @@ export function PayslipLines({ p, editable }: { p: PayslipDetailDTO; editable: b
                         {href ? (
                           <>
                             {" · "}
-                            <Link href={href} className="underline-offset-4 hover:underline">
+                            <Link href={href} className="underline underline-offset-4">
                               {t(`evidence.${l.evidenceType}`)}
                             </Link>
                           </>
@@ -93,6 +99,17 @@ export function PayslipLines({ p, editable }: { p: PayslipDetailDTO; editable: b
                     </div>
                     {l.isManual ? <StatusChip tone="info">{t("rules.MANUAL")}</StatusChip> : null}
                     <MoneyText value={l.amount} />
+                    {canComment ? (
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="size-11"
+                        aria-label={`${t("commentOnLine")} — ${l.label}`}
+                        onClick={() => setCommenting(l)}
+                      >
+                        <MessageSquarePlus aria-hidden />
+                      </Button>
+                    ) : null}
                     {editable && l.isManual ? (
                       <Button
                         size="icon"
@@ -120,6 +137,35 @@ export function PayslipLines({ p, editable }: { p: PayslipDetailDTO; editable: b
         <span className="font-display text-lg">{t("net")}</span>
         <MoneyText value={p.net} tone="inherit" className="font-display text-[min(1.5rem,7vw)]" />
       </div>
+      {p.notDeducted.length ? (
+        <section className="rounded-card bg-gold-50 p-4 text-sm text-ink-900" aria-labelledby="nd-h">
+          <h2 id="nd-h" className="font-medium">
+            {t("notDeducted.title")}
+          </h2>
+          <ul>
+            {p.notDeducted.map((x) => (
+              <li key={x.exceptionId} className="flex flex-wrap items-center gap-x-3">
+                <span>{t(`notDeducted.${x.reason}`, { date: dmy(x.workDate) })}</span>
+                <Link
+                  href={`/payroll/evidence/AttendanceException/${x.exceptionId}`}
+                  className="inline-flex min-h-11 items-center underline underline-offset-4"
+                >
+                  {t("openDay")}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      {commenting ? (
+        <TextDialog
+          title={t("commentOnLine")}
+          label={t("commentOn", { label: commenting.label })}
+          onClose={() => setCommenting(null)}
+          submit={(text) => addCommentAction({ runId: p.run.id, payslipId: p.id, lineKey: commenting.lineKey, text })}
+          onDone={() => (setCommenting(null), toast.success(t("commented")), router.refresh())}
+        />
+      ) : null}
       {dialog === "line" ? (
         <ManualLineDialog
           runId={p.run.id}

@@ -7,6 +7,7 @@
  * Lock order (as phase 0 guards): payment → invoices sorted by id → portal locks → client chat → nextNumber last.
  */
 import "server-only";
+import { clientEvent } from "@/modules/crm/service";
 import { z } from "zod";
 import { audit } from "@/lib/audit";
 import { assertCan, type Ctx } from "@/lib/auth/permissions";
@@ -19,14 +20,18 @@ import {
   invoiceOpenAmount,
   quotationTotals,
   round2,
-  zMoney,
+  sum,
   zMoneyPositive,
   zQty,
   zRate,
 } from "@/lib/money";
-import { asDbDate, todayCairo } from "@/lib/time";
-import { postCardInTx } from "@/modules/chat/service";
+import { asDbDate, cairoTimeToUtc, todayCairo } from "@/lib/time";
+import { postCardInTx, postPaymentRequest } from "@/modules/chat/service";
 import { notifyRoles } from "@/modules/notifications/service";
+import { activeLock } from "@/modules/portal/lock";
+import { notifyPortal } from "./notify";
+import { allocationOrder } from "./order";
+import { RECEIPT_REQUIRED_METHODS } from "./rules";
 
 const id = z.string().min(1).max(64);
 
@@ -44,12 +49,30 @@ export function invoiceStatusFor(
 
 // ───────── invoices ─────────
 
+/**
+ * A cancelled project is not invoiced or planned (closed and handed-over ones still are). The shared row lock makes a
+ * cancellation racing this wait; the database refuses it too (forbid_invoice_on_cancelled_project).
+ */
+export async function assertInvoiceable(tx: Tx, projectId: string) {
+  const rows = await tx.$queryRaw<{ status: string; clientId: string }[]>`
+    SELECT "status"::text AS "status", "clientId" FROM "Project" WHERE "id" = ${projectId} FOR SHARE`;
+  if (!rows[0]) throw NotFound("المشروع");
+  if (rows[0].status === "CANCELLED")
+    throw Conflict("PROJECT_CANCELLED", "المشروع ملغي؛ مينفعش فواتير أو دفعات جديدة عليه");
+  return rows[0];
+}
+
 /** DRAFT invoice for one payment milestone of a project (one live invoice per milestone). */
 export async function createMilestoneInvoice(ctx: Ctx, raw: unknown) {
   assertCan(ctx, "finance.manage");
   const { milestoneId } = z.object({ milestoneId: id }).parse(raw);
   return db
     .$transaction(async (tx) => {
+      const head = await tx.paymentMilestone.findUnique({ where: { id: milestoneId }, select: { projectId: true } });
+      if (!head) throw NotFound("الدفعة");
+      await assertInvoiceable(tx, head.projectId);
+      // the same row lock as an edit of the milestone: the invoice copies what was last saved
+      await tx.$queryRaw`SELECT "id" FROM "PaymentMilestone" WHERE "id" = ${milestoneId} FOR UPDATE`;
       const m = await tx.paymentMilestone.findUnique({
         where: { id: milestoneId },
         select: {
@@ -118,8 +141,7 @@ export async function createManualInvoice(ctx: Ctx, raw: unknown) {
   );
   if (!t.total.gt(0)) throw Validation("الفاتورة قيمتها صفر", [{ message: "INVOICE_EMPTY" }]);
   return db.$transaction(async (tx) => {
-    const p = await tx.project.findUnique({ where: { id: i.projectId }, select: { clientId: true } });
-    if (!p) throw NotFound("المشروع");
+    const p = await assertInvoiceable(tx, i.projectId);
     const inv = await tx.invoice.create({
       data: {
         clientId: p.clientId,
@@ -185,6 +207,55 @@ export async function voidInvoice(ctx: Ctx, raw: unknown) {
 
 // ───────── payments ─────────
 
+/**
+ * A receipt photo or PDF of this client's payment: a finance upload tied to nothing yet (the person recording it), the
+ * client's own file, or one of their sites'. One file is the receipt of one payment.
+ */
+async function assertReceipt(tx: Tx, ctx: Ctx, assetId: string, clientId: string) {
+  await tx.$queryRaw`SELECT "id" FROM "MediaAsset" WHERE "id" = ${assetId} FOR NO KEY UPDATE`;
+  const m = await tx.mediaAsset.findUnique({
+    where: { id: assetId },
+    select: {
+      kind: true,
+      uploadedById: true,
+      clientId: true,
+      siteVisitId: true,
+      project: { select: { clientId: true } },
+    },
+  });
+  const theirs = !!m && (m.clientId === clientId || m.project?.clientId === clientId);
+  const untied = !!m && !m.clientId && !m.project && !m.siteVisitId && m.uploadedById === ctx.userId;
+  const used = await tx.clientPayment.count({ where: { receiptAssetId: assetId } });
+  if (!m || !["RECEIPT", "PHOTO"].includes(m.kind) || !(theirs || untied) || used)
+    throw Validation("صورة الإيصال مش صالحة", [{ path: ["receiptAssetId"], message: "RECEIPT_INVALID" }]);
+}
+
+/** Add the missing receipt of a recorded payment, once. */
+export async function attachPaymentReceipt(ctx: Ctx, raw: unknown) {
+  assertCan(ctx, "finance.manage");
+  const i = z.object({ paymentId: id, receiptAssetId: id }).parse(raw);
+  return db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "ClientPayment" WHERE "id" = ${i.paymentId} FOR UPDATE`;
+    const p = await tx.clientPayment.findUnique({
+      where: { id: i.paymentId },
+      select: { clientId: true, voidedAt: true, receiptAssetId: true },
+    });
+    if (!p) throw NotFound("الدفعة");
+    if (p.voidedAt) throw Conflict("PAYMENT_VOID", "الدفعة ملغية");
+    if (p.receiptAssetId) throw Conflict("RECEIPT_EXISTS", "الدفعة دي ليها إيصال بالفعل");
+    await assertReceipt(tx, ctx, i.receiptAssetId, p.clientId);
+    await tx.clientPayment.update({ where: { id: i.paymentId }, data: { receiptAssetId: i.receiptAssetId } });
+    await audit(tx, {
+      actorId: ctx.userId,
+      action: "payment.receipt",
+      entityType: "ClientPayment",
+      entityId: i.paymentId,
+      after: { receiptAssetId: i.receiptAssetId },
+    });
+    return { paymentId: i.paymentId };
+  });
+}
+
 const paymentInput = z.object({
   clientId: id,
   amount: zMoneyPositive,
@@ -192,7 +263,10 @@ const paymentInput = z.object({
   reference: z.string().trim().max(120).optional().nullable(),
   receivedAt: z.iso.date(),
   receiptAssetId: id.optional().nullable(),
-  /** Explicit split; omitted → the locked invoice, then oldest due first across the client's open invoices; the rest stays as credit. */
+  /**
+   * The split as the accountant chose it (an empty one keeps everything as credit); omitted → the locked invoice, then
+   * oldest due first across the client's open invoices. What is not allocated stays as credit.
+   */
   allocations: z
     .array(z.object({ invoiceId: id, amount: zMoneyPositive }))
     .max(50)
@@ -220,16 +294,10 @@ async function openInvoices(tx: Tx, clientId: string) {
     where: { invoiceId: { in: rows.map((r) => r.id) }, releasedAt: null },
     select: { invoiceId: true },
   });
-  const shown = new Set(locks.map((l) => l.invoiceId));
-  return rows
-    .map((r) => ({ ...r, open: invoiceOpenAmount(r.total, r.paidAmount) }))
-    .sort(
-      (a, b) =>
-        Number(shown.has(b.id)) - Number(shown.has(a.id)) ||
-        (a.dueDate?.getTime() ?? Infinity) - (b.dueDate?.getTime() ?? Infinity) ||
-        (a.issueDate?.getTime() ?? 0) - (b.issueDate?.getTime() ?? 0) ||
-        (a.number ?? "").localeCompare(b.number ?? ""),
-    );
+  return allocationOrder(
+    rows.map((r) => ({ ...r, paid: D(r.paidAmount.toString()), open: invoiceOpenAmount(r.total, r.paidAmount) })),
+    new Set(locks.map((l) => l.invoiceId)),
+  );
 }
 
 /** Writes allocations, moves each invoice's paidAmount/status, releases locks whose invoice is now PAID. */
@@ -244,7 +312,10 @@ async function applyAllocations(
   for (const a of allocs) {
     const inv = open.find((x) => x.id === a.invoiceId)!;
     await tx.paymentAllocation.create({ data: { paymentId, invoiceId: a.invoiceId, amount: a.amount } });
-    const paid = round2(D(inv.paidAmount.toString()).plus(a.amount));
+    const paid = round2(inv.paid.plus(a.amount));
+    // kept current: credit from two payments may land on the same invoice in one go
+    inv.paid = paid;
+    inv.open = invoiceOpenAmount(inv.total, paid);
     const status = invoiceStatusFor(inv.total, paid);
     await tx.invoice.update({ where: { id: a.invoiceId }, data: { paidAmount: paid, status } });
     if (status === "PAID") {
@@ -266,6 +337,7 @@ async function applyAllocations(
           after: { byPayment: paymentId, invoiceId: a.invoiceId },
         });
         released.push(l.projectId);
+        await notifyPortal(tx, ctx.userId, l.projectId, "unlocked");
       }
     }
   }
@@ -310,14 +382,11 @@ export async function recordPayment(ctx: Ctx, raw: unknown) {
     .$transaction(async (tx) => {
       const client = await tx.client.findUnique({ where: { id: i.clientId }, select: { id: true, name: true } });
       if (!client) throw NotFound("العميل");
-      if (i.receiptAssetId) {
-        const m = await tx.mediaAsset.findUnique({
-          where: { id: i.receiptAssetId },
-          select: { kind: true, project: { select: { clientId: true } } },
-        });
-        if (!m || !["RECEIPT", "PHOTO"].includes(m.kind) || m.project?.clientId !== i.clientId)
-          throw Validation("صورة الإيصال مش صالحة", [{ path: ["receiptAssetId"], message: "RECEIPT_INVALID" }]);
-      }
+      if (i.receiptAssetId) await assertReceipt(tx, ctx, i.receiptAssetId, i.clientId);
+      else if (RECEIPT_REQUIRED_METHODS.includes(i.method))
+        throw Validation("لازم صورة إيصال التحويل أو الشيك", [
+          { path: ["receiptAssetId"], message: "PAYMENT_RECEIPT_REQUIRED" },
+        ]);
       const payment = await tx.clientPayment.create({
         data: {
           clientId: i.clientId,
@@ -333,7 +402,7 @@ export async function recordPayment(ctx: Ctx, raw: unknown) {
       });
       const open = await openInvoices(tx, i.clientId);
       let allocs: Alloc[];
-      if (i.allocations && i.allocations.length) {
+      if (i.allocations) {
         allocs = i.allocations.map((a) => ({ invoiceId: a.invoiceId, amount: round2(a.amount) }));
         if (new Set(allocs.map((a) => a.invoiceId)).size !== allocs.length)
           throw Validation("فاتورة متكررة في التوزيع", [{ message: "ALLOCATION_DUPLICATE" }]);
@@ -378,6 +447,12 @@ export async function recordPayment(ctx: Ctx, raw: unknown) {
           released,
         },
       });
+      await clientEvent(tx, {
+        clientId: i.clientId,
+        type: "payment",
+        data: { paymentId: payment.id, amount: round2(i.amount).toFixed(2) },
+        actorId: ctx.userId,
+      });
       await notifyPayment(tx, ctx.userId, i.amount, client.name);
       return { paymentId: payment.id, replay: false, released, allocated: allocated.toFixed(2) };
     })
@@ -402,7 +477,7 @@ export async function allocateCredit(ctx: Ctx, raw: unknown) {
     .object({
       paymentId: id,
       allocations: z
-        .array(z.object({ invoiceId: id, amount: zMoney }))
+        .array(z.object({ invoiceId: id, amount: zMoneyPositive }))
         .max(50)
         .optional()
         .nullable(),
@@ -482,6 +557,17 @@ export async function voidPayment(ctx: Ctx, raw: unknown) {
         data: { paidAmount: next, ...(inv.status === "VOID" ? {} : { status: invoiceStatusFor(inv.total, next) }) },
       });
     }
+    const voided = await tx.clientPayment.findUniqueOrThrow({
+      where: { id: i.paymentId },
+      select: { clientId: true, amount: true },
+    });
+    await clientEvent(tx, {
+      clientId: voided.clientId,
+      type: "payment_void",
+      body: i.reason,
+      data: { paymentId: i.paymentId, amount: voided.amount.toFixed(2) },
+      actorId: ctx.userId,
+    });
     await audit(tx, {
       actorId: ctx.userId,
       action: "payment.void",
@@ -493,6 +579,78 @@ export async function voidPayment(ctx: Ctx, raw: unknown) {
   });
   await afterMoney(i.paymentId);
   return r;
+}
+
+/** "ادفع من الرصيد": the client's unused money pays this invoice, the oldest payment's first. */
+export async function applyCreditToInvoice(ctx: Ctx, raw: unknown) {
+  assertCan(ctx, "finance.manage");
+  const i = z.object({ invoiceId: id }).parse(raw);
+  const r = await db.$transaction(async (tx) => {
+    const head = await tx.invoice.findUnique({ where: { id: i.invoiceId }, select: { clientId: true } });
+    if (!head) throw NotFound("الفاتورة");
+    // payments first, then invoices (the lock order)
+    await tx.$queryRaw`
+      SELECT "id" FROM "ClientPayment" WHERE "clientId" = ${head.clientId} AND "voidedAt" IS NULL
+      ORDER BY "id" FOR UPDATE`;
+    const payments = await tx.clientPayment.findMany({
+      where: { clientId: head.clientId, voidedAt: null },
+      orderBy: [{ receivedAt: "asc" }, { createdAt: "asc" }],
+      select: { id: true, amount: true, allocations: { select: { amount: true } } },
+    });
+    const open = await openInvoices(tx, head.clientId);
+    const target = open.find((x) => x.id === i.invoiceId);
+    if (!target) throw Validation("الفاتورة مش مفتوحة", [{ message: "INVOICE_NOT_OPEN" }]);
+    let applied = D("0");
+    const used: string[] = [];
+    const released: string[] = [];
+    for (const p of payments) {
+      if (!target.open.gt(0)) break;
+      const credit = invoiceOpenAmount(p.amount, sum(p.allocations.map((a) => a.amount.toString())));
+      if (!credit.gt(0)) continue;
+      const amount = round2(credit.gt(target.open) ? target.open : credit);
+      released.push(...(await applyAllocations(tx, ctx, p.id, [{ invoiceId: target.id, amount }], open)));
+      applied = applied.plus(amount);
+      used.push(p.id);
+      await audit(tx, {
+        actorId: ctx.userId,
+        action: "payment.allocate",
+        entityType: "ClientPayment",
+        entityId: p.id,
+        after: { allocations: [{ invoiceId: target.id, amount: amount.toFixed(2) }] },
+      });
+    }
+    if (!used.length) throw Conflict("NO_CREDIT", "العميل مالوش رصيد متبقي");
+    return { applied: applied.toFixed(2), released, used };
+  });
+  for (const paymentId of r.used) await afterMoney(paymentId);
+  return { applied: r.applied, released: r.released };
+}
+
+/**
+ * "ابعت طلب سداد في الشات" on an open invoice of a project: once a day per invoice, and not while the portal is
+ * locked (the lock already shows the invoice).
+ */
+export async function requestPayment(ctx: Ctx, raw: unknown) {
+  assertCan(ctx, "finance.manage");
+  const i = z.object({ invoiceId: id }).parse(raw);
+  return db.$transaction(async (tx) => {
+    // the invoice row serialises two clicks: the second one finds the first's audit row
+    await tx.$queryRaw`SELECT "id" FROM "Invoice" WHERE "id" = ${i.invoiceId} FOR UPDATE`;
+    const inv = await tx.invoice.findUnique({ where: { id: i.invoiceId }, select: { projectId: true } });
+    if (!inv) throw NotFound("الفاتورة");
+    if (inv.projectId && (await activeLock(inv.projectId, new Date(), tx)))
+      throw Conflict("PORTAL_LOCKED_REQUEST", "البوابة مقفولة والعميل شايف الفاتورة بالفعل");
+    const today = await tx.auditLog.count({
+      where: {
+        entityType: "Invoice",
+        entityId: i.invoiceId,
+        action: "invoice.requestPayment",
+        at: { gte: cairoTimeToUtc(todayCairo(), "00:00") },
+      },
+    });
+    if (today) throw Conflict("REQUESTED_TODAY", "طلب السداد اتبعت النهارده؛ ابعته تاني بكرة");
+    return postPaymentRequest(tx, ctx.userId, i.invoiceId);
+  });
 }
 
 /** After commit: lock rules of the projects the payment touched are evaluated again (never inside the payment). */

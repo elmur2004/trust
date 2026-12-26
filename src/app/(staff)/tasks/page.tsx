@@ -9,7 +9,7 @@ import { can, LIST } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import { titleFrom } from "@/lib/i18n/metadata";
 import { todayCairo } from "@/lib/time";
-import { NewTaskButton, TaskList } from "@/modules/tasks/components/staff-tasks";
+import { BulkAssignButton, NewTaskButton, TaskList } from "@/modules/tasks/components/staff-tasks";
 import { assignOptions, plannerDay } from "@/modules/tasks/repo";
 
 export const generateMetadata = titleFrom("tasks", "title");
@@ -38,7 +38,17 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
       <PageHeader
         title={t("title")}
         subtitle={t("hint")}
-        actions={<DateParam value={day} label={t("date")} prevLabel={tc("prev")} nextLabel={tc("next")} />}
+        actions={
+          <>
+            <DateParam value={day} label={t("date")} prevLabel={tc("prev")} nextLabel={tc("next")} />
+            {canAssign && sites.length ? (
+              <BulkAssignButton
+                workDate={day}
+                sites={sites.map((s, k) => ({ id: s.id, name: s.name, assignees: options[k]!.assignees }))}
+              />
+            ) : null}
+          </>
+        }
       />
       {sites.length === 0 ? (
         <Card>
@@ -62,7 +72,7 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
                   <NewTaskButton projectId={s.id} siteName={s.name} workDate={day} options={options[k]!} />
                 ) : null}
               </div>
-              <TaskList tasks={s.tasks} canAssign={canAssign} />
+              <TaskList tasks={s.tasks} options={canAssign ? options[k]! : null} today={todayCairo()} />
             </Card>
           ))}
         </div>

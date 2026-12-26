@@ -3,7 +3,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { defineAction } from "@/lib/actions/define-action";
 import { db } from "@/lib/db";
-import { addHoliday, removeHoliday, saveSchedule } from "./calendar";
+import { addHoliday, createSchedule, deleteSchedule, removeHoliday, saveSchedule } from "./calendar";
 import { SETTING_GROUP_KEYS } from "./groups";
 import { updateSettings } from "./service";
 
@@ -29,6 +29,16 @@ export const removeHolidayAction = defineAction(any, async (ctx, i) => {
 });
 export const saveScheduleAction = defineAction(any, async (ctx, i) => {
   const r = await saveSchedule(ctx, i);
+  revalidatePath("/settings/calendar");
+  return r;
+});
+export const createScheduleAction = defineAction(any, async (ctx, i) => {
+  const r = await createSchedule(ctx, i);
+  revalidatePath("/settings/calendar");
+  return r;
+});
+export const deleteScheduleAction = defineAction(any, async (ctx, i) => {
+  const r = await deleteSchedule(ctx, i);
   revalidatePath("/settings/calendar");
   return r;
 });

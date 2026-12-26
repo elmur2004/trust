@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import pg from "pg";
-import { login } from "./helpers";
+import { login, takeSitePhoto } from "./helpers";
 
 /**
  * Phase 6 acceptance at 390 px with mocked GPS and Chromium's fake camera: tasks appear only after check-in, a task
@@ -24,7 +24,7 @@ async function checkIn(page: Page) {
   if (await picker.isVisible().catch(() => false)) await picker.getByRole("button", { name: /فيلا الشروق/ }).click();
   const sheet = page.getByRole("dialog", { name: "تشيك إن" });
   await sheet.getByRole("button", { name: "صوّر سيلفي" }).click({ timeout: 45_000 });
-  await sheet.getByRole("button", { name: "صوّر الموقع" }).click();
+  await takeSitePhoto(page, sheet, { ...VILLA, latitude: VILLA.latitude + 10 / 111_195 });
   await expect(page.getByText("أنت في الموقع")).toBeVisible({ timeout: 30_000 });
 }
 
@@ -42,7 +42,10 @@ test.describe("tasks, report and photos @390px (phase 6)", () => {
     const card = page.getByRole("listitem").filter({ hasText: "تنظيف الموقع آخر اليوم" });
     await expect(card).toBeVisible({ timeout: 20_000 });
     // a day whose report was already reviewed (an earlier run on the same seed) shows no actions at all
-    const dayReviewed = (await card.getByRole("button").count()) === 0;
+    // the list kept on the phone shows first (still closed after an earlier check-out), then the server's
+    const reviewedChip = page.getByText(/^التقرير (اتقبل|اترفض)$/).first();
+    await expect(card.getByRole("button").first().or(reviewedChip)).toBeVisible({ timeout: 20_000 });
+    const dayReviewed = await reviewedChip.isVisible();
     test.skip(dayReviewed, "today's report on this seed is already reviewed; the day is frozen");
     if (
       await card
@@ -62,7 +65,7 @@ test.describe("tasks, report and photos @390px (phase 6)", () => {
     }
     await sheet.getByRole("button", { name: "صوّر" }).first().click();
     await sheet.getByRole("button", { name: "صوّر", exact: true }).last().click({ timeout: 45_000 });
-    await expect(sheet.getByText(/· [1-9]\d* صورة/)).toBeVisible();
+    await expect(sheet.getByText(/· (صورة واحدة|صورتين|[1-9]\d* صور)/)).toBeVisible();
     await sheet.getByRole("button", { name: "تسجيل" }).click();
     // done: the only action left is "رجّعها" (the server accepted the photo and the completion)
     await expect(card.getByRole("button", { name: "رجّعها" })).toBeVisible({ timeout: 30_000 });
@@ -83,7 +86,7 @@ test.describe("tasks, report and photos @390px (phase 6)", () => {
     await context.setGeolocation({ latitude: VILLA.latitude + 15 / 111_195, longitude: VILLA.longitude, accuracy: 10 });
     await page.getByRole("button", { name: "تشيك أوت" }).click();
     const out = page.getByRole("dialog", { name: "تشيك أوت" });
-    await out.getByRole("button", { name: "صوّر الموقع" }).click({ timeout: 45_000 });
+    await takeSitePhoto(page, out, { ...VILLA, latitude: VILLA.latitude + 15 / 111_195 });
     await expect(page.getByRole("button", { name: "تشيك إن" })).toBeVisible({ timeout: 30_000 });
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(overflow).toBeLessThanOrEqual(0);
@@ -98,11 +101,15 @@ test.describe("tasks, report and photos @390px (phase 6)", () => {
     const shoot = page.getByRole("button", { name: "صوّر", exact: true });
     await expect(shoot).toBeEnabled({ timeout: 45_000 }); // the camera stream is live
 
+    // the count is the site's photos of the day, so it starts from what earlier tests already sent
+    const count = page.getByTestId("photo-count");
+    const before = Number((await count.innerText()).match(/\d+/)![0]);
+
     // the network really goes: the page stays usable, and what was queued leaves by itself when it returns
     await context.setOffline(true);
     for (let k = 1; k <= 3; k++) {
       await shoot.click();
-      await expect(page.getByTestId("photo-count")).toContainText(String(k));
+      await expect(count).toContainText(String(before + k));
     }
     await expect(page.getByRole("button", { name: "قيد الإرسال (3)" })).toBeVisible();
     await context.setOffline(false);
@@ -113,7 +120,7 @@ test.describe("tasks, report and photos @390px (phase 6)", () => {
     await page.route("**/api/v1/field/media", (r) => r.abort("internetdisconnected"));
     for (let k = 1; k <= 30; k++) {
       await shoot.click({ timeout: 45_000 });
-      await expect(page.getByTestId("photo-count")).toContainText(String(k + 3));
+      await expect(count).toContainText(String(before + k + 3));
     }
     await expect(page.getByRole("button", { name: "قيد الإرسال (30)" })).toBeVisible(); // the outbox pill
     // the signal comes back
@@ -137,10 +144,8 @@ test.describe("tasks, report and photos @390px (phase 6)", () => {
     await page.goto("/field");
     await context.setGeolocation({ latitude: VILLA.latitude + 12 / 111_195, longitude: VILLA.longitude, accuracy: 10 });
     await page.getByRole("button", { name: "تشيك أوت" }).click();
-    await page
-      .getByRole("dialog", { name: "تشيك أوت" })
-      .getByRole("button", { name: "صوّر الموقع" })
-      .click({ timeout: 45_000 });
+    const out = page.getByRole("dialog", { name: "تشيك أوت" });
+    await takeSitePhoto(page, out, { ...VILLA, latitude: VILLA.latitude + 12 / 111_195 });
     await expect(page.getByRole("button", { name: "تشيك إن" })).toBeVisible({ timeout: 30_000 });
   });
 });

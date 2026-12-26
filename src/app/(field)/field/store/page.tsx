@@ -1,10 +1,30 @@
-import { LIST } from "@/lib/auth/permissions";
+import { can, LIST } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
-import { FieldStore } from "@/modules/inventory/components/field-store";
+import { titleFrom } from "@/lib/i18n/metadata";
+import { FieldStore, type StoreSection } from "@/modules/inventory/components/field-store";
 import { listProjects } from "@/modules/projects/repo";
+import { isEnded } from "@/modules/projects/status";
 
-export default async function FieldStorePage() {
+export const generateMetadata = titleFrom("fieldStore", "title");
+
+/** `?project=` picks the site and `?tab=` the section (notification links use both). */
+export default async function FieldStorePage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | undefined>>;
+}) {
   const ctx = await requirePermission("stock.view", LIST);
-  const projects = (await listProjects(ctx)).filter((p) => p.status !== "CLOSED");
-  return <FieldStore projects={projects.map((p) => ({ id: p.id, name: p.name, code: p.code }))} />;
+  const { project, tab } = await searchParams;
+  const projects = (await listProjects(ctx)).filter((p) => !isEnded(p.status));
+  const section: StoreSection = tab === "requests" || tab === "movements" ? tab : "store";
+  return (
+    <FieldStore
+      // a notification opened while the page is showing another site or section starts from what it names
+      key={`${project ?? ""}:${tab ?? ""}`}
+      projects={projects.map((p) => ({ id: p.id, name: p.name, code: p.code, status: p.status }))}
+      canTransfer={can(ctx, "stock.transfer")}
+      initialProject={project}
+      initialSection={section}
+    />
+  );
 }

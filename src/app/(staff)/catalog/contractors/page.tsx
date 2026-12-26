@@ -2,6 +2,7 @@ import { getTranslations } from "next-intl/server";
 import { can } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import { titleFrom } from "@/lib/i18n/metadata";
+import { ContractorRates } from "@/modules/catalog/components/contractor-rates";
 import { CrudScreen } from "@/modules/catalog/components/crud-screen";
 import { listContractors, listRegions } from "@/modules/catalog/repo";
 
@@ -30,6 +31,7 @@ export default async function ContractorsPage({ searchParams }: { searchParams: 
         { label: t("catalog.contractors.regions") },
         { label: t("common.phone"), ltr: true },
         { label: t("catalog.contractors.rating"), numeric: true },
+        { label: t("catalog.contractors.specialRates") },
       ]}
       defaults={{ trades: [], regionIds: [] }}
       fields={[
@@ -53,6 +55,7 @@ export default async function ContractorsPage({ searchParams }: { searchParams: 
       rows={rows.map((c) => ({
         id: c.id,
         active: c.isActive,
+        name: c.name,
         cells: [
           c.name,
           c.trades.join(t("common.listSeparator")),
@@ -62,6 +65,14 @@ export default async function ContractorsPage({ searchParams }: { searchParams: 
             .join(t("common.listSeparator")),
           c.phone,
           c.rating ? String(c.rating) : null,
+          <ContractorRates
+            key="rates"
+            contractorId={c.id}
+            name={c.name}
+            count={c._count.laborRates}
+            regions={regions.map((r) => ({ id: r.id, nameAr: r.nameAr }))}
+            canEdit={can(ctx, "catalog.edit") && c.isActive}
+          />,
         ],
         form: {
           name: c.name,

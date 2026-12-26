@@ -1,3 +1,4 @@
+import { ExportButton } from "@/components/shells/export-button";
 import { getTranslations } from "next-intl/server";
 import { PageHeader } from "@/components/trust/page-header";
 import { requirePermission } from "@/lib/auth/session";
@@ -23,7 +24,11 @@ export default async function InvoicesPage({
   const f = filter.parse(await searchParams);
   return (
     <>
-      <PageHeader title={t("title")} subtitle={t("subtitle")} />
+      <PageHeader
+        title={t("title")}
+        subtitle={t("subtitle")}
+        actions={<ExportButton kind="invoices" params={{ status: f.status }} />}
+      />
       <InvoicesList page={await listInvoices(ctx, f)} pageNo={f.page} />
     </>
   );

@@ -6,6 +6,9 @@ import { todayCairo } from "@/lib/time";
 import { OvertimeBoard } from "@/modules/payroll/components/overtime";
 import { employeeOptions } from "@/modules/employees/repo";
 import { overtimeQueue } from "@/modules/payroll/repo";
+import { titleFrom } from "@/lib/i18n/metadata";
+
+export const generateMetadata = titleFrom("titles", "overtime");
 
 export default async function OvertimePage() {
   const ctx = await requirePermission("payroll.view");

@@ -15,7 +15,9 @@ Client (`src/field/outbox/`):
 
 - `enqueue({ url, method, body, files? })` writes to Dexie table `outbox` with `clientMutationId = crypto.randomUUID()` and `capturedAt = new Date().toISOString()`.
 - A sync loop sends in order, at once when the signal comes back (`online`) or the app is opened again, and every 30 s otherwise. Without signal it tries every 5–30 s; only a server in trouble (5xx/429/401) gets exponential backoff, up to 5 min. It keeps failed items with the error visible in the "قيد الإرسال" sheet.
-- Photos: compress on device (max 2560 px, WebP/JPEG 0.8), upload in chunks to `/api/v1/field/media` (resumable by `clientMutationId`), then reference the media id in the dependent mutation (outbox supports `dependsOn`).
+- Photos and signatures: compress on device (max 2560 px, WebP/JPEG 0.8), one upload each with its own `clientMutationId`, queued before the write that names it (`photoMutationId`, `photoMutationIds`, `signatureMutationId`). A row that names a refused photo or signature is refused with it, and the bin removes both together.
+- To tell the person what happened, use `sendWrite(steps)` from `src/field/send.ts`: `sent`, `queued` or `refused` (with the server's Arabic reason) for these steps only. Never judge by the count `flush()` returns. On `refused` keep the form and its photos open.
+- A screen that must open without signal reads through `useCachedRead` (`src/field/cache.ts`: per person, dropped only on 403/404) and shows `KeptNotice`; a copy from another Cairo day is never shown as today (`src/field/views.ts`).
 - UI shows optimistic state with a small clock icon until synced.
 
 Online-only (no outbox): check-in, check-out, ping responses — they need a fresh server nonce. Show a clear Arabic error when offline.

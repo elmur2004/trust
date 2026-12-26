@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import type { NavGroup } from "@/app/(staff)/_nav";
 import { Logo } from "@/components/trust/logo";
 import { cn } from "@/lib/utils";
+import { useUnread } from "@/modules/chat/components/use-unread";
 import { NAV_ICONS } from "./icons";
 import { activeNavKey } from "./nav-active";
 
@@ -31,6 +32,7 @@ function NavList({
   onNavigate?: () => void;
 }) {
   const t = useTranslations();
+  const unread = useUnread().total;
   const current = activeNavKey(usePathname(), groups);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -49,7 +51,7 @@ function NavList({
             {g.items.map((item) => {
               const Icon = NAV_ICONS[item.icon];
               const label = t(`nav.${item.key}`);
-              const badge = badges[item.key] ?? 0;
+              const badge = item.key === "chats" ? unread : (badges[item.key] ?? 0);
               const base = cn(
                 "relative flex items-center gap-3 rounded-full px-3 text-sm transition-colors",
                 touch ? "h-11" : "h-9",

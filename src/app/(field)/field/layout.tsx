@@ -10,7 +10,7 @@ export default async function FieldLayout({ children }: { children: React.ReactN
   return (
     <FieldShell user={{ name: ctx.name ?? "", role: ctx.role }} items={fieldNavFor(ctx.role)}>
       {children}
-      <FieldRuntime />
+      <FieldRuntime userId={ctx.userId} />
     </FieldShell>
   );
 }

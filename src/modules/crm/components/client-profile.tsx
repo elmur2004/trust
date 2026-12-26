@@ -1,5 +1,5 @@
 "use client";
-import { BellRing, Calculator, CalendarPlus, CheckCircle2, FilePlus2, Pencil, StickyNote, XCircle } from "lucide-react";
+import { BellRing, Calculator, CalendarPlus, CheckCircle2, FilePlus2, Pencil, StickyNote } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -13,37 +13,30 @@ import { MoneyText } from "@/components/trust/money-text";
 import { StatusChip } from "@/components/trust/status-chip";
 import { RowLink, Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import { DateTimeInput } from "@/components/ui/date-input";
+import { DateInput, TimeInput } from "@/components/ui/date-input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Sheet } from "@/components/ui/sheet";
 import { Card } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger, TabCount } from "@/components/ui/tabs";
 import { useActionRunner } from "@/lib/actions/use-action";
-import { cairoLocalToIso } from "@/lib/time";
+import { cairoHm, cairoLocalToIso, workDateOf } from "@/lib/time";
 import { EstimateStatusChip } from "@/modules/estimates/components/status";
 import { createQuotationAction } from "@/modules/quotations/actions";
 import { QuotationStatusChip } from "@/modules/quotations/components/status";
-import {
-  addActivityAction,
-  cancelVisitAction,
-  completeVisitAction,
-  scheduleVisitAction,
-  setNextActionAction,
-} from "../actions";
+import { addActivityAction, completeNextActionAction, setNextActionAction } from "../actions";
 import type { ClientProfile } from "../repo";
 import { ACTIVITY_TYPES } from "../schema";
+import { describeActivity } from "../timeline";
+import { DetailsCard, FilesTab, PaymentsTab, PortalCard, ProjectsTab } from "./client-cards";
 import { ClientSheet } from "./client-form";
 import { StageChip } from "./pipeline-screen";
+import { StageMenu, useStageMove } from "./stage-menu";
+import { MapButton, VisitActions, VisitDialog, VisitPhotos, type VisitDlg } from "./visit-parts";
 
-type Dlg =
-  | { kind: "note" }
-  | { kind: "next" }
-  | { kind: "visit" }
-  | { kind: "complete"; visitId: string }
-  | { kind: "cancel"; visitId: string }
-  | null;
+type Dlg = { kind: "note" } | { kind: "next" } | null;
+const TABS = ["timeline", "visits", "quotations", "estimates", "projects", "payments", "files"] as const;
+type Tab = (typeof TABS)[number];
 
 export function ClientProfileScreen({
   p,
@@ -51,20 +44,42 @@ export function ClientProfileScreen({
   staff,
   canManage,
   canQuote,
+  canAccount,
+  openVisit,
 }: {
   p: ClientProfile;
   regions: { id: string; nameAr: string }[];
   staff: { id: string; name: string }[];
   canManage: boolean;
   canQuote: boolean;
+  /** May create the client's portal account. */
+  canAccount: boolean;
+  /** A notification named a visit: the page opens on the visits. */
+  openVisit?: string | null;
 }) {
   const t = useTranslations("crm");
-  const tc = useTranslations("common");
   const router = useRouter();
   const [edit, setEdit] = useState(false);
   const [dlg, setDlg] = useState<Dlg>(null);
+  const [visitDlg, setVisitDlg] = useState<VisitDlg | null>(null);
+  const [tab, setTab] = useState<Tab>(openVisit ? "visits" : "timeline");
   const { run, pending } = useActionRunner();
+  const { move, dialog } = useStageMove();
   const c = p.client;
+  const finance = p.totals !== null;
+  const shown = TABS.filter((x) => x !== "payments" || finance);
+  const count: Partial<Record<Tab, number>> = {
+    visits: p.visits.length,
+    quotations: p.quotations.length,
+    estimates: p.estimates.length,
+    projects: p.projects.length,
+    files: p.files.length,
+  };
+  // the dialog keeps showing the visit as the server has it now (a photo just added included)
+  const current =
+    visitDlg && visitDlg.kind !== "new"
+      ? { ...visitDlg, visit: p.visits.find((v) => v.id === visitDlg.visit.id) ?? visitDlg.visit }
+      : visitDlg;
 
   return (
     <>
@@ -79,45 +94,61 @@ export function ClientProfileScreen({
           <h1 className="mt-1 font-display text-2xl text-ink-900">{c.name}</h1>
           <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-ink-500">
             <StageChip stage={c.stage} />
+            {p.prepPaid ? <StatusChip tone="success">{t("prepPaid")}</StatusChip> : null}
             <bdi dir="ltr">{c.phone}</bdi>
             {c.region ? <span>· {c.region.nameAr}</span> : null}
-            {c.source ? <span>· {t(`sources.${c.source}`)}</span> : null}
-            {c.owner ? <span>· {c.owner.name}</span> : null}
           </div>
           {c.nextAction ? (
-            <p
-              className={`mt-2 text-sm ${c.nextActionAt && new Date(c.nextActionAt) < new Date() ? "text-danger-600" : "text-ink-700"}`}
-            >
-              {t("fields.nextAction")}: {c.nextAction}
-              {c.nextActionAt ? (
-                <>
-                  {" "}
-                  · <DateText value={c.nextActionAt} time />
-                </>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <p
+                className={`text-sm ${c.nextActionAt && new Date(c.nextActionAt) < new Date() ? "text-danger-600" : "text-ink-700"}`}
+              >
+                {t("fields.nextAction")}: {c.nextAction}
+                {c.nextActionAt ? (
+                  <>
+                    {" "}
+                    · <DateText value={c.nextActionAt} time />
+                  </>
+                ) : null}
+              </p>
+              {canManage ? (
+                <Button
+                  size="sm"
+                  variant="tonal"
+                  disabled={pending}
+                  onClick={() =>
+                    run(
+                      () => completeNextActionAction({ clientId: c.id }),
+                      () => toast.success(t("nextDone")),
+                    )
+                  }
+                >
+                  <CheckCircle2 aria-hidden />
+                  {t("markNextDone")}
+                </Button>
               ) : null}
-            </p>
+            </div>
           ) : null}
         </div>
         <div className="flex flex-wrap gap-2">
           {canManage ? (
             <>
+              <StageMenu client={{ ...c, projectStage: p.projectStage }} onMove={move} />
               <Button variant="secondary" wrap onClick={() => setDlg({ kind: "note" })}>
                 <StickyNote aria-hidden />
                 {t("addNote")}
               </Button>
-              <Button variant="secondary" onClick={() => setDlg({ kind: "visit" })}>
+              <Button variant="secondary" onClick={() => setVisitDlg({ kind: "new", clientId: c.id })}>
                 <CalendarPlus aria-hidden />
                 {t("scheduleVisit")}
               </Button>
+              <Button variant="secondary" asChild>
+                <Link href={`/estimates?new=1&client=${c.id}`}>
+                  <Calculator aria-hidden />
+                  {t("newEstimate")}
+                </Link>
+              </Button>
             </>
-          ) : null}
-          {canManage ? (
-            <Button variant="secondary" asChild>
-              <Link href={`/estimates?new=1&client=${c.id}`}>
-                <Calculator aria-hidden />
-                {t("newEstimate")}
-              </Link>
-            </Button>
           ) : null}
           {canQuote ? (
             <Button
@@ -144,52 +175,25 @@ export function ClientProfileScreen({
         </div>
       </header>
 
-      <Tabs defaultValue="timeline">
+      <div className="mb-4 grid gap-4 lg:grid-cols-[2fr_1fr]">
+        <DetailsCard c={c} />
+        <PortalCard p={p} canCreate={canAccount} />
+      </div>
+
+      <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)}>
         <TabsList className="mb-4">
-          <TabsTrigger value="timeline">{t("tabs.timeline")}</TabsTrigger>
-          <TabsTrigger value="visits">
-            {t("tabs.visits")} <TabCount n={p.visits.length} />
-          </TabsTrigger>
-          <TabsTrigger value="quotations">
-            {t("tabs.quotations")} <TabCount n={p.quotations.length} />
-          </TabsTrigger>
-          <TabsTrigger value="estimates">
-            {t("tabs.estimates")} <TabCount n={p.estimates.length} />
-          </TabsTrigger>
-          <TabsTrigger value="invoices">
-            {t("tabs.invoices")} <TabCount n={p.invoices.length} />
-          </TabsTrigger>
+          {shown.map((x) => (
+            <TabsTrigger key={x} value={x}>
+              {t(`tabs.${x}`)} {count[x] === undefined ? null : <TabCount n={count[x]!} />}
+            </TabsTrigger>
+          ))}
         </TabsList>
         <TabsContent value="timeline">
           <Card>
             {p.timeline.length === 0 ? (
               <EmptyState title={t("noActivity")} />
             ) : (
-              <ol className="relative space-y-4 border-s border-ink-200 ps-6" data-testid="timeline">
-                {p.timeline.map((a) => (
-                  <li key={a.id} className="relative">
-                    <span
-                      aria-hidden
-                      className="absolute -start-[1.85rem] top-1 size-3 rounded-full bg-gold-500 ring-4 ring-surface"
-                    />
-                    <p className="text-sm text-ink-900">
-                      <span className="font-medium">
-                        {t.has(`activity.${a.type}`) ? t(`activity.${a.type}`) : a.type}
-                      </span>
-                      {a.type === "stage_change" && a.data?.to ? (
-                        <span> → {t(`stages.${String(a.data.to)}`)}</span>
-                      ) : null}
-                    </p>
-                    {a.body && a.type !== "stage_change" ? (
-                      <p className="text-sm whitespace-pre-line text-ink-700">{a.body}</p>
-                    ) : null}
-                    <p className="text-xs text-ink-500 tabular">
-                      <DateText value={a.at} time />
-                      {a.actorName ? ` · ${a.actorName}` : ""}
-                    </p>
-                  </li>
-                ))}
-              </ol>
+              <Timeline rows={p.timeline} finance={finance} onVisit={() => setTab("visits")} />
             )}
           </Card>
         </TabsContent>
@@ -201,21 +205,26 @@ export function ClientProfileScreen({
               <Table stack caption={t("tabs.visits")}>
                 <THead>
                   <tr>
-                    <Th>{tc("date")}</Th>
+                    <Th>{t("visit.when")}</Th>
                     <Th>{t("visit.engineer")}</Th>
                     <Th>{t("visit.paid")}</Th>
                     <Th>{t("visit.status")}</Th>
                     <Th>{t("visit.outcome")}</Th>
                     <Th>
-                      <span className="sr-only">{tc("actions")}</span>
+                      <span className="sr-only">{t("visit.actions")}</span>
                     </Th>
                   </tr>
                 </THead>
                 <TBody>
                   {p.visits.map((v) => (
-                    <Tr key={v.id}>
-                      <Td className="text-ink-900 tabular" lead>
-                        <DateText value={v.scheduledAt} time />
+                    <Tr key={v.id} data-testid={`visit-${v.id}`}>
+                      <Td className="text-ink-900" lead>
+                        <span className={`tabular ${v.id === openVisit ? "rounded bg-gold-100 px-1" : ""}`}>
+                          <DateText value={v.scheduledAt} time />
+                        </span>
+                        {v.address ? <span className="block text-xs text-ink-500">{v.address}</span> : null}
+                        <MapButton lat={v.lat} lng={v.lng} />
+                        {v.notes ? <span className="block text-xs text-ink-500">{v.notes}</span> : null}
                       </Td>
                       <Td label={t("visit.engineer")}>{v.engineerName ?? "—"}</Td>
                       <Td label={t("visit.paid")}>{v.isPaid ? t("visit.paidYes") : t("visit.free")}</Td>
@@ -228,28 +237,10 @@ export function ClientProfileScreen({
                       </Td>
                       <Td className="text-ink-500" label={t("visit.outcome")} full>
                         {v.outcome ?? v.cancelReason ?? "—"}
+                        <VisitPhotos ids={v.photos} />
                       </Td>
-                      <Td className="space-x-1 whitespace-nowrap md:text-end">
-                        {canManage && v.status === "SCHEDULED" ? (
-                          <>
-                            <Button
-                              size="sm"
-                              variant="tonal"
-                              onClick={() => setDlg({ kind: "complete", visitId: v.id })}
-                            >
-                              <CheckCircle2 aria-hidden />
-                              {t("visit.complete")}
-                            </Button>
-                            <Button
-                              size="icon-sm"
-                              variant="ghost"
-                              aria-label={t("visit.cancel")}
-                              onClick={() => setDlg({ kind: "cancel", visitId: v.id })}
-                            >
-                              <XCircle aria-hidden />
-                            </Button>
-                          </>
-                        ) : null}
+                      <Td className="space-x-1 md:text-end">
+                        {canManage ? <VisitActions visit={v} clientId={c.id} onOpen={setVisitDlg} /> : null}
                         {canQuote && v.isPaid && !v.quotationId && v.status !== "CANCELLED" ? (
                           <Button
                             size="sm"
@@ -304,28 +295,29 @@ export function ClientProfileScreen({
             empty={t("noEstimates")}
           />
         </TabsContent>
-        <TabsContent value="invoices">
-          <DocTable
-            rows={p.invoices.map((i) => ({
-              id: i.id,
-              href: `/finance/invoices/${i.id}`,
-              number: i.number ?? t("draftInvoice"),
-              status: (
-                <StatusChip tone={i.status === "PAID" ? "success" : i.status === "DRAFT" ? "neutral" : "warning"}>
-                  {t(`invoiceStatus.${i.status}`)}
-                </StatusChip>
-              ),
-              total: i.total,
-            }))}
-            empty={t("noInvoices")}
-          />
+        <TabsContent value="projects">
+          <ProjectsTab projects={p.projects} />
+        </TabsContent>
+        {finance ? (
+          <TabsContent value="payments">
+            <PaymentsTab p={p} />
+          </TabsContent>
+        ) : null}
+        <TabsContent value="files">
+          <FilesTab clientId={c.id} files={p.files} canManage={canManage} />
         </TabsContent>
       </Tabs>
 
       <Sheet open={edit} onOpenChange={setEdit}>
         {edit ? (
           <ClientSheet
-            initial={{ ...c, regionId: c.region?.id ?? null, ownerUserId: c.owner?.id ?? null }}
+            initial={{
+              ...c,
+              regionId: c.region?.id ?? null,
+              regionName: c.region?.nameAr,
+              ownerUserId: c.owner?.id ?? null,
+              ownerName: c.owner?.name,
+            }}
             regions={regions}
             staff={staff}
             onDone={() => setEdit(false)}
@@ -333,9 +325,75 @@ export function ClientProfileScreen({
         ) : null}
       </Sheet>
       <Dialog open={dlg !== null} onOpenChange={(o) => !o && setDlg(null)}>
-        {dlg ? <ProfileDialog dlg={dlg} clientId={c.id} staff={staff} onDone={() => setDlg(null)} /> : null}
+        {dlg ? <ProfileDialog dlg={dlg} client={c} onDone={() => setDlg(null)} /> : null}
       </Dialog>
+      <Dialog open={current !== null} onOpenChange={(o) => !o && setVisitDlg(null)}>
+        {current ? <VisitDialog dlg={current} staff={staff} onDone={() => setVisitDlg(null)} /> : null}
+      </Dialog>
+      {dialog}
     </>
+  );
+}
+
+function Timeline({
+  rows,
+  finance,
+  onVisit,
+}: {
+  rows: ClientProfile["timeline"];
+  finance: boolean;
+  onVisit: () => void;
+}) {
+  const t = useTranslations("crm");
+  const link = "tap-area text-sm text-ink-900 underline decoration-ink-300 underline-offset-4";
+  return (
+    <ol className="relative space-y-4 border-s border-ink-200 ps-6" data-testid="timeline">
+      {rows.map((a) => {
+        const d = describeActivity(a);
+        const title = t(`activity.${d.title}`);
+        const money = d.href?.startsWith("/finance");
+        return (
+          <li key={a.id} className="relative">
+            <span
+              aria-hidden
+              className="absolute -start-[1.85rem] top-1 size-3 rounded-full bg-gold-500 ring-4 ring-surface"
+            />
+            <p className="text-sm text-ink-900">
+              <span className="font-medium">{title}</span>
+              {d.stage ? <span> → {t(`stages.${d.stage}`)}</span> : null}
+              {d.amount ? (
+                <span>
+                  {" "}
+                  · <MoneyText value={d.amount} />
+                </span>
+              ) : null}
+            </p>
+            {d.detail ? (
+              <p className="text-sm whitespace-pre-line text-ink-700">
+                {d.detail.kind === "text"
+                  ? d.detail.text
+                  : d.detail.kind === "event"
+                    ? t(`events.${d.detail.key}`)
+                    : [t(`lostReasons.${d.detail.reason}`), d.detail.note].filter(Boolean).join(" · ")}
+              </p>
+            ) : null}
+            <p className="text-xs text-ink-500 tabular">
+              <DateText value={a.at} time />
+              {a.actorName ? ` · ${a.actorName}` : ""}
+            </p>
+            {d.visitId ? (
+              <button type="button" className={link} aria-label={`${t("openEntry")} — ${title}`} onClick={onVisit}>
+                {t("openEntry")}
+              </button>
+            ) : d.href && (finance || !money) ? (
+              <Link href={d.href} className={link} aria-label={`${t("openEntry")} — ${title}`}>
+                {t("openEntry")}
+              </Link>
+            ) : null}
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
@@ -383,33 +441,24 @@ function DocTable({
 
 function ProfileDialog({
   dlg,
-  clientId,
-  staff,
+  client,
   onDone,
 }: {
   dlg: NonNullable<Dlg>;
-  clientId: string;
-  staff: { id: string; name: string }[];
+  client: ClientProfile["client"];
   onDone: () => void;
 }) {
   const t = useTranslations("crm");
   const tc = useTranslations("common");
   const { run, pending, error } = useActionRunner();
-  const [paid, setPaid] = useState(false);
+  // the follow-up dialog opens with what is set now
+  const [date, setDate] = useState(client.nextActionAt ? workDateOf(new Date(client.nextActionAt)) : "");
+  const [time, setTime] = useState(client.nextActionAt ? cairoHm(client.nextActionAt) : "");
   const done = () => {
     toast.success(tc("saved"));
     onDone();
   };
-  const title =
-    dlg.kind === "note"
-      ? t("addNote")
-      : dlg.kind === "next"
-        ? t("nextAction")
-        : dlg.kind === "visit"
-          ? t("scheduleVisit")
-          : dlg.kind === "complete"
-            ? t("visit.complete")
-            : t("visit.cancel");
+  const title = dlg.kind === "note" ? t("addNote") : t("nextAction");
   return (
     <DialogContent closeLabel={tc("close")}>
       <DialogTitle>{title}</DialogTitle>
@@ -423,42 +472,25 @@ function ProfileDialog({
           if (dlg.kind === "note")
             run(
               () =>
-                addActivityAction({ clientId, type: s("type") as (typeof ACTIVITY_TYPES)[number], body: s("body") }),
+                addActivityAction({
+                  clientId: client.id,
+                  type: s("type") as (typeof ACTIVITY_TYPES)[number],
+                  body: s("body"),
+                }),
               done,
               { inline: true },
             );
-          else if (dlg.kind === "next")
+          else
             run(
               () =>
                 setNextActionAction({
-                  clientId,
+                  clientId: client.id,
                   nextAction: s("nextAction"),
-                  nextActionAt: s("nextActionAt") ? cairoLocalToIso(s("nextActionAt")) : "",
+                  nextActionAt: date && time ? cairoLocalToIso(`${date}T${time}`) : "",
                 }),
               done,
               { inline: true },
             );
-          else if (dlg.kind === "visit")
-            run(
-              () =>
-                scheduleVisitAction({
-                  clientId,
-                  scheduledAt: cairoLocalToIso(s("scheduledAt")),
-                  engineerId: s("engineerId"),
-                  address: s("address"),
-                  isPaid: paid,
-                }),
-              done,
-              { inline: true },
-            );
-          else if (dlg.kind === "complete")
-            run(() => completeVisitAction({ visitId: dlg.visitId, outcome: s("outcome"), clientId }), done, {
-              inline: true,
-            });
-          else
-            run(() => cancelVisitAction({ visitId: dlg.visitId, reason: s("reason"), clientId }), done, {
-              inline: true,
-            });
         }}
       >
         {dlg.kind === "note" ? (
@@ -476,53 +508,35 @@ function ProfileDialog({
               <Textarea id="a-body" name="body" required minLength={2} autoFocus />
             </Field>
           </>
-        ) : null}
-        {dlg.kind === "next" ? (
+        ) : (
           <>
             <Field id="n-text" label={t("fields.nextAction")}>
-              <Input id="n-text" name="nextAction" required autoFocus />
+              <Input id="n-text" name="nextAction" required autoFocus defaultValue={client.nextAction ?? ""} />
             </Field>
             <Field id="n-at" label={tc("dateTime")}>
-              <DateTimeInput id="n-at" name="nextActionAt" label={tc("dateTime")} />
+              <div className="grid gap-2 sm:grid-cols-2">
+                <DateInput id="n-at" required value={date} onValueChange={setDate} />
+                <TimeInput label={tc("dateTime")} required value={time} onValueChange={setTime} />
+              </div>
             </Field>
           </>
-        ) : null}
-        {dlg.kind === "visit" ? (
-          <>
-            <Field id="v-at" label={tc("dateTime")}>
-              <DateTimeInput id="v-at" name="scheduledAt" label={tc("dateTime")} autoFocus />
-            </Field>
-            <Field id="v-eng" label={t("visit.engineer")}>
-              <NativeSelect id="v-eng" name="engineerId" defaultValue="">
-                <option value="">{tc("none")}</option>
-                {staff.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name}
-                  </option>
-                ))}
-              </NativeSelect>
-            </Field>
-            <Field id="v-addr" label={t("fields.address")}>
-              <Input id="v-addr" name="address" />
-            </Field>
-            <label className="flex items-center gap-2 text-sm text-ink-700">
-              <Checkbox checked={paid} onChange={(e) => setPaid(e.target.checked)} />
-              {t("visit.paidYes")}
-            </label>
-          </>
-        ) : null}
-        {dlg.kind === "complete" ? (
-          <Field id="v-out" label={t("visit.outcome")}>
-            <Textarea id="v-out" name="outcome" required minLength={2} autoFocus />
-          </Field>
-        ) : null}
-        {dlg.kind === "cancel" ? (
-          <Field id="v-reason" label={tc("reason")}>
-            <Textarea id="v-reason" name="reason" required minLength={3} autoFocus />
-          </Field>
-        ) : null}
+        )}
         <InlineError error={error} />
-        <div className="flex justify-end">
+        <div className="flex flex-wrap justify-end gap-2">
+          {dlg.kind === "next" && (client.nextAction || client.nextActionAt) ? (
+            <Button
+              type="button"
+              variant="quiet-danger"
+              disabled={pending}
+              onClick={() =>
+                run(() => setNextActionAction({ clientId: client.id, nextAction: "", nextActionAt: "" }), done, {
+                  inline: true,
+                })
+              }
+            >
+              {t("clearNext")}
+            </Button>
+          ) : null}
           <Button type="submit" loading={pending}>
             {tc("save")}
           </Button>

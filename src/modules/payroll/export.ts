@@ -1,5 +1,5 @@
 /**
- * Payroll exports (xlsx): the bank transfer sheet, the cash sheet with a signature column, and the accounting summary
+ * Payroll exports (xlsx): the run summary (one row per employee), the bank transfer sheet, the cash sheet with a signature column, and the accounting summary
  * (totals per rule and per payment method). Available once the owner approved the run; payment details come
  * from the payslip snapshot taken at compute (a later bank change never redirects an approved run). Amounts are computed with
  * money.ts; cells get the final 2-dp values (Excel needs numbers to sum them).
@@ -12,7 +12,7 @@ import { Conflict, NotFound } from "@/lib/errors";
 import { round2, sum } from "@/lib/money";
 import { isPayrollFrozen } from "./frozen";
 
-export const EXPORT_KINDS = ["bank", "cash", "journal"] as const;
+export const EXPORT_KINDS = ["summary", "bank", "cash", "journal"] as const;
 export type ExportKind = (typeof EXPORT_KINDS)[number];
 
 const RULE_AR: Record<string, string> = {
@@ -68,14 +68,67 @@ export async function exportRun(ctx: Ctx, runId: string, kind: ExportKind) {
   const month = `${String(run.periodMonth).padStart(2, "0")}-${run.periodYear}`;
   const wb = new ExcelJS.Workbook();
   wb.creator = "TRUST";
-  const ws = wb.addWorksheet(kind === "bank" ? "البنك" : kind === "cash" ? "الكاش" : "الملخص", {
+  const sheetName = { summary: "الكشف", bank: "البنك", cash: "الكاش", journal: "الملخص" }[kind];
+  const ws = wb.addWorksheet(sheetName, {
     views: [{ rightToLeft: true }],
   });
   const header = (cols: { header: string; key: string; width: number }[]) => {
     ws.columns = cols;
     ws.getRow(1).font = { bold: true };
   };
-  if (kind === "bank" || kind === "cash") {
+  if (kind === "summary") {
+    // one column per rule group present; a group that adds and deducts gets one column for each side
+    const sides = ["EARNING", "DEDUCTION"] as const;
+    const groups = sides.flatMap((side) =>
+      Object.keys(RULE_AR)
+        .filter((rule) => payslips.some((p) => p.lines.some((l) => l.ruleKind === rule && l.kind === side)))
+        .map((rule) => ({ rule, side, key: `${side}:${rule}` })),
+    );
+    // manual lines and adjustments can be either, so their column always says which side it is
+    const either = (rule: string) => rule === "MANUAL" || rule === "ADJUSTMENT";
+    const money = [
+      ...groups.map((g) => ({
+        header: either(g.rule) ? `${RULE_AR[g.rule]} (${g.side === "EARNING" ? "استحقاق" : "خصم"})` : RULE_AR[g.rule]!,
+        key: g.key,
+      })),
+      { header: "الاستحقاقات", key: "earnings" },
+      { header: "الخصومات", key: "deductions" },
+      { header: "الصافي", key: "net" },
+    ].map((c) => ({ ...c, width: 16 }));
+    header([
+      { header: "الكود", key: "code", width: 12 },
+      { header: "الاسم", key: "name", width: 30 },
+      { header: "الوظيفة", key: "job", width: 20 },
+      ...money,
+      { header: "طريقة القبض", key: "method", width: 16 },
+      { header: "البنك", key: "bank", width: 20 },
+      { header: "رقم الحساب", key: "account", width: 24 },
+    ]);
+    const of = (p: (typeof payslips)[number], rule: string, side: string) =>
+      sum(p.lines.filter((l) => l.ruleKind === rule && l.kind === side).map((l) => l.amount.toString()));
+    for (const p of payslips)
+      ws.addRow({
+        code: p.employeeCodeSnapshot,
+        name: p.employeeNameSnapshot,
+        job: p.jobTitleSnapshot ?? "",
+        ...Object.fromEntries(groups.map((g) => [g.key, cell(of(p, g.rule, g.side))])),
+        earnings: cell(p.earnings),
+        deductions: cell(p.deductions),
+        net: cell(p.net),
+        method: METHOD_AR[p.paymentMethodSnapshot ?? "CASH"] ?? "",
+        bank: p.bankNameSnapshot ?? "",
+        account: p.bankAccountNoSnapshot ?? "",
+      });
+    const t = ws.addRow({
+      name: "الإجمالي",
+      ...Object.fromEntries(groups.map((g) => [g.key, cell(sum(payslips.map((p) => of(p, g.rule, g.side))))])),
+      earnings: cell(sum(payslips.map((p) => p.earnings.toString()))),
+      deductions: cell(sum(payslips.map((p) => p.deductions.toString()))),
+      net: cell(sum(payslips.map((p) => p.net.toString()))),
+    });
+    t.font = { bold: true };
+    for (const c of money) ws.getColumn(c.key).numFmt = MONEY_FMT;
+  } else if (kind === "bank" || kind === "cash") {
     const rows = payslips.filter((p) =>
       kind === "bank" ? p.paymentMethodSnapshot === "BANK_TRANSFER" : p.paymentMethodSnapshot !== "BANK_TRANSFER",
     );
@@ -92,6 +145,9 @@ export async function exportRun(ctx: Ctx, runId: string, kind: ExportKind) {
             { header: "الكود", key: "code", width: 12 },
             { header: "الاسم", key: "name", width: 30 },
             { header: "طريقة القبض", key: "method", width: 16 },
+            // InstaPay, online and cheque payees are paid from this sheet too: where to send it
+            { header: "البنك", key: "bank", width: 20 },
+            { header: "رقم الحساب", key: "account", width: 24 },
             { header: "الصافي", key: "net", width: 16 },
             { header: "التوقيع", key: "sign", width: 24 },
           ],

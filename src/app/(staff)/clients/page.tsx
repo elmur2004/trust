@@ -1,3 +1,4 @@
+import { ExportButton } from "@/components/shells/export-button";
 import { getTranslations } from "next-intl/server";
 import { PageHeader } from "@/components/trust/page-header";
 import { can } from "@/lib/auth/permissions";
@@ -26,7 +27,22 @@ export default async function ClientsPage({
   ]);
   return (
     <>
-      <PageHeader title={t("title")} subtitle={t("subtitle")} />
+      <PageHeader
+        title={t("title")}
+        subtitle={t("subtitle")}
+        actions={
+          <ExportButton
+            kind="clients"
+            params={{
+              q: f.q,
+              stage: f.stage,
+              source: f.source,
+              ownerUserId: f.ownerUserId,
+              overdue: f.overdue ? "true" : undefined,
+            }}
+          />
+        }
+      />
       <PipelineScreen
         view={f.view}
         board={board}

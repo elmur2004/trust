@@ -15,6 +15,7 @@ import {
   Inbox,
   ListChecks,
   Menu,
+  MessagesSquare,
   NotebookPen,
   Package,
   Settings,
@@ -47,6 +48,7 @@ export const NAV_ICONS: Record<NavIcon, LucideIcon> = {
   settings: Settings,
   "user-cog": UserCog,
   history: History,
+  chat: MessagesSquare,
 };
 
 export const FIELD_ICONS: Record<FieldIcon, LucideIcon> = {

@@ -4,6 +4,7 @@
  * voiding and portal locks arrive in phase 7. Lock order: Quotation → Invoice → Sequence (last).
  */
 import "server-only";
+import { clientEvent } from "@/modules/crm/service";
 import { audit } from "@/lib/audit";
 import { assertCan, type Ctx } from "@/lib/auth/permissions";
 import { db, type Tx } from "@/lib/db";
@@ -12,6 +13,7 @@ import { quotationTotals } from "@/lib/money";
 import { nextNumber } from "@/lib/sequence";
 import { addDays, asDbDate, dateOnly, todayCairo, workDateOf } from "@/lib/time";
 import { getSettings } from "@/modules/settings/service";
+import { assertInvoiceable } from "./payments";
 
 /** DRAFT invoice copying the quotation's lines and discount. Runs inside the quotation decision transaction. */
 export async function createInvoiceFromQuotationInTx(tx: Tx, quotationId: string, actorId: string): Promise<string> {
@@ -52,6 +54,24 @@ export async function createInvoiceFromQuotationInTx(tx: Tx, quotationId: string
   return inv.id;
 }
 
+/**
+ * An invoiced quotation whose invoices are all void gets a new draft with the same amounts (an issued invoice is never
+ * corrected in place). The quotation row lock makes two clicks at once give one invoice.
+ */
+export async function reinvoiceQuotation(ctx: Ctx, input: { quotationId: string }) {
+  assertCan(ctx, "finance.manage");
+  return db.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<{ status: string }[]>`
+      SELECT "status"::text AS "status" FROM "Quotation" WHERE "id" = ${input.quotationId} FOR UPDATE`;
+    if (!rows[0]) throw NotFound("الكوتيشن");
+    const live = await tx.invoice.count({ where: { quotationId: input.quotationId, status: { not: "VOID" } } });
+    if (live) throw Conflict("QUOTATION_HAS_INVOICE", "الكوتيشن عليه فاتورة بالفعل");
+    if (rows[0].status !== "INVOICED")
+      throw Conflict("QUOTATION_NOT_INVOICED", "الفاتورة الجديدة بتتعمل بعد إلغاء فاتورة الكوتيشن");
+    return { invoiceId: await createInvoiceFromQuotationInTx(tx, input.quotationId, ctx.userId) };
+  });
+}
+
 async function lockInvoice(tx: Tx, id: string) {
   const rows = await tx.$queryRaw<{ id: string; status: string; quotationId: string | null; clientId: string }[]>`
     SELECT "id", "status"::text AS "status", "quotationId", "clientId" FROM "Invoice" WHERE "id" = ${id} FOR UPDATE`;
@@ -72,6 +92,8 @@ export async function issueInvoice(
     const inv = await lockInvoice(tx, input.invoiceId);
     if (inv.status !== "DRAFT") throw Conflict("INVOICE_ISSUED", "الفاتورة اتصدرت قبل كده");
     const full = await tx.invoice.findUniqueOrThrow({ where: { id: inv.id }, include: { lines: true } });
+    // a draft made before the project was cancelled is not issued afterwards
+    if (full.projectId) await assertInvoiceable(tx, full.projectId);
     if (full.lines.length === 0 || !full.total.gt(0))
       throw Validation("الفاتورة فاضية أو قيمتها صفر", [{ message: "INVOICE_EMPTY" }]);
     const client = await tx.client.findUniqueOrThrow({
@@ -106,6 +128,13 @@ export async function issueInvoice(
         billToPhoneSnapshot: client.phone,
         billToAddressSnapshot: client.address,
       },
+    });
+    await clientEvent(tx, {
+      clientId: inv.clientId,
+      type: "invoice_issued",
+      body: number,
+      data: { invoiceId: inv.id },
+      actorId: ctx.userId,
     });
     await audit(tx, {
       actorId: ctx.userId,

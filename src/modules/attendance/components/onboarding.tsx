@@ -1,37 +1,39 @@
 "use client";
+/**
+ * The setup screen (first login, and "More" any time): location → camera → add to home screen → notifications → a real
+ * test push through the server. Every step shows what this phone says now, not what was pressed last time.
+ */
 import { Bell, Camera, CheckCircle2, Circle, MapPin, Smartphone } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
 import { InlineError } from "@/components/trust/inline-error";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/skeleton";
-import { api, ensureDeviceId, postJson } from "@/field/device";
-
-type State = "unknown" | "ok" | "denied";
-
-const urlBase64ToUint8Array = (b64: string) => {
-  const pad = "=".repeat((4 - (b64.length % 4)) % 4);
-  const raw = atob((b64 + pad).replace(/-/g, "+").replace(/_/g, "/"));
-  return Uint8Array.from([...raw].map((c) => c.charCodeAt(0)));
-};
+import { Card, Skeleton } from "@/components/ui/skeleton";
+import { ensureDeviceId } from "@/field/device";
+import { disablePush, enablePush, resyncPush, sendTestPush } from "@/lib/push/client";
+import { askCamera, askLocation, readSetup, setupSeenKey, type SetupState } from "./setup-state";
 
 function Step({
   icon: Icon,
   title,
   body,
-  state,
+  done,
+  problem,
   action,
   onClick,
-  deniedLabel,
+  loading,
   doneLabel,
 }: {
   icon: typeof MapPin;
   title: string;
   body: string;
-  state: State | "info";
+  /** null = the phone can't tell (the home-screen step on Android). */
+  done: boolean | null;
+  problem?: string | null;
   action?: string;
   onClick?: () => void;
-  deniedLabel: string;
+  loading?: boolean;
   doneLabel: string;
 }) {
   return (
@@ -40,142 +42,145 @@ function Step({
       <div className="min-w-0 flex-1">
         <p className="font-medium text-ink-900">{title}</p>
         <p className="text-sm text-ink-500">{body}</p>
-        {state === "denied" ? <p className="mt-1 text-sm text-danger-600">{deniedLabel}</p> : null}
-        {action && state !== "ok" ? (
-          <Button size="sm" variant="tonal" className="mt-2 min-h-11" onClick={onClick}>
+        {problem ? <p className="mt-1 text-sm text-danger-600">{problem}</p> : null}
+        {action && !done ? (
+          <Button size="sm" variant="tonal" className="mt-2 min-h-11" loading={loading} onClick={onClick}>
             {action}
           </Button>
         ) : null}
       </div>
-      {state === "ok" ? (
+      {done ? (
         <CheckCircle2 aria-label={doneLabel} className="size-5 text-success-600" />
-      ) : state !== "info" ? (
+      ) : done === false ? (
         <Circle aria-hidden className="size-5 text-ink-300" />
       ) : null}
     </li>
   );
 }
 
-/** First-login walkthrough: location → camera → add to home screen → notifications → test notification. */
-export function Onboarding() {
+export function Onboarding({ username }: { username: string }) {
   const t = useTranslations("field.onboarding");
-  const [geo, setGeo] = useState<State>("unknown");
-  const [cam, setCam] = useState<State>("unknown");
-  const [push, setPush] = useState<State>("unknown");
-  const [installed, setInstalled] = useState(false);
-  const [ios, setIos] = useState(false);
+  const tn = useTranslations("notifications.device");
+  const [state, setState] = useState<SetupState | null>(null);
+  const [device, setDevice] = useState({ ios: false, standalone: false });
+  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [testFailed, setTestFailed] = useState(false);
+
+  const refresh = useCallback(async () => setState(await readSetup()), []);
 
   useEffect(() => {
-    const standalone =
-      window.matchMedia("(display-mode: standalone)").matches ||
-      (navigator as { standalone?: boolean }).standalone === true;
-    const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
-    const perm = typeof Notification !== "undefined" ? Notification.permission : "default";
-    queueMicrotask(() => {
-      setInstalled(standalone);
-      setIos(isIos);
-      if (perm === "granted") setPush("ok");
-      else if (perm === "denied") setPush("denied");
-    });
-    void ensureDeviceId();
-  }, []);
+    localStorage.setItem(setupSeenKey(username), "1");
+    void (async () => {
+      const id = await ensureDeviceId();
+      // a phone that already has notifications on: make sure the server knows it belongs to this person
+      await resyncPush(id).catch(() => undefined);
+      setDevice({
+        ios: /iphone|ipad|ipod/i.test(navigator.userAgent),
+        standalone:
+          window.matchMedia("(display-mode: standalone)").matches ||
+          (navigator as { standalone?: boolean }).standalone === true,
+      });
+      await refresh();
+    })();
+    const again = () => document.visibilityState === "visible" && void refresh();
+    document.addEventListener("visibilitychange", again);
+    return () => document.removeEventListener("visibilitychange", again);
+  }, [refresh, username]);
 
-  const askGeo = () =>
-    navigator.geolocation.getCurrentPosition(
-      () => setGeo("ok"),
-      () => setGeo("denied"),
-      { enableHighAccuracy: true, timeout: 15000 },
-    );
+  if (!state) return <Skeleton className="h-96 w-full rounded-card" />;
 
-  const askCam = async () => {
-    try {
-      const s = await navigator.mediaDevices.getUserMedia({ video: true });
-      s.getTracks().forEach((tr) => tr.stop());
-      setCam("ok");
-    } catch {
-      setCam("denied");
-    }
-  };
-
-  const askPush = async () => {
+  const run = async (key: string, work: () => Promise<unknown>) => {
+    setBusy(key);
     setError(null);
-    try {
-      if (!("serviceWorker" in navigator) || !("PushManager" in window)) return setError(t("pushUnsupported"));
-      const perm = await Notification.requestPermission();
-      if (perm !== "granted") return setPush("denied");
-      const key = await api<{ publicKey: string | null }>("/api/v1/field/push/key");
-      if (!key.ok || !key.data.publicKey) return setError(t("pushNotConfigured"));
-      const reg =
-        (await navigator.serviceWorker.getRegistration()) ?? (await navigator.serviceWorker.register("/sw.js"));
-      const sub = await reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(key.data.publicKey),
-      });
-      const json = sub.toJSON() as { endpoint: string; keys: { p256dh: string; auth: string } };
-      const r = await postJson("/api/v1/field/push/subscribe", { ...json, deviceId: await ensureDeviceId() });
-      setPush(r.ok ? "ok" : "denied");
-    } catch {
-      setPush("denied");
-    }
+    await work();
+    await refresh();
+    setBusy(null);
   };
+  const turnOn = async () => {
+    const r = await enablePush(await ensureDeviceId());
+    if (!r.ok) setError(tn(`failed.${r.reason}`));
+    return r.ok;
+  };
+  const test = () =>
+    run("test", async () => {
+      const sent = await sendTestPush();
+      setTestFailed(!sent);
+      if (sent) toast.success(t("testSent"));
+    });
+  const resubscribe = () =>
+    run("again", async () => {
+      await disablePush();
+      if (await turnOn()) setTestFailed(false);
+    });
 
-  const test = async () => {
-    const reg = await navigator.serviceWorker?.getRegistration();
-    if (reg)
-      await reg.showNotification(t("testTitle"), {
-        body: t("testBody"),
-        lang: "ar",
-        dir: "rtl",
-        icon: "/brand/icon-192.png",
-      });
-    else setError(t("pushUnsupported"));
-  };
+  const pushProblem = state.needsHomeScreen
+    ? null
+    : state.push === "denied"
+      ? t("denied")
+      : state.push === "unsupported"
+        ? t("pushUnsupported")
+        : null;
 
   return (
     <Card>
       <ol className="space-y-3">
         <Step
-          deniedLabel={t("denied")}
           doneLabel={t("done")}
           icon={MapPin}
           title={t("location")}
           body={t("locationBody")}
-          state={geo}
+          done={state.geo === "granted"}
+          problem={state.geo === "denied" ? t("denied") : null}
           action={t("allow")}
-          onClick={askGeo}
+          loading={busy === "geo"}
+          onClick={() => run("geo", askLocation)}
         />
         <Step
-          deniedLabel={t("denied")}
           doneLabel={t("done")}
           icon={Camera}
           title={t("camera")}
           body={t("cameraBody")}
-          state={cam}
+          done={state.cam === "granted"}
+          problem={state.cam === "denied" ? t("denied") : null}
           action={t("allow")}
-          onClick={askCam}
+          loading={busy === "cam"}
+          onClick={() => run("cam", askCamera)}
         />
         <Step
-          deniedLabel={t("denied")}
           doneLabel={t("done")}
           icon={Smartphone}
           title={t("install")}
-          body={ios ? t("installIos") : t("installAndroid")}
-          state={installed ? "ok" : "info"}
+          body={device.ios ? t("installIos") : t("installAndroid")}
+          done={device.standalone ? true : state.needsHomeScreen ? false : null}
         />
         <Step
-          deniedLabel={t("denied")}
           doneLabel={t("done")}
           icon={Bell}
           title={t("notifications")}
-          body={ios && !installed ? t("notificationsIos") : t("notificationsBody")}
-          state={push}
-          action={t("allow")}
-          onClick={askPush}
+          body={state.needsHomeScreen ? t("notificationsIos") : t("notificationsBody")}
+          done={state.push === "on"}
+          problem={pushProblem}
+          action={state.needsHomeScreen || state.push === "unsupported" ? undefined : t("allow")}
+          loading={busy === "push"}
+          onClick={() => run("push", turnOn)}
         />
       </ol>
       <InlineError error={error} />
-      <Button variant="secondary" size="lg" className="mt-4 h-12 w-full" disabled={push !== "ok"} onClick={test}>
+      <InlineError error={testFailed ? t("testFailed") : null} />
+      {testFailed && state.push === "on" ? (
+        <Button variant="tonal" size="lg" className="mt-2 h-12 w-full" loading={busy === "again"} onClick={resubscribe}>
+          {t("resubscribe")}
+        </Button>
+      ) : null}
+      <Button
+        variant="secondary"
+        size="lg"
+        className="mt-4 h-12 w-full"
+        disabled={state.push !== "on"}
+        loading={busy === "test"}
+        onClick={test}
+      >
         {t("test")}
       </Button>
     </Card>

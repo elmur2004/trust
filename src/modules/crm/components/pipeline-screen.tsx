@@ -1,33 +1,23 @@
 "use client";
-import { AlertTriangle, ArrowLeftRight, LayoutGrid, Plus, Rows3 } from "lucide-react";
+import { useOpenOnParam } from "@/components/shells/use-open-on-param";
+import { AlertTriangle, LayoutGrid, Plus, Rows3 } from "lucide-react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { useState, type DragEvent } from "react";
-import { toast } from "sonner";
 import { DateText } from "@/components/trust/date-text";
 import { EmptyState } from "@/components/trust/empty-state";
-import { InlineError } from "@/components/trust/inline-error";
 import { StatusChip } from "@/components/trust/status-chip";
 import { RowLink, Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { Pager, SearchBox, SelectFilter, useUrlParams, FilterBar, ListEmpty } from "@/components/trust/url-filters";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { Field, NativeSelect, Textarea } from "@/components/ui/input";
 import { Sheet } from "@/components/ui/sheet";
 import { Card } from "@/components/ui/skeleton";
-import { useActionRunner } from "@/lib/actions/use-action";
 import { cn } from "@/lib/utils";
-import { moveStageAction } from "../actions";
 import type { ClientCard } from "../repo";
 import { SOURCES } from "../schema";
-import { canManualMove, LOST_REASONS, STAGES, type LostReasonCode, type Stage } from "../stage";
+import { STAGES, type Stage } from "../stage";
 import { ClientSheet } from "./client-form";
+import { StageMenu, useStageMove, type MovableClient } from "./stage-menu";
 
 type Column = { stage: Stage; count: number; cards: ClientCard[] };
 
@@ -69,25 +59,8 @@ export function PipelineScreen({
   const { sp, set } = useUrlParams();
   const overdueOn = sp.get("overdue") === "true";
   const [sheet, setSheet] = useState(false);
-  const [lost, setLost] = useState<ClientCard | null>(null);
-  const { run, pending } = useActionRunner();
-
-  const move = (c: ClientCard, to: Stage) => {
-    if (to === c.stage) return;
-    const check = canManualMove(c.stage, to, { lostReason: to === "LOST" ? "OTHER" : null });
-    if (!check.ok) {
-      toast.error(t(`moveErrors.${check.code}`));
-      return;
-    }
-    if (to === "LOST") {
-      setLost(c);
-      return;
-    }
-    run(
-      () => moveStageAction({ clientId: c.id, to, expectedUpdatedAt: c.updatedAt }),
-      () => toast.success(t("moved", { stage: t(`stages.${to}`) })),
-    );
-  };
+  useOpenOnParam("new", () => canManage && setSheet(true));
+  const { move, dialog, pending } = useStageMove();
 
   return (
     <>
@@ -172,6 +145,11 @@ export function PipelineScreen({
                   <Th>{t("fields.stage")}</Th>
                   <Th>{t("fields.owner")}</Th>
                   <Th>{t("fields.nextAction")}</Th>
+                  {canManage ? (
+                    <Th>
+                      <span className="sr-only">{tc("actions")}</span>
+                    </Th>
+                  ) : null}
                 </tr>
               </THead>
               <TBody>
@@ -188,6 +166,7 @@ export function PipelineScreen({
                     </Td>
                     <Td side>
                       <StageChip stage={c.stage} />
+                      {c.stage === "LOST" ? <LostReason card={c} /> : null}
                     </Td>
                     <Td className="text-ink-500" label={t("fields.owner")}>
                       {c.ownerName ?? "—"}
@@ -195,6 +174,11 @@ export function PipelineScreen({
                     <Td className={c.overdue ? "text-danger-600" : "text-ink-500"} label={t("fields.nextAction")}>
                       {c.nextAction ?? "—"}
                     </Td>
+                    {canManage ? (
+                      <Td corner className="text-end">
+                        <StageMenu client={c} onMove={move} compact />
+                      </Td>
+                    ) : null}
                   </Tr>
                 ))}
               </TBody>
@@ -212,9 +196,7 @@ export function PipelineScreen({
       <Sheet open={sheet} onOpenChange={setSheet}>
         {sheet ? <ClientSheet regions={regions} staff={staff} onDone={() => setSheet(false)} /> : null}
       </Sheet>
-      <Dialog open={lost !== null} onOpenChange={(o) => !o && setLost(null)}>
-        {lost ? <LostDialog client={lost} onDone={() => setLost(null)} /> : null}
-      </Dialog>
+      {dialog}
     </>
   );
 }
@@ -226,7 +208,7 @@ function BoardColumn({
 }: {
   col: Column;
   canManage: boolean;
-  onMove: (c: ClientCard, to: Stage) => void;
+  onMove: (c: MovableClient, to: Stage) => void;
 }) {
   const t = useTranslations("crm");
   const [over, setOver] = useState(false);
@@ -275,7 +257,7 @@ function ClientCardView({
 }: {
   card: ClientCard;
   canManage: boolean;
-  onMove: (c: ClientCard, to: Stage) => void;
+  onMove: (c: MovableClient, to: Stage) => void;
 }) {
   const t = useTranslations("crm");
   return (
@@ -295,22 +277,7 @@ function ClientCardView({
         <Link href={`/clients/${card.id}`} className="min-w-0 font-medium text-ink-900 hover:underline">
           {card.name}
         </Link>
-        {canManage ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon-sm" aria-label={`${t("moveTo")} — ${card.name}`}>
-                <ArrowLeftRight aria-hidden />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {STAGES.filter((s) => canManualMove(card.stage, s, { lostReason: "OTHER" }).ok).map((s) => (
-                <DropdownMenuItem key={s} onSelect={() => onMove(card, s)}>
-                  {t("moveTo")}: {t(`stages.${s}`)}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : null}
+        {canManage ? <StageMenu client={card} onMove={onMove} compact /> : null}
       </div>
       <p className="mt-1 text-xs text-ink-500">
         <bdi dir="ltr">{card.phone}</bdi>
@@ -327,59 +294,18 @@ function ClientCardView({
           ) : null}
         </p>
       ) : null}
-      {card.lostReasonCode ? (
-        <p className="mt-1 text-xs text-danger-600">{t(`lostReasons.${card.lostReasonCode}`)}</p>
-      ) : null}
+      {card.stage === "LOST" ? <LostReason card={card} /> : null}
     </article>
   );
 }
 
-function LostDialog({ client, onDone }: { client: ClientCard; onDone: () => void }) {
-  const t = useTranslations("crm");
-  const tc = useTranslations("common");
-  const { run, pending, error } = useActionRunner();
+function LostReason({ card }: { card: ClientCard }) {
+  const t = useTranslations("crm.lostReasons");
+  if (!card.lostReasonCode) return null;
   return (
-    <DialogContent closeLabel={tc("close")}>
-      <DialogTitle>{t("lostTitle")}</DialogTitle>
-      <DialogDescription>{client.name}</DialogDescription>
-      <form
-        className="mt-6 space-y-4"
-        onSubmit={(e) => {
-          e.preventDefault();
-          const f = new FormData(e.currentTarget);
-          run(
-            () =>
-              moveStageAction({
-                clientId: client.id,
-                to: "LOST",
-                lostReasonCode: String(f.get("reason")) as LostReasonCode,
-                note: String(f.get("note") ?? ""),
-                expectedUpdatedAt: client.updatedAt,
-              }),
-            onDone,
-            { inline: true },
-          );
-        }}
-      >
-        <Field id="l-reason" label={t("lostReason")}>
-          <NativeSelect id="l-reason" name="reason" required defaultValue="PRICE">
-            {LOST_REASONS.map((r) => (
-              <option key={r} value={r}>
-                {t(`lostReasons.${r}`)}
-              </option>
-            ))}
-          </NativeSelect>
-        </Field>
-        <Field id="l-note" label={tc("notes")}>
-          <Textarea id="l-note" name="note" />
-        </Field>
-        <InlineError error={error} />
-        <div className="flex justify-end">
-          <Button type="submit" variant="danger" loading={pending}>
-            {t("markLost")}
-          </Button>
-        </div>
-      </form>
-    </DialogContent>
+    <p className="mt-1 text-xs text-danger-600">
+      {t(card.lostReasonCode)}
+      {card.lostReason ? <span className="block text-ink-500">{card.lostReason}</span> : null}
+    </p>
   );
 }

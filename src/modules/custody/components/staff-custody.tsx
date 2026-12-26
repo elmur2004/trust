@@ -84,6 +84,18 @@ export function CustodySheet({
   const [picked, setPicked] = useState<string[]>([]);
   const [dialog, setDialog] = useState<null | "advance" | "return" | "settle" | "reject" | { correct: string }>(null);
   const done = () => (setPicked([]), setDialog(null), router.refresh());
+  const chosen = pending.filter((p) => picked.includes(p.id)); // what is on the screen, not what was once ticked
+  const review = async (decision: "APPROVE" | "REJECT", reason?: string) => {
+    const r = await reviewSpendsAction({
+      txIds: chosen.map((p) => p.id),
+      seen: Object.fromEntries(chosen.map((p) => [p.id, p.seen])),
+      decision,
+      reason,
+    });
+    if (r.ok && r.data.reviewed) toast.success(t("reviewed", { n: r.data.reviewed }));
+    if (r.ok && r.data.changed.length) toast.warning(t("changedMeanwhile", { n: r.data.changed.length }));
+    return r;
+  };
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -124,35 +136,30 @@ export function CustodySheet({
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() => setPicked(picked.length === pending.length ? [] : pending.map((p) => p.id))}
+                onClick={() => setPicked(chosen.length === pending.length ? [] : pending.map((p) => p.id))}
               >
-                {picked.length === pending.length ? t("deselectAll") : t("selectAll")}
+                {chosen.length === pending.length ? t("deselectAll") : t("selectAll")}
               </Button>
               <Button
                 size="sm"
                 variant="tonal"
                 wrap
-                disabled={!picked.length || busy}
-                onClick={() =>
-                  run(
-                    () => reviewSpendsAction({ txIds: picked, decision: "APPROVE" }),
-                    (r) => (toast.success(t("reviewed", { n: r.reviewed })), done()),
-                  )
-                }
+                disabled={!chosen.length || busy}
+                onClick={() => run(() => review("APPROVE"), done)}
               >
                 <Check aria-hidden />
-                {t("approveSelected", { n: picked.length })}
+                {t("approveSelected", { n: chosen.length })}
               </Button>
               <Button
                 size="sm"
                 variant="quiet-danger"
                 wrap
                 className="ms-2"
-                disabled={!picked.length}
+                disabled={!chosen.length}
                 onClick={() => setDialog("reject")}
               >
                 <X aria-hidden />
-                {t("rejectSelected", { n: picked.length })}
+                {t("rejectSelected", { n: chosen.length })}
               </Button>
             </div>
           ) : null}
@@ -220,7 +227,7 @@ export function CustodySheet({
           title={t("reject")}
           label={t("rejectReason")}
           onClose={() => setDialog(null)}
-          submit={(reason) => reviewSpendsAction({ txIds: picked, decision: "REJECT", reason })}
+          submit={(reason) => review("REJECT", reason)}
           onDone={done}
         />
       ) : null}

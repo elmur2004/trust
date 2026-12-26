@@ -44,6 +44,8 @@ export const fromSpreadsheetPercent = (n: number): string => new Decimal(n.toPre
 
 /** Quantity in base units (1 entered unit = factor base units), 3 dp. Stock movements. */
 export const toBaseQty = (qty: DecimalLike, factor: DecimalLike) => round3(D(qty).times(D(factor)));
+/** A base-unit quantity shown in another unit of the material (3 dp). */
+export const fromBaseQty = (qtyBase: DecimalLike, factor: DecimalLike) => round3(D(qtyBase).div(D(factor)));
 
 export interface ComponentInput {
   materialId: string;
@@ -351,8 +353,9 @@ export const shareByQty = (partQty: DecimalLike, wholeQty: DecimalLike, amount: 
  * Value of what a worker brings back: its share of what is out with workers (issued − returned, at the value it
  * left the store for), and all that is left of it when everything out comes back, so no piastre stays behind.
  * The store's own average cannot say this: the store may be empty (everything was issued in the morning), or hold
- * a few grams whose value is mostly rounding. When nothing is known to be out, or it left without a value, and
- * for anything beyond what is out, `unitCost` is used (the store's average, else what its receipts cost).
+ * a few grams whose value is mostly rounding. Goods that left without a price come back without one (the supplier's
+ * bill prices them wherever they are). Only what is beyond what is known to be out takes `unitCost` (the store's
+ * average, else what its receipts cost).
  */
 export function workerReturnValue(
   qtyBase: DecimalLike,
@@ -361,8 +364,8 @@ export function workerReturnValue(
 ) {
   const q = D(qtyBase);
   const outQty = D(out.qty);
-  const outValue = D(out.value);
-  if (!outQty.gt(0) || !outValue.gt(0)) return costAt(q, unitCost);
+  const outValue = D(out.value).isNegative() ? ZERO : D(out.value);
+  if (!outQty.gt(0)) return costAt(q, unitCost);
   if (q.lte(outQty)) return shareByQty(q, outQty, outValue);
   return round2(outValue.plus(q.minus(outQty).times(D(unitCost))));
 }

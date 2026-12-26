@@ -1,11 +1,12 @@
 "use client";
 /** Payroll run screens: new run, the lifecycle actions, the exception-first payslip list, comments and disputes. */
-import { Calculator, Check, ChevronDown, Lock, Plus, Send, Undo2, Wallet } from "lucide-react";
+import { Calculator, Check, ChevronDown, Lock, Plus, Send, Trash2, Undo2, Wallet } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { useConfirm } from "@/components/trust/confirm";
 import { DateText } from "@/components/trust/date-text";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
@@ -21,6 +22,7 @@ import {
   addCommentAction,
   computeRunAction,
   createRunAction,
+  deleteRunAction,
   lockRunAction,
   managerReviewAction,
   markPaidAction,
@@ -156,15 +158,31 @@ export function RunSteps({ status }: { status: string }) {
 export function RunActions({
   run,
   can,
+  deletable,
 }: {
   run: RunDetailDTO["run"];
   can: { prepare: boolean; manager: boolean; owner: boolean };
+  deletable?: boolean;
 }) {
   const t = useTranslations("payroll");
   const router = useRouter();
   const { run: exec, pending } = useActionRunner();
   const [sendingBack, setSendingBack] = useState(false);
   const [paying, setPaying] = useState(false);
+  const [ask, confirmDialog] = useConfirm();
+  const remove = async () => {
+    const ok = await ask({
+      title: t("deleteRunTitle", { month: run.month, year: run.year }),
+      body: t("deleteRunBody"),
+      action: t("deleteRun"),
+      danger: true,
+    });
+    if (ok)
+      exec(
+        () => deleteRunAction({ runId: run.id }),
+        () => (toast.success(t("runDeleted")), router.replace("/payroll")),
+      );
+  };
   const done = (msg: string) => (toast.success(msg), router.refresh());
   const s = run.status;
   const windowOver = !!run.windowEndsAt && new Date(run.windowEndsAt) <= new Date();
@@ -253,6 +271,13 @@ export function RunActions({
           {t("markPaid")}
         </Button>
       ) : null}
+      {can.prepare && deletable ? (
+        <Button variant="ghost" disabled={pending} onClick={() => void remove()}>
+          <Trash2 aria-hidden />
+          {t("deleteRun")}
+        </Button>
+      ) : null}
+      {confirmDialog}
       {sendingBack ? (
         <TextDialog
           title={t("sendBack")}
@@ -451,9 +476,12 @@ export function Comments({
   comments,
   canComment,
   canResolve,
+  lines,
 }: {
   runId: string;
   payslipId?: string;
+  /** The payslip's lines, so a comment about one line says which. */
+  lines?: { lineKey: string; label: string }[];
   comments: {
     id: string;
     text: string;
@@ -490,6 +518,11 @@ export function Comments({
               {c.author} · {tr(c.role)} · <DateText value={c.at} />
               {c.resolved ? ` · ${t("resolved")}` : ""}
             </p>
+            {c.lineKey ? (
+              <p className="text-sm font-medium">
+                {t("commentOn", { label: lines?.find((l) => l.lineKey === c.lineKey)?.label ?? t("removedLine") })}
+              </p>
+            ) : null}
             <p className="whitespace-pre-line">{c.text}</p>
             {canResolve && !c.resolved ? (
               <Button
@@ -555,16 +588,19 @@ export function Disputes({
   disputes,
   canResolve,
   locked,
+  runId,
 }: {
   disputes: RunDetailDTO["disputes"];
   canResolve: boolean;
   locked: boolean;
+  /** On the run page each dispute opens its payslip and evidence. */
+  runId?: string;
 }) {
   const t = useTranslations("payroll");
   const [answering, setAnswering] = useState<RunDetailDTO["disputes"][number] | null>(null);
   const router = useRouter();
   return (
-    <section className="space-y-3" aria-labelledby="disputes-h">
+    <section id="disputes" className="scroll-mt-20 space-y-3" aria-labelledby="disputes-h">
       <h2 id="disputes-h" className="font-display text-lg text-ink-900">
         {t("disputes")}
       </h2>
@@ -574,7 +610,17 @@ export function Disputes({
           <li key={d.id} className="flex flex-wrap items-start gap-3 p-4">
             <div className="min-w-0 flex-1">
               <p className="font-medium text-ink-900">
-                {d.employee}
+                {runId ? (
+                  <Link
+                    href={`/payroll/${runId}/payslips/${d.payslipId}`}
+                    className="inline-flex min-h-11 items-center underline underline-offset-4"
+                    aria-label={t("openPayslipOf", { name: d.employee })}
+                  >
+                    {d.employee}
+                  </Link>
+                ) : (
+                  d.employee
+                )}
                 {d.line ? (
                   <>
                     {" · "}

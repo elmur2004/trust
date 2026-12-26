@@ -5,9 +5,13 @@ import { PageHeader } from "@/components/trust/page-header";
 import { StatusChip } from "@/components/trust/status-chip";
 import { can } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
+import { dmy } from "@/lib/time";
 import { PayslipLines } from "@/modules/payroll/components/payslip";
-import { Comments } from "@/modules/payroll/components/run";
+import { Comments, Disputes } from "@/modules/payroll/components/run";
 import { payslipDetail } from "@/modules/payroll/repo";
+import { titleFrom } from "@/lib/i18n/metadata";
+
+export const generateMetadata = titleFrom("titles", "payslip");
 
 export default async function PayslipPage({ params }: { params: Promise<{ runId: string; payslipId: string }> }) {
   const ctx = await requirePermission("payroll.view");
@@ -16,6 +20,14 @@ export default async function PayslipPage({ params }: { params: Promise<{ runId:
   const t = await getTranslations("payroll");
   const locked = p.run.status === "LOCKED" || p.run.status === "PAID";
   const editable = can(ctx, "payroll.prepare") && p.run.status === "COMPUTED" && (!p.own || ctx.role === "OWNER");
+  const canComment =
+    !locked && (can(ctx, "payroll.prepare") || can(ctx, "payroll.reviewManager") || can(ctx, "payroll.approveOwner"));
+  const disputes = p.disputes.map((x) => ({
+    ...x,
+    payslipId: p.id,
+    employee: p.name,
+    line: p.lines.find((l) => l.id === x.lineId) ?? null,
+  }));
   return (
     <div className="space-y-6">
       <Link
@@ -31,6 +43,9 @@ export default async function PayslipPage({ params }: { params: Promise<{ runId:
           <>
             <bdi dir="ltr">{p.code}</bdi>
             {p.jobTitle ? ` · ${p.jobTitle}` : ""}
+            {p.run.payoutDate
+              ? ` · ${t(p.run.status === "PAID" ? "payoutDone" : "payoutPlanned", { date: dmy(p.run.payoutDate) })}`
+              : ""}
           </>
         }
         actions={
@@ -55,15 +70,24 @@ export default async function PayslipPage({ params }: { params: Promise<{ runId:
           </>
         }
       />
-      <PayslipLines p={p} editable={editable} />
+      {disputes.length ? (
+        <div className="space-y-1">
+          <Disputes disputes={disputes} canResolve={can(ctx, "payroll.prepare")} locked={locked} />
+          <Link
+            href={`/payroll/${p.run.id}?tab=disputes`}
+            className="inline-flex min-h-11 items-center text-sm underline underline-offset-4"
+          >
+            {t("allDisputes")}
+          </Link>
+        </div>
+      ) : null}
+      <PayslipLines p={p} editable={editable} canComment={canComment} />
       <Comments
         runId={p.run.id}
         payslipId={p.id}
         comments={p.comments}
-        canComment={
-          !locked &&
-          (can(ctx, "payroll.prepare") || can(ctx, "payroll.reviewManager") || can(ctx, "payroll.approveOwner"))
-        }
+        lines={p.lines}
+        canComment={canComment}
         canResolve={can(ctx, "payroll.prepare") && !locked}
       />
     </div>

@@ -15,9 +15,10 @@ export const PATCH = route<{ messageId: string }>(async (req, { params: p }) => 
   return ok(await editMessage(ctx, { messageId, body }));
 });
 
-/** DELETE — tombstone (author within the window, owner/manager any time). */
-export const DELETE = route<{ messageId: string }>(async (_req, { params: p }) => {
+/** DELETE [{ reason }] — tombstone (author within the window; owner/manager any time, with a reason for others'). */
+export const DELETE = route<{ messageId: string }>(async (req, { params: p }) => {
   const ctx = await requireCtx();
   const { messageId } = params.parse(await p);
-  return ok(await deleteMessage(ctx, { messageId }));
+  const { reason } = (await req.json().catch(() => ({}))) as { reason?: unknown };
+  return ok(await deleteMessage(ctx, { messageId, reason }));
 });

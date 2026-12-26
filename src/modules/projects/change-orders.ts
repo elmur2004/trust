@@ -24,6 +24,9 @@ import { nextNumber } from "@/lib/sequence";
 import { todayCairo } from "@/lib/time";
 import { resolveItemCost } from "@/modules/catalog/resolve";
 import { addPlanRevision, createPlanRow } from "@/modules/inventory/core";
+import { postCardInTx } from "@/modules/chat/service";
+import { notifyRoles, notifyUsers } from "@/modules/notifications/service";
+import { activeLock } from "@/modules/portal/lock";
 import { getSetting } from "@/modules/settings/service";
 import {
   changeOrderDecisionInput,
@@ -33,6 +36,7 @@ import {
   updateChangeOrderLineInput,
   type ChangeOrderLineInput,
 } from "./schema";
+import { isEnded } from "./status";
 
 interface Component {
   materialId: string;
@@ -53,6 +57,62 @@ async function lockCo(tx: Tx, id: string, expectProjectId?: string) {
 const draftOnly = (status: string) => {
   if (status !== "DRAFT") throw Conflict("CHANGE_ORDER_NOT_DRAFT", "أمر التغيير اتبعت للعميل؛ اسحبه الأول عشان تعدّل");
 };
+
+/** The client hears that an order waits (unless their portal is locked); the card sits in their chat either way. */
+async function tellClient(tx: Tx, actorId: string, co: { id: string; projectId: string }) {
+  const { number, project } = await tx.changeOrder.findUniqueOrThrow({
+    where: { id: co.id },
+    select: { number: true, project: { select: { client: { select: { portalUserId: true } } } } },
+  });
+  await postCardInTx(tx, co.projectId, "CLIENT", actorId, { type: "change_order", code: number });
+  const userId = project.client.portalUserId;
+  if (userId && !(await activeLock(co.projectId, new Date(), tx)))
+    await notifyUsers(tx, [userId], {
+      type: "changeOrder.submitted",
+      title: `تعديل ${number} على المقايسة مستني موافقتك`,
+      url: `/projects/${co.projectId}/change-orders`,
+      data: { changeOrderId: co.id },
+    });
+}
+
+/**
+ * The office hears the outcome. A decision goes to owner and manager; a refused or withdrawn order also to whoever
+ * wrote it. Nobody is told about their own action.
+ */
+async function tellOffice(
+  tx: Tx,
+  actorId: string,
+  co: { id: string; projectId: string },
+  what: "APPROVED" | "REJECTED" | "WITHDRAWN",
+) {
+  const { number, createdById } = await tx.changeOrder.findUniqueOrThrow({
+    where: { id: co.id },
+    select: { number: true, createdById: true },
+  });
+  const n = {
+    type: what === "WITHDRAWN" ? "changeOrder.withdrawn" : "changeOrder.decided",
+    title:
+      what === "APPROVED"
+        ? `العميل وافق على أمر التغيير ${number}`
+        : what === "REJECTED"
+          ? `العميل رفض أمر التغيير ${number}`
+          : `أمر التغيير ${number} اتسحب للتعديل`,
+    url: `/projects/${co.projectId}/change-orders/${co.id}`,
+    data: { changeOrderId: co.id },
+  };
+  if (what !== "WITHDRAWN") await notifyRoles(tx, ["OWNER", "MANAGER"], n, { exceptUserId: actorId });
+  if (what === "APPROVED" || !createdById || createdById === actorId) return;
+  const creator = await tx.user.findFirst({
+    where: {
+      id: createdById,
+      banned: false,
+      // owner and manager were told just now
+      ...(what === "REJECTED" ? { role: { notIn: ["OWNER", "MANAGER"] } } : {}),
+    },
+    select: { id: true },
+  });
+  if (creator) await notifyUsers(tx, [creator.id], n);
+}
 
 async function recompute(tx: Tx, coId: string, supervisionPct: string, patch: Record<string, unknown> = {}) {
   const lines = await tx.changeOrderLine.findMany({
@@ -81,7 +141,7 @@ export async function createChangeOrder(ctx: Ctx, raw: { projectId: string; titl
       select: { id: true, code: true, status: true, acceptedVersion: { select: { supervisionPct: true } } },
     });
     if (!p) throw NotFound("المشروع");
-    if (p.status === "CLOSED" || p.status === "HANDED_OVER")
+    if (isEnded(p.status) || p.status === "HANDED_OVER")
       throw Conflict("PROJECT_CLOSED", "المشروع اتسلّم أو اتقفل؛ مفيش أوامر تغيير جديدة");
     const pct =
       p.acceptedVersion?.supervisionPct.toFixed(3) ?? String(await getSetting(tx, "estimate.defaultSupervisionPct"));
@@ -329,6 +389,7 @@ export async function submitChangeOrder(ctx: Ctx, changeOrderId: string, project
     // deleting a line can leave the others removing more than is there: the client never gets such an order
     await assertRemovalsFit(tx, co.id);
     await tx.changeOrder.update({ where: { id: co.id }, data: { status: "PENDING_CLIENT", submittedAt: new Date() } });
+    await tellClient(tx, ctx.userId, co);
     await audit(tx, { actorId: ctx.userId, action: "changeOrder.submit", entityType: "ChangeOrder", entityId: co.id });
     return { status: "PENDING_CLIENT" as const };
   });
@@ -340,6 +401,7 @@ export async function withdrawChangeOrder(ctx: Ctx, changeOrderId: string, proje
     const co = await lockCo(tx, changeOrderId, projectId);
     if (co.status !== "PENDING_CLIENT") throw Conflict("CHANGE_ORDER_NOT_PENDING", "أمر التغيير مش مستني رد العميل");
     await tx.changeOrder.update({ where: { id: co.id }, data: { status: "DRAFT", submittedAt: null } });
+    await tellOffice(tx, ctx.userId, co, "WITHDRAWN");
     await audit(tx, {
       actorId: ctx.userId,
       action: "changeOrder.withdraw",
@@ -460,6 +522,7 @@ export async function recordChangeOrderDecision(
         ...(i.decision === "APPROVED" ? { approvedAt: now } : { rejectReason: i.rejectReason }),
       },
     });
+    await tellOffice(tx, ctx.userId, co, i.decision);
     await audit(tx, {
       actorId: ctx.userId,
       action: portal ? "changeOrder.clientDecision" : "changeOrder.decision",

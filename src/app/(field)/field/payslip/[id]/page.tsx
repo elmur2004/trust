@@ -5,6 +5,9 @@ import { LIST } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import { FieldPayslip } from "@/modules/payroll/components/field-payslip";
 import { ownPayslip } from "@/modules/payroll/repo";
+import { titleFrom } from "@/lib/i18n/metadata";
+
+export const generateMetadata = titleFrom("titles", "payslip");
 
 export default async function FieldPayslipPage({ params }: { params: Promise<{ id: string }> }) {
   const ctx = await requirePermission("payroll.viewOwnPayslip", LIST);

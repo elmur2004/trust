@@ -3,6 +3,7 @@ import { PortalLockedScreen } from "@/components/shells/portal-locked-screen";
 import { requirePortalCtx } from "@/lib/auth/session";
 import { db } from "@/lib/db";
 import { dmy } from "@/lib/time";
+import { PortalPdfButton } from "@/modules/portal/components/pdf-button";
 import { portalLockState } from "@/modules/portal/repo";
 import { getSettings } from "@/modules/settings/service";
 
@@ -24,7 +25,9 @@ export default async function PortalProjectLayout({
   const lock = await portalLockState(ctx, projectId); // 404 for someone else's project
   if (!lock) return <>{children}</>;
   const t = await getTranslations("portalPages");
-  const s = await getSettings(db, ["company.phone"]);
+  const s = await getSettings(db, ["company.name", "company.address", "company.phone"]);
+  const company = String(s["company.name"] ?? "");
+  const address = String(s["company.address"] ?? "");
   const phone = String(s["company.phone"] ?? "");
   return (
     <PortalLockedScreen
@@ -34,22 +37,18 @@ export default async function PortalProjectLayout({
         <div className="space-y-3">
           {lock.message ? <p className="text-ink-900">{lock.message}</p> : null}
           {lock.dueDate ? <p>{t("dueOn", { date: dmy(lock.dueDate) })}</p> : null}
-          {lock.instructions ? (
-            <div>
-              <p className="font-medium text-ink-900">{t("payInstructions")}</p>
-              <p className="whitespace-pre-line">{lock.instructions}</p>
-            </div>
-          ) : null}
+          <div>
+            <p className="font-medium text-ink-900">{t("payInstructions")}</p>
+            <p className="whitespace-pre-line">{lock.instructions ?? t("payAtOffice")}</p>
+            {company || address ? <p className="mt-1">{[company, address].filter(Boolean).join(" — ")}</p> : null}
+          </div>
           <div className="flex flex-wrap gap-2">
             {lock.invoiceId ? (
-              <a
-                href={`/api/pdf/invoice/${lock.invoiceId}`}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex min-h-11 items-center rounded-full border border-ink-200 px-4 text-ink-900 hover:bg-ink-100"
-              >
-                {t("invoicePdf")}
-              </a>
+              <PortalPdfButton
+                url={`/api/pdf/invoice/${lock.invoiceId}`}
+                label={t("invoicePdf")}
+                className="h-11 rounded-full"
+              />
             ) : null}
             {phone ? (
               <a

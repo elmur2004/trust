@@ -7,11 +7,11 @@
 import "server-only";
 import { randomBytes } from "node:crypto";
 import { audit } from "@/lib/audit";
-import { assertCan, type Ctx } from "@/lib/auth/permissions";
+import { assertCan, can, LIST, type Ctx } from "@/lib/auth/permissions";
 import { db, type Tx } from "@/lib/db";
 import { Conflict, NotFound, RateLimited, Validation } from "@/lib/errors";
 import type { GeoSample } from "@/lib/geo";
-import { asDbDate, cairoTimeToUtc, todayCairo, workDateOf } from "@/lib/time";
+import { addDays, asDbDate, cairoTimeToUtc, todayCairo, workDateOf } from "@/lib/time";
 import { discardStored, storeImage, type StoredImage } from "@/modules/media/service";
 import { hamming } from "@/modules/media/process";
 import { hasWrittenReport } from "@/modules/reports/service";
@@ -25,6 +25,8 @@ import {
   raiseException,
   refreshDayCount,
 } from "./core";
+import { isEgyptianIp } from "./ip";
+import { revokeDeviceInTx } from "./office";
 import { planPingsForSession } from "./pings";
 import { evaluateCheck, sanitizeSamples } from "./rules";
 import {
@@ -79,34 +81,55 @@ const FLAG_KIND = {
   JITTER_SUSPECT: "JITTER_SUSPECT",
   SPEED_SUSPECT: "SPEED_SUSPECT",
   NEW_DEVICE: "NEW_DEVICE",
+  FOREIGN_IP: "FOREIGN_IP",
   DUPLICATE_PHOTO: "DUPLICATE_PHOTO",
 } as const;
 
-async function activeSite(tx: Tx | typeof db, projectId: string) {
+/** A check-in needs an active site; leaving (or answering a ping) still works if it was put on hold during the day. */
+async function activeSite(tx: Tx | typeof db, projectId: string, kind: Kind) {
   const p = await tx.project.findUnique({
     where: { id: projectId },
     select: { id: true, code: true, name: true, status: true, lat: true, lng: true, radiusM: true },
   });
   if (!p) throw NotFound("المشروع");
-  if (p.status !== "ACTIVE" || p.lat === null || p.lng === null)
+  if ((kind === "CHECK_IN" && p.status !== "ACTIVE") || p.lat === null || p.lng === null)
     throw Validation("المشروع مش شغال أو مالوش موقع على الخريطة", [{ message: "PROJECT_NOT_ACTIVE" }]);
   return { ...p, site: { lat: p.lat.toNumber(), lng: p.lng.toNumber() } };
 }
 
 // ───────────────────────── challenge ─────────────────────────
 
+/**
+ * Arriving needs the site to be one of the person's. Leaving it, or answering a ping there, belongs to the session
+ * they already have open: it still works after the office moved them to another team during the day.
+ */
+async function assertSite(ctx: Ctx, projectId: string, kind: Kind) {
+  if (kind !== "CHECK_IN" && can(ctx, "attendance.checkIn", LIST)) {
+    const open = await db.attendanceSession.findFirst({
+      where: { userId: ctx.userId, projectId, checkOutAt: null },
+      select: { id: true },
+    });
+    if (open) return;
+  }
+  assertCan(ctx, "attendance.checkIn", { projectId });
+}
+
 /** A one-time nonce for the next attempt (online only). Rate-limited per user. */
 export async function issueChallenge(ctx: Ctx, raw: { projectId: string; kind: Kind; pingId?: string | null }) {
   const i = challengeInput.parse(raw);
-  assertCan(ctx, "attendance.checkIn", { projectId: i.projectId });
+  await assertSite(ctx, i.projectId, i.kind);
   return db.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('att'), hashtext(${ctx.userId}))`;
-    const s = await getSettings(tx, ["attendance.nonceTtlSec", "attendance.challengesPerMinute"]);
+    const s = await getSettings(tx, [
+      "attendance.nonceTtlSec",
+      "attendance.challengesPerMinute",
+      "attendance.sampleCount",
+    ]);
     const recent = await tx.attendanceChallenge.count({
       where: { userId: ctx.userId, createdAt: { gte: new Date(Date.now() - 60_000) } },
     });
     if (recent >= Number(s["attendance.challengesPerMinute"])) throw RateLimited();
-    const p = await activeSite(tx, i.projectId);
+    const p = await activeSite(tx, i.projectId, i.kind);
     let sessionId: string | null = null;
     if (i.kind !== "CHECK_IN") {
       const open = await tx.attendanceSession.findFirst({
@@ -141,7 +164,13 @@ export async function issueChallenge(ctx: Ctx, raw: { projectId: string; kind: K
         expiresAt,
       },
     });
-    return { nonce, expiresAt: expiresAt.toISOString(), projectId: p.id, radiusM: p.radiusM };
+    return {
+      nonce,
+      expiresAt: expiresAt.toISOString(),
+      projectId: p.id,
+      radiusM: p.radiusM,
+      sampleCount: Number(s["attendance.sampleCount"]),
+    };
   });
 }
 
@@ -202,14 +231,15 @@ async function previousPosition(tx: Tx, userId: string) {
 }
 
 async function deviceState(tx: Tx, userId: string, deviceId: string | null | undefined) {
-  if (!deviceId) return { id: null, known: false };
+  if (!deviceId) return { id: null, known: false, revokedId: null };
   const d = await tx.device.findUnique({
     where: { id: deviceId },
     select: { userId: true, approved: true, revokedAt: true },
   });
-  if (!d || d.userId !== userId || d.revokedAt) return { id: null, known: false };
+  if (!d || d.userId !== userId) return { id: null, known: false, revokedId: null };
+  if (d.revokedAt) return { id: null, known: false, revokedId: deviceId };
   await tx.device.update({ where: { id: deviceId }, data: { lastSeenAt: new Date() } });
-  return { id: deviceId, known: d.approved };
+  return { id: deviceId, known: d.approved, revokedId: null };
 }
 
 async function isDuplicatePhoto(tx: Tx, userId: string, hashes: string[]) {
@@ -294,12 +324,13 @@ type Apply = (
  */
 async function runAttempt(ctx: Ctx, a: Attempt, h: AttemptHandlers): Promise<AttemptResult> {
   const i = attemptInput.parse(a.input);
-  assertCan(ctx, "attendance.checkIn", { projectId: i.projectId });
+  assertCan(ctx, "attendance.checkIn", LIST);
   const replay = await replayOf(ctx, i.clientMutationId, a.kind);
   if (replay) return replay;
+  await assertSite(ctx, i.projectId, a.kind);
   const emp = await employeeOfUser(db as unknown as Tx, ctx.userId);
   if (!emp?.isActive) throw Validation("مفيش ملف موظف مربوط بحسابك؛ كلم الإدارة", [{ message: "NO_EMPLOYEE" }]);
-  const site = await activeSite(db, i.projectId);
+  const site = await activeSite(db, i.projectId, a.kind);
   // photos first (outside the transaction); removed again if the transaction fails
   const selfie = a.photos.selfie ? await storeImage(a.photos.selfie.data, a.photos.selfie.mime) : null;
   const sitePhoto = a.photos.site ? await storeImage(a.photos.site.data, a.photos.site.mime) : null;
@@ -321,7 +352,11 @@ async function runAttempt(ctx: Ctx, a: Attempt, h: AttemptHandlers): Promise<Att
           ),
         ].sort();
         for (const d of lockDays) await lockEmployeeDay(tx, emp.id, d);
-        const s = await getSettings(tx, ["attendance.maxAccuracyM", "attendance.rejectedAttemptsForException"]);
+        const s = await getSettings(tx, [
+          "attendance.maxAccuracyM",
+          "attendance.rejectedAttemptsForException",
+          "attendance.flagForeignIp",
+        ]);
         const samples = sanitizeSamples(i.samples);
         const nonce = await consumeNonce(tx, ctx, i.nonce, i.projectId, a.kind, a.meta.receivedAt);
         const device = await deviceState(tx, ctx.userId, i.deviceId);
@@ -348,6 +383,17 @@ async function runAttempt(ctx: Ctx, a: Attempt, h: AttemptHandlers): Promise<Att
           ))
         ) {
           reasons.push("DUPLICATE_PHOTO");
+          result = "FLAGGED";
+        }
+        // a check-in or check-out from an address registered outside Egypt: marked for review, never refused
+        if (
+          nonce.ok &&
+          result !== "REJECTED" &&
+          a.kind !== "PING" &&
+          s["attendance.flagForeignIp"] &&
+          isEgyptianIp(a.meta.ip) === false
+        ) {
+          reasons.push("FOREIGN_IP");
           result = "FLAGGED";
         }
         if (nonce.ok && result !== "REJECTED") {
@@ -460,7 +506,15 @@ async function runAttempt(ctx: Ctx, a: Attempt, h: AttemptHandlers): Promise<Att
             employeeId: emp.id,
             workDate,
             kind,
-            dedupeKey: kind === "NEW_DEVICE" && device.id ? `NEW_DEVICE:${device.id}` : `${kind}:${check.id}`,
+            dedupeKey:
+              kind === "FOREIGN_IP"
+                ? `FOREIGN_IP:${emp.id}:${workDate}`
+                : kind === "NEW_DEVICE" && device.id
+                  ? `NEW_DEVICE:${device.id}`
+                  : kind === "NEW_DEVICE" && device.revokedId
+                    ? // a refused phone used again is told to the office again, once a day
+                      `NEW_DEVICE:${device.revokedId}:${workDate}`
+                    : `${kind}:${check.id}`,
             severity: kind === "NEW_DEVICE" ? 2 : 1,
             projectId: i.projectId,
             sourceType: "GeofenceCheck",
@@ -544,7 +598,8 @@ async function autoCloseSession(
 
 /** Check-out needs the day's written report for site engineers when `attendance.checkoutRequiresReport` is on. */
 async function reportMissingForCheckout(tx: Tx, ctx: Ctx, projectId: string, workDate: Date) {
-  if (ctx.role !== "SITE_ENGINEER") return false;
+  // somebody taken off the site during the day can't write its report any more
+  if (ctx.role !== "SITE_ENGINEER" || !(ctx.projectIds ?? []).includes(projectId)) return false;
   if (workDate.toISOString().slice(0, 10) < todayCairo()) return false;
   const s = await getSettings(tx, ["attendance.checkoutRequiresReport"]);
   if (!s["attendance.checkoutRequiresReport"]) return false;
@@ -750,11 +805,16 @@ export async function closeSessionAsManager(ctx: Ctx, raw: { sessionId: string; 
 
 /**
  * HR decides an exception once: CONFIRM (reaches payroll), DISMISS, or LEAVE / MISSION (a leave record for the day,
- * then the day is recomputed). Dismissing a NEW_DEVICE approves the device.
+ * then the day is recomputed). On a NEW_DEVICE, DISMISS is "approve the phone" and CONFIRM refuses it (revoked).
  */
 export async function decideException(
   ctx: Ctx,
-  raw: { exceptionId: string; resolution: "CONFIRM" | "DISMISS" | "LEAVE" | "MISSION"; note?: string | null },
+  raw: {
+    exceptionId: string;
+    resolution: "CONFIRM" | "DISMISS" | "LEAVE" | "MISSION";
+    leaveType?: "ANNUAL" | "SICK" | "UNPAID";
+    note?: string | null;
+  },
 ) {
   assertCan(ctx, "attendance.reviewExceptions");
   const i = decideExceptionInput.parse(raw);
@@ -789,23 +849,24 @@ export async function decideException(
           employeeId: e.employeeId,
           from: e.workDate,
           to: e.workDate,
-          type: i.resolution === "MISSION" ? "MISSION" : "ANNUAL",
+          type: i.resolution === "MISSION" ? "MISSION" : (i.leaveType ?? "ANNUAL"),
           note: i.note,
           createdById: ctx.userId,
           sourceExceptionId: e.id,
         },
       });
     }
-    if (i.resolution === "DISMISS" && e.kind === "NEW_DEVICE") {
-      const deviceId = (e.detail as { deviceId?: string } | null)?.deviceId;
-      if (deviceId) {
-        await tx.device.update({
-          where: { id: deviceId },
-          data: { approved: true, approvedById: ctx.userId, approvedAt: now },
-        });
-        await audit(tx, { actorId: ctx.userId, action: "device.approve", entityType: "Device", entityId: deviceId });
-      }
+    const deviceId = e.kind === "NEW_DEVICE" ? (e.detail as { deviceId?: string } | null)?.deviceId : null;
+    if (deviceId && i.resolution === "DISMISS") {
+      const n = await tx.device.updateMany({
+        where: { id: deviceId, revokedAt: null },
+        data: { approved: true, approvedById: ctx.userId, approvedAt: now },
+      });
+      if (n.count === 0) throw Conflict("DEVICE_REVOKED", "الموبايل ده اتلغى قبل كده");
+      await audit(tx, { actorId: ctx.userId, action: "device.approve", entityType: "Device", entityId: deviceId });
     }
+    // refusing a phone revokes it, so its next use is reported again instead of staying silently flagged
+    if (deviceId && i.resolution === "CONFIRM") await revokeDeviceInTx(tx, ctx, deviceId);
     await tx.attendanceException.update({
       where: { id: e.id },
       data: {
@@ -830,20 +891,37 @@ export async function decideException(
 
 // ───────────────────────── devices ─────────────────────────
 
-/** Server-issued device id (phase 5 Q6): the first device of a user is approved, later ones raise NEW_DEVICE at check-in. */
-export async function registerDevice(ctx: Ctx, input: { label?: string | null; userAgent?: string | null }) {
+/**
+ * Server-issued device id (phase 5 Q6), one per person per phone. The phone sends the ids it remembers: the caller's
+ * own live one is returned, anyone else's (or a revoked one) is not, and a new device is registered instead. Only a
+ * person's very first device is approved by itself; later ones raise NEW_DEVICE at check-in.
+ */
+export async function registerDevice(
+  ctx: Ctx,
+  input: { label?: string | null; userAgent?: string | null; known?: string[] },
+) {
   assertCan(ctx, "attendance.checkIn", { list: true });
   return db.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('dev'), hashtext(${ctx.userId}))`;
-    const others = await tx.device.count({ where: { userId: ctx.userId, revokedAt: null } });
-    if (others >= 5) throw Conflict("TOO_MANY_DEVICES", "عندك أجهزة كتير متسجلة؛ كلم الإدارة");
+    const known = input.known ?? [];
+    if (known.length) {
+      const mine = await tx.device.findMany({
+        where: { id: { in: known }, userId: ctx.userId, revokedAt: null },
+        select: { id: true, approved: true },
+      });
+      const found = known.map((k) => mine.find((d) => d.id === k)).find((d) => !!d);
+      if (found) return { deviceId: found.id, approved: found.approved };
+    }
+    const live = await tx.device.count({ where: { userId: ctx.userId, revokedAt: null } });
+    if (live >= 5) throw Conflict("TOO_MANY_DEVICES", "عندك أجهزة كتير متسجلة؛ كلم الإدارة");
+    const first = (await tx.device.count({ where: { userId: ctx.userId } })) === 0;
     const d = await tx.device.create({
       data: {
         userId: ctx.userId,
         label: input.label ?? null,
         userAgent: input.userAgent?.slice(0, 500) ?? null,
-        approved: others === 0,
-        approvedAt: others === 0 ? new Date() : null,
+        approved: first,
+        approvedAt: first ? new Date() : null,
       },
       select: { id: true, approved: true },
     });
@@ -890,11 +968,14 @@ export async function postMorningStatus(ctx: Ctx, raw: MorningInput) {
     const now = new Date();
     let captured = i.capturedAt ? new Date(i.capturedAt) : now;
     if (captured > now) captured = now;
-    const workDate = workDateOf(now);
-    if (workDateOf(captured) !== workDate) captured = now;
+    // a status keeps the day it was written on: one that waited overnight for signal is yesterday's, not today's
+    const today = workDateOf(now);
+    const workDate = workDateOf(captured);
+    if (workDate < addDays(today, -1))
+      throw Validation("حالة الصبح دي اتكتبت من أكتر من يوم ومينفعش تتسجل", [{ message: "MORNING_TOO_OLD" }]);
     const s = await getSettings(tx, ["attendance.morningWindow"]);
     const w = s["attendance.morningWindow"] as { from: string; to: string };
-    const late = captured > cairoTimeToUtc(workDate, w.to);
+    const late = workDate < today || captured > cairoTimeToUtc(workDate, w.to);
     const data = {
       status: i.status,
       note: i.note,
@@ -910,9 +991,15 @@ export async function postMorningStatus(ctx: Ctx, raw: MorningInput) {
       update: data,
       select: { id: true },
     });
-    if (i.mediaIds.length) {
+    if (i.mediaIds.length || i.mediaRefs.length) {
+      // a photo is named by its id, or by the key the phone queued it with when there was no signal
       await tx.mediaAsset.updateMany({
-        where: { id: { in: i.mediaIds }, uploadedById: ctx.userId, projectId: i.projectId, kind: "PHOTO" },
+        where: {
+          OR: [{ id: { in: i.mediaIds } }, { clientMutationId: { in: i.mediaRefs } }],
+          uploadedById: ctx.userId,
+          projectId: i.projectId,
+          kind: "PHOTO",
+        },
         data: { morningStatusId: row.id },
       });
     }
@@ -939,70 +1026,4 @@ export async function postMorningStatus(ctx: Ctx, raw: MorningInput) {
     });
     return { morningStatusId: row.id, replay: false, late };
   });
-}
-
-// ───────────────────────── push subscriptions ─────────────────────────
-
-/** Real browser push services only (the worker POSTs to the endpoint: no internal hosts). */
-const PUSH_HOSTS = [
-  /^fcm\.googleapis\.com$/,
-  /\.push\.services\.mozilla\.com$/,
-  /\.notify\.windows\.com$/,
-  /^web\.push\.apple\.com$/,
-  /^updates\.push\.services\.mozilla\.com$/,
-];
-
-export async function subscribePush(
-  ctx: Ctx,
-  input: { endpoint: string; keys: { p256dh: string; auth: string }; deviceId?: string | null },
-) {
-  assertCan(ctx, "attendance.checkIn", { list: true });
-  const url = new URL(input.endpoint);
-  if (url.protocol !== "https:" || !PUSH_HOSTS.some((h) => h.test(url.hostname)))
-    throw Validation("عنوان الإشعارات مش مقبول", [{ message: "PUSH_ENDPOINT" }]);
-  return db.$transaction(async (tx) => {
-    const device = input.deviceId
-      ? await tx.device.findFirst({
-          where: { id: input.deviceId, userId: ctx.userId, revokedAt: null },
-          select: { id: true },
-        })
-      : null;
-    const prev = await tx.pushSubscription.findUnique({
-      where: { endpoint: input.endpoint },
-      select: { userId: true },
-    });
-    const row = await tx.pushSubscription.upsert({
-      where: { endpoint: input.endpoint },
-      update: {
-        userId: ctx.userId,
-        p256dh: input.keys.p256dh,
-        auth: input.keys.auth,
-        deviceId: device?.id ?? null,
-        disabledAt: null,
-        failCount: 0,
-      },
-      create: {
-        userId: ctx.userId,
-        endpoint: input.endpoint,
-        p256dh: input.keys.p256dh,
-        auth: input.keys.auth,
-        deviceId: device?.id ?? null,
-      },
-      select: { id: true },
-    });
-    await audit(tx, {
-      actorId: ctx.userId,
-      action: "device.register",
-      entityType: "PushSubscription",
-      entityId: row.id,
-      after: { push: true, movedFrom: prev && prev.userId !== ctx.userId ? prev.userId : null },
-    });
-    return { subscriptionId: row.id };
-  });
-}
-
-export async function unsubscribePush(ctx: Ctx, endpoint: string) {
-  assertCan(ctx, "attendance.checkIn", { list: true });
-  await db.pushSubscription.updateMany({ where: { endpoint, userId: ctx.userId }, data: { disabledAt: new Date() } });
-  return { ok: true };
 }

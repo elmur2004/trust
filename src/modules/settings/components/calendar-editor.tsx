@@ -14,7 +14,13 @@ import { Card } from "@/components/ui/skeleton";
 import { dmy } from "@/lib/time";
 import { useActionRunner } from "@/lib/actions/use-action";
 import { normalizeNumberInput } from "@/lib/digits";
-import { addHolidayAction, removeHolidayAction, saveScheduleAction } from "../actions";
+import {
+  addHolidayAction,
+  createScheduleAction,
+  deleteScheduleAction,
+  removeHolidayAction,
+  saveScheduleAction,
+} from "../actions";
 
 type Holiday = { id: string; date: string; name: string };
 type Schedule = {
@@ -106,9 +112,12 @@ export function CalendarEditor({ holidays, schedules }: { holidays: Holiday[]; s
         {confirmDialog}
       </Card>
       <div className="space-y-4">
+        <h2 className="font-display text-lg text-ink-900">{t("schedules")}</h2>
         {schedules.map((s) => (
           <ScheduleCard key={s.id} s={s} />
         ))}
+        {/* a new key after each addition empties the form */}
+        <ScheduleCard key={`new-${schedules.length}`} />
       </div>
     </div>
   );
@@ -116,60 +125,101 @@ export function CalendarEditor({ holidays, schedules }: { holidays: Holiday[]; s
 
 const DAYS = [6, 0, 1, 2, 3, 4, 5]; // Saturday first, as in Egypt
 
-function ScheduleCard({ s }: { s: Schedule }) {
+/** Edits one schedule, or adds a new one when `s` is not given. */
+function ScheduleCard({ s }: { s?: Schedule }) {
   const t = useTranslations("settings.calendar");
   const router = useRouter();
   const { run, pending, error } = useActionRunner();
+  const [ask, confirmDialog] = useConfirm();
+  const id = s?.id ?? "new";
   const [f, setF] = useState({
-    startTime: s.startTime,
-    endTime: s.endTime,
-    grace: String(s.graceMinutes),
-    weekend: s.weekendDays,
+    name: s?.name ?? "",
+    startTime: s?.startTime ?? "09:00",
+    endTime: s?.endTime ?? "17:00",
+    grace: String(s?.graceMinutes ?? 15),
+    weekend: s?.weekendDays ?? [5],
   });
+  const remove = async () => {
+    if (!s) return;
+    const ok = await ask({
+      title: t("deleteScheduleTitle", { name: s.name }),
+      body: t("deleteScheduleBody"),
+      action: t("deleteSchedule"),
+      danger: true,
+    });
+    if (ok)
+      run(
+        () => deleteScheduleAction({ scheduleId: s.id }),
+        () => (toast.success(t("scheduleDeleted")), router.refresh()),
+      );
+  };
   return (
     <Card className="space-y-3">
-      <h2 className="font-display text-lg text-ink-900">
-        {s.name} <span className="text-sm text-ink-500">· {t("employees", { n: s.employees })}</span>
-      </h2>
+      <h3 className="font-display text-lg text-ink-900">
+        {s ? (
+          <>
+            {s.name} <span className="text-sm text-ink-500">· {t("employees", { n: s.employees })}</span>
+          </>
+        ) : (
+          t("newSchedule")
+        )}
+      </h3>
       <form
         className="grid gap-3 sm:grid-cols-3"
         onSubmit={(e) => {
           e.preventDefault();
-          run(
-            () =>
-              saveScheduleAction({
-                scheduleId: s.id,
-                startTime: f.startTime,
-                endTime: f.endTime,
-                graceMinutes: Number(normalizeNumberInput(f.grace) || "0"),
-                weekendDays: f.weekend,
-              }),
-            () => (toast.success(t("saved")), router.refresh()),
-            { inline: true },
-          );
+          const body = {
+            name: f.name.trim(),
+            startTime: f.startTime,
+            endTime: f.endTime,
+            graceMinutes: Number(normalizeNumberInput(f.grace) || "0"),
+            weekendDays: f.weekend,
+          };
+          if (s)
+            run(
+              () => saveScheduleAction({ scheduleId: s.id, ...body }),
+              () => (toast.success(t("saved")), router.refresh()),
+              { inline: true },
+            );
+          else
+            run(
+              () => createScheduleAction(body),
+              () => (toast.success(t("scheduleAdded")), router.refresh()),
+              { inline: true },
+            );
         }}
       >
-        <Field id={`st-${s.id}`} label={t("start")}>
+        <Field id={`nm-${id}`} label={t("scheduleName")} className="sm:col-span-3">
+          <Input
+            id={`nm-${id}`}
+            required
+            minLength={2}
+            maxLength={60}
+            value={f.name}
+            onChange={(e) => setF({ ...f, name: e.target.value })}
+          />
+        </Field>
+        <Field id={`st-${id}`} label={t("start")}>
           <TimeInput
-            id={`st-${s.id}`}
+            id={`st-${id}`}
             label={t("start")}
             required
             value={f.startTime}
             onValueChange={(v) => setF({ ...f, startTime: v })}
           />
         </Field>
-        <Field id={`en-${s.id}`} label={t("end")}>
+        <Field id={`en-${id}`} label={t("end")}>
           <TimeInput
-            id={`en-${s.id}`}
+            id={`en-${id}`}
             label={t("end")}
             required
             value={f.endTime}
             onValueChange={(v) => setF({ ...f, endTime: v })}
           />
         </Field>
-        <Field id={`gr-${s.id}`} label={t("grace")}>
+        <Field id={`gr-${id}`} label={t("grace")}>
           <Input
-            id={`gr-${s.id}`}
+            id={`gr-${id}`}
             inputMode="numeric"
             dir="ltr"
             value={f.grace}
@@ -195,12 +245,20 @@ function ScheduleCard({ s }: { s: Schedule }) {
         <div className="sm:col-span-3">
           <InlineError error={error} />
         </div>
-        <div className="sm:col-span-3">
-          <Button type="submit" loading={pending}>
-            {t("save")}
+        <div className="flex flex-wrap items-center gap-2 sm:col-span-3">
+          <Button type="submit" variant={s ? "primary" : "tonal"} loading={pending}>
+            {s ? t("save") : t("addSchedule")}
           </Button>
+          {s && s.employees === 0 ? (
+            <Button type="button" variant="ghost" disabled={pending} onClick={() => void remove()}>
+              <Trash2 aria-hidden />
+              {t("deleteSchedule")}
+            </Button>
+          ) : null}
+          {s && s.employees > 0 ? <span className="text-xs text-ink-500">{t("inUse")}</span> : null}
         </div>
       </form>
+      {confirmDialog}
     </Card>
   );
 }

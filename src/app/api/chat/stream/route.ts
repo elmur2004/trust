@@ -3,6 +3,7 @@ import { requireCtx } from "@/lib/auth/session";
 import { route } from "@/lib/http/route";
 import { subscribe } from "@/lib/realtime";
 import { conversationFor, markSeen } from "@/modules/chat/service";
+import { streamAccess } from "@/modules/chat/stream-access";
 import { activeLock } from "@/modules/portal/lock";
 
 export const dynamic = "force-dynamic";
@@ -10,8 +11,10 @@ export const runtime = "nodejs";
 
 /**
  * GET /api/chat/stream?conversationId=… — Server-Sent Events: `message` events carry a message id (the client then
- * fetches `/messages?after=`); a heartbeat every 25 s marks the user live (no push while watching). A client stream
- * gets `locked` and closes the moment the portal locks. Without SSE the client polls every 15 s.
+ * fetches it or `/messages?after=`), `read` events say somebody read; a heartbeat every 25 s checks access again with
+ * fresh data (`closed` and the stream ends on failure) and marks the user live (no push while watching; the page closes
+ * the stream while its tab is hidden). A client stream gets `locked` and closes the moment the portal locks. Without
+ * SSE the client polls every 15 s.
  */
 export const GET = route(async (req) => {
   const ctx = await requireCtx();
@@ -43,7 +46,9 @@ export const GET = route(async (req) => {
         }
       };
       const offMsg = await subscribe("chat_message", (p) => {
-        if (p.conversationId === c.id) send("message", { id: p.id });
+        if (p.conversationId !== c.id) return;
+        if (p.read) send("read", {});
+        else send("message", { id: p.id });
       });
       const offLock = await subscribe("portal_lock", (p) => {
         if (ctx.role !== "CLIENT" || p.projectId !== c.projectId) return;
@@ -55,15 +60,17 @@ export const GET = route(async (req) => {
         });
       });
       const beat = setInterval(() => {
-        void conversationFor(ctx, c.id).then(
-          () => {
+        void streamAccess(ctx, c.id).then(
+          (state) => {
+            if (state !== "open") {
+              if (state === "locked") send("locked", { projectId: c.projectId });
+              else send("closed", {});
+              return close();
+            }
             send("ping", { t: Date.now() });
             void markSeen(ctx, c.id).catch(() => undefined);
           },
-          (e: unknown) => {
-            if ((e as { status?: number }).status === 423) send("locked", { projectId: c.projectId });
-            close();
-          },
+          () => close(),
         );
       }, 25_000);
       cleanup = () => {

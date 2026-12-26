@@ -13,6 +13,8 @@ export default async function FinanceLayout({ children }: { children: React.Reac
         items={[
           { href: "/finance/invoices", label: t("invoices") },
           { href: "/finance/payments", label: t("payments") },
+          { href: "/finance/bills", label: t("bills") },
+          { href: "/finance/contractor-payments", label: t("contractorPayments") },
           { href: "/finance/positions", label: t("positions") },
           { href: "/finance/locks", label: t("locks") },
         ]}

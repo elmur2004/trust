@@ -6,7 +6,11 @@ import { EmptyState } from "@/components/trust/empty-state";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Card } from "@/components/ui/skeleton";
 import { requirePortalCtx } from "@/lib/auth/session";
+import { ClientDocuments } from "@/modules/portal/components/client-documents";
 import { listMyProjects } from "@/modules/portal/repo";
+import { titleFrom } from "@/lib/i18n/metadata";
+
+export const generateMetadata = titleFrom("titles", "myProjects");
 
 export default async function PortalHome() {
   const ctx = await requirePortalCtx();
@@ -54,6 +58,7 @@ export default async function PortalHome() {
           ))}
         </ul>
       )}
+      <ClientDocuments ctx={ctx} />
     </div>
   );
 }

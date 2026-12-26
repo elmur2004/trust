@@ -16,6 +16,7 @@ export interface SnapshotInput {
     supervisionPct: DecimalLike;
     discountAmount: DecimalLike;
     discountReason: string | null;
+    discountReasonOnPdf?: boolean;
     taxPct: DecimalLike;
     subtotalMaterials: DecimalLike;
     subtotalLabor: DecimalLike;
@@ -71,6 +72,8 @@ export function contentHashOf(s: SnapshotInput): string {
       supervisionPct: fx(h.supervisionPct, 3),
       discountAmount: fx(h.discountAmount, 2),
       discountReason: h.discountReason,
+      // only when set: the hashes of versions sent before the column existed stay the same
+      ...(h.discountReasonOnPdf ? { discountReasonOnPdf: true } : {}),
       taxPct: fx(h.taxPct, 3),
       subtotalMaterials: fx(h.subtotalMaterials, 2),
       subtotalLabor: fx(h.subtotalLabor, 2),

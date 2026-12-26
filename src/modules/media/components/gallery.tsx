@@ -13,16 +13,21 @@ import { InlineError } from "@/components/trust/inline-error";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { Field, Textarea } from "@/components/ui/input";
+import { Field, NativeSelect, Textarea } from "@/components/ui/input";
 import { useActionRunner } from "@/lib/actions/use-action";
 import { dmy } from "@/lib/time";
 import { hideAction, publishAction, unhideAction, unpublishAction } from "../actions";
+import { GALLERY_PAGE, zipLinks } from "../links";
+import { onScreen } from "../selection";
+import { DownloadLinks } from "./download-links";
 
 export interface GalleryPhoto {
   id: string;
   takenAt: string | null;
   visibility: "INTERNAL" | "PENDING_CLIENT" | "CLIENT_APPROVED" | "HIDDEN";
   task: string | null;
+  /** Uploaded from a computer or a phone's files on the office side (not a camera shot, not a chat attachment). */
+  office: boolean;
 }
 
 const TONE = { INTERNAL: "neutral", PENDING_CLIENT: "gold", CLIENT_APPROVED: "success", HIDDEN: "neutral" } as const;
@@ -33,11 +38,26 @@ export function Gallery({
   photos,
   filter,
   canPublish,
+  canDownload,
+  total,
+  allTotal,
+  zipMax,
+  take,
+  sections,
 }: {
   projectId: string;
   photos: GalleryPhoto[];
   filter: (typeof FILTERS)[number];
   canPublish: boolean;
+  /** Without it (the accountant) the files are seen one by one and no ZIP is offered. */
+  canDownload: boolean;
+  /** Photos under this filter; more than shown means "show older". */
+  total: number;
+  /** All photos "download all" takes (hidden ones stay out). */
+  allTotal: number;
+  zipMax: number;
+  take: number;
+  sections: { id: string; title: string }[];
 }) {
   const t = useTranslations("gallery");
   const tc = useTranslations("common");
@@ -46,11 +66,16 @@ export function Gallery({
   const [picked, setPicked] = useState<string[]>([]);
   const [publishing, setPublishing] = useState(false);
   const { run, pending } = useActionRunner();
+  // the filter may hide photos picked before it: actions take, and count, only what is shown
+  const selected = onScreen(
+    picked,
+    photos.map((p) => p.id),
+  );
   const toggle = (id: string) => setPicked((xs) => (xs.includes(id) ? xs.filter((x) => x !== id) : [...xs, id]));
   const each = (fn: typeof hideAction) =>
     run(
       async () => {
-        for (const mediaId of picked) {
+        for (const mediaId of selected) {
           const r = await fn({ mediaId, projectId });
           if (!r.ok) return r;
         }
@@ -58,7 +83,10 @@ export function Gallery({
       },
       () => (toast.success(t("done")), setPicked([]), router.refresh()),
     );
-  const zipHref = `/api/media/zip?projectId=${projectId}${picked.length ? `&ids=${picked.join(",")}` : ""}`;
+  const older = `/projects/${projectId}/photos?${new URLSearchParams({
+    ...(filter === "all" ? {} : { v: filter }),
+    n: String(take + GALLERY_PAGE),
+  })}`;
 
   return (
     <div className="space-y-4">
@@ -79,11 +107,11 @@ export function Gallery({
           {selecting ? (
             <>
               <span className="self-center text-sm text-ink-700" role="status">
-                {t("selected", { n: picked.length })}
+                {t("selected", { n: selected.length })}
               </span>
               {canPublish ? (
                 <>
-                  <Button size="sm" disabled={!picked.length} onClick={() => setPublishing(true)}>
+                  <Button size="sm" disabled={!selected.length} onClick={() => setPublishing(true)}>
                     <Send aria-hidden className="rtl:-scale-x-100" />
                     {t("publish")}
                   </Button>
@@ -91,7 +119,7 @@ export function Gallery({
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={!picked.length || pending}
+                      disabled={!selected.length || pending}
                       onClick={() => each(unpublishAction)}
                     >
                       <Undo2 aria-hidden className="rtl:-scale-x-100" />
@@ -102,7 +130,7 @@ export function Gallery({
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={!picked.length || pending}
+                      disabled={!selected.length || pending}
                       onClick={() => each(unhideAction)}
                     >
                       <Eye aria-hidden />
@@ -112,7 +140,7 @@ export function Gallery({
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={!picked.length || pending}
+                      disabled={!selected.length || pending}
                       onClick={() => each(hideAction)}
                     >
                       <EyeOff aria-hidden />
@@ -121,13 +149,11 @@ export function Gallery({
                   )}
                 </>
               ) : null}
-              {picked.length ? (
-                <Button asChild size="sm" variant="secondary">
-                  <a href={zipHref}>
-                    <Download aria-hidden />
-                    {t("download", { n: picked.length })}
-                  </a>
-                </Button>
+              {!canDownload ? null : selected.length ? (
+                <DownloadLinks
+                  links={zipLinks(projectId, { ids: selected, max: zipMax })}
+                  label={t("download", { n: selected.length })}
+                />
               ) : (
                 <Button size="sm" variant="secondary" disabled>
                   <Download aria-hidden />
@@ -138,22 +164,21 @@ export function Gallery({
                 {t("cancelSelect")}
               </Button>
             </>
-          ) : (
+          ) : canPublish || canDownload ? (
             <>
               <Button size="sm" variant="secondary" onClick={() => setSelecting(true)}>
                 <Check aria-hidden />
                 {t("select")}
               </Button>
-              {photos.length ? (
-                <Button asChild size="sm" variant="ghost">
-                  <a href={zipHref}>
-                    <Download aria-hidden />
-                    {t("downloadAll")}
-                  </a>
-                </Button>
+              {canDownload ? (
+                <DownloadLinks
+                  links={zipLinks(projectId, { total: allTotal, max: zipMax })}
+                  label={t("downloadAll")}
+                  variant="ghost"
+                />
               ) : null}
             </>
-          )}
+          ) : null}
         </div>
       </div>
 
@@ -205,7 +230,9 @@ export function Gallery({
                   </a>
                 )}
                 <div className="mt-1 flex items-center justify-between gap-1">
-                  <span className="truncate text-xs text-ink-500">{p.task ? t("task", { title: p.task }) : date}</span>
+                  <span className="truncate text-xs text-ink-500">
+                    {p.task ? t("task", { title: p.task }) : p.office ? `${t("fromOffice")} · ${date}` : date}
+                  </span>
                   {p.visibility !== "INTERNAL" ? (
                     <StatusChip tone={TONE[p.visibility]}>{t(`visibility.${p.visibility}`)}</StatusChip>
                   ) : null}
@@ -216,10 +243,22 @@ export function Gallery({
         </ul>
       )}
 
+      {total > photos.length ? (
+        <div className="flex flex-col items-center gap-1">
+          <p className="text-sm text-ink-500">{t("shown", { n: photos.length, total })}</p>
+          <Button asChild variant="secondary" className="min-h-11">
+            <Link href={older} scroll={false}>
+              {t("older")}
+            </Link>
+          </Button>
+        </div>
+      ) : null}
+
       {publishing ? (
         <PublishDialog
+          sections={sections}
           projectId={projectId}
-          ids={picked}
+          ids={selected}
           onClose={() => setPublishing(false)}
           onDone={() => (setPublishing(false), setPicked([]), setSelecting(false), router.refresh())}
           closeLabel={tc("close")}
@@ -230,12 +269,14 @@ export function Gallery({
 }
 
 function PublishDialog({
+  sections,
   projectId,
   ids,
   onClose,
   onDone,
   closeLabel,
 }: {
+  sections: { id: string; title: string }[];
   projectId: string;
   ids: string[];
   onClose: () => void;
@@ -246,6 +287,7 @@ function PublishDialog({
   const tc = useTranslations("common");
   const { run, pending, error } = useActionRunner();
   const [caption, setCaption] = useState("");
+  const [section, setSection] = useState("");
   return (
     <Dialog open onOpenChange={(v) => !v && onClose()}>
       <DialogContent closeLabel={closeLabel}>
@@ -256,12 +298,30 @@ function PublishDialog({
           onSubmit={(e) => {
             e.preventDefault();
             run(
-              () => publishAction({ projectId, mediaIds: ids, caption: caption || null }),
+              () =>
+                publishAction({
+                  projectId,
+                  mediaIds: ids,
+                  caption: caption || null,
+                  estimateSectionId: section || null,
+                }),
               (r) => (toast.success(t("published", { n: r.published })), onDone()),
               { inline: true },
             );
           }}
         >
+          {sections.length ? (
+            <Field id="pb-section" label={t("section")}>
+              <NativeSelect id="pb-section" value={section} onChange={(e) => setSection(e.target.value)}>
+                <option value="">{t("noSection")}</option>
+                {sections.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.title}
+                  </option>
+                ))}
+              </NativeSelect>
+            </Field>
+          ) : null}
           <Field id="pb-caption" label={t("caption")}>
             <Textarea
               id="pb-caption"

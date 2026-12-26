@@ -166,6 +166,29 @@ describe("work date and AttendanceDay", () => {
     expect(none({ holiday: true })).toBe("HOLIDAY");
     expect(none({ leave: "SICK" })).toBe("LEAVE");
     expect(none({ leave: "MISSION" })).toBe("MISSION");
+    // a leave from Thursday to Saturday uses two days, not three; somebody sent out on a day off is on a mission
+    expect(none({ leave: "ANNUAL", workDate: "2026-11-27" })).toBe("WEEKEND");
+    expect(none({ leave: "UNPAID", holiday: true })).toBe("HOLIDAY");
+    expect(none({ leave: "MISSION", workDate: "2026-11-27" })).toBe("MISSION");
+  });
+
+  it("whoever shows up on a leave or mission day is neither late nor early", () => {
+    const d = "2026-11-29";
+    const day = {
+      workDate: d,
+      schedule,
+      sessions: [],
+      punches: [cairoTimeToUtc(d, "11:00"), cairoTimeToUtc(d, "13:00")],
+      holiday: false,
+    };
+    expect(deriveDay({ ...day, leave: null })).toMatchObject({ status: "LATE" });
+    for (const leave of ["MISSION", "ANNUAL"] as const)
+      expect(deriveDay({ ...day, leave })).toMatchObject({
+        status: "PRESENT",
+        lateMinutes: 0,
+        earlyLeaveMinutes: 0,
+        workedMinutes: 120,
+      });
   });
 });
 

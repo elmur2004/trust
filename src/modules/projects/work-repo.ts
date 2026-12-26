@@ -4,7 +4,7 @@ import { assertCan, can, type Ctx } from "@/lib/auth/permissions";
 import { db } from "@/lib/db";
 import { NotFound } from "@/lib/errors";
 import { normalizeArabic } from "@/lib/arabic";
-import { moneyDiff, sum } from "@/lib/money";
+import { lineTotal, moneyDiff, sum } from "@/lib/money";
 import { dateOnly } from "@/lib/time";
 import { changeOrderPlanDelta } from "./change-orders";
 import { assertProjectAccess } from "./repo";
@@ -146,7 +146,7 @@ export async function catalogItemOptions(ctx: Ctx, q: string) {
 export async function projectContractors(ctx: Ctx, projectId: string) {
   await assertProjectAccess(ctx, projectId);
   const money = can(ctx, "finance.view");
-  const [assignments, payments] = await Promise.all([
+  const [assignments, payments, logs] = await Promise.all([
     db.contractorAssignment.findMany({
       where: { projectId },
       orderBy: { createdAt: "desc" },
@@ -176,9 +176,11 @@ export async function projectContractors(ctx: Ctx, projectId: string) {
             voidReason: true,
             contractorId: true,
             contractor: { select: { name: true } },
+            receiptAsset: { select: { id: true, mime: true } },
           },
         })
       : Promise.resolve([]),
+    workLogs(projectId),
   ]);
   const paidBy = new Map<string, string[]>();
   for (const p of payments)
@@ -211,9 +213,97 @@ export async function projectContractors(ctx: Ctx, projectId: string) {
       note: p.note,
       voided: !!p.voidedAt,
       voidReason: p.voidReason,
+      receipt: p.receiptAsset ? { id: p.receiptAsset.id, image: p.receiptAsset.mime.startsWith("image/") } : null,
     })),
+    work: contractorWork(logs, assignments, paidBy, money),
   };
 }
+
+async function workLogs(projectId: string) {
+  const rows = await db.contractorWorkLog.findMany({
+    where: { projectId },
+    orderBy: [{ workDate: "desc" }, { id: "desc" }],
+    select: {
+      id: true,
+      workDate: true,
+      qtyDone: true,
+      workers: true,
+      note: true,
+      estimateLineId: true,
+      estimateLine: { select: { descriptionSnapshotAr: true, unitSnapshot: true } },
+      task: { select: { title: true, dailyReport: { select: { id: true, author: { select: { name: true } } } } } },
+      contractor: { select: { id: true, name: true, phone: true } },
+    },
+  });
+  const unit = await unitNamer();
+  return rows.map((r) => ({
+    ...r,
+    unit: r.estimateLine ? unit(r.estimateLine.unitSnapshot) : null,
+    // work outside the estimate is named by its task
+    lineKey: r.estimateLineId ?? `task:${r.task?.title ?? ""}`,
+    label: r.estimateLine?.descriptionSnapshotAr ?? r.task?.title ?? r.note ?? "—",
+  }));
+}
+
+/**
+ * What each contractor did on the site, next to what was paid. A value (quantity × rate) is shown only when it cannot
+ * be wrong: every assignment of that contractor here is per unit at one same rate, and every logged line has the same
+ * unit. Otherwise quantities only. Nothing is ever paid from this.
+ */
+function contractorWork(
+  logs: Awaited<ReturnType<typeof workLogs>>,
+  assignments: { basis: string; agreedRate: { toFixed(n: number): string } | null; contractor: { id: string } }[],
+  paidBy: Map<string, string[]>,
+  money: boolean,
+) {
+  const by = new Map<string, typeof logs>();
+  for (const l of logs) by.set(l.contractor.id, [...(by.get(l.contractor.id) ?? []), l]);
+  return [...by.values()]
+    .map((rows) => {
+      const contractor = rows[0]!.contractor;
+      const mine = assignments.filter((a) => a.contractor.id === contractor.id);
+      const rates = new Set(mine.map((a) => (a.basis === "PER_UNIT" ? (a.agreedRate?.toFixed(4) ?? null) : null)));
+      const perUnit = mine.length > 0 && rates.size === 1 && !rates.has(null);
+      const measured = rows.filter((r) => r.qtyDone !== null);
+      const oneUnit = measured.every((r) => r.unit !== null) && new Set(measured.map((r) => r.unit)).size === 1;
+      const rate = money && perUnit && oneUnit ? [...rates][0]! : null;
+      const lines = new Map<string, typeof rows>();
+      for (const r of rows) lines.set(r.lineKey, [...(lines.get(r.lineKey) ?? []), r]);
+      const totals = [...lines].map(([key, of]) => {
+        const qty = sum(of.map((r) => r.qtyDone?.toFixed(3) ?? "0"));
+        return {
+          key,
+          label: of[0]!.label,
+          unit: of[0]!.unit,
+          qty: qty.toFixed(3),
+          value: rate ? lineTotal(qty, rate).toFixed(2) : null,
+        };
+      });
+      const value = rate ? sum(totals.map((x) => x.value!)) : null;
+      const paid = money ? sum(paidBy.get(contractor.id) ?? []) : null;
+      return {
+        contractor,
+        rate,
+        perUnit,
+        rows: rows.map((r) => ({
+          id: r.id,
+          workDate: dateOnly(r.workDate),
+          label: r.label,
+          qty: r.qtyDone?.toFixed(3) ?? null,
+          unit: r.unit,
+          workers: r.workers,
+          report: r.task?.dailyReport ? { id: r.task.dailyReport.id, author: r.task.dailyReport.author.name } : null,
+        })),
+        lines: totals,
+        value: value?.toFixed(2) ?? null,
+        paid: paid?.toFixed(2) ?? null,
+        difference: value && paid ? moneyDiff(value, paid).toFixed(2) : null,
+      };
+    })
+    .sort((a, b) => a.contractor.name.localeCompare(b.contractor.name, "ar"));
+}
+
+export type ContractorWork = Awaited<ReturnType<typeof projectContractors>>["work"];
 
 export async function contractorOptions(ctx: Ctx) {
   assertCan(ctx, "contractor.assign");

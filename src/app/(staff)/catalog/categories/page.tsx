@@ -46,6 +46,7 @@ export default async function CategoriesPage() {
       rows={ordered.map((c) => ({
         id: c.id,
         active: c.isActive,
+        name: c.nameAr,
         indent: !!c.parentId,
         cells: [
           c.nameAr,

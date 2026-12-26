@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { can } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
@@ -12,6 +13,8 @@ export default async function SuppliersPage({ searchParams }: { searchParams: Pr
   const t = await getTranslations();
   const { q } = await searchParams;
   const rows = await listSuppliers(ctx, { q, includeArchived: true });
+  // the supplier's bills, for whoever sees money
+  const bills = can(ctx, "finance.view");
   return (
     <CrudScreen
       kind="supplier"
@@ -28,6 +31,7 @@ export default async function SuppliersPage({ searchParams }: { searchParams: Pr
         { label: t("catalog.suppliers.category") },
         { label: t("common.phone"), ltr: true },
         { label: t("catalog.tabs.items"), numeric: true },
+        ...(bills ? [{ label: t("catalog.suppliers.bills") }] : []),
       ]}
       fields={[
         { name: "name", label: t("common.name"), type: "text", required: true },
@@ -43,7 +47,25 @@ export default async function SuppliersPage({ searchParams }: { searchParams: Pr
       rows={rows.map((s) => ({
         id: s.id,
         active: s.isActive,
-        cells: [s.name, s.category, s.phone, String(s._count.catalogItems)],
+        name: s.name,
+        cells: [
+          s.name,
+          s.category,
+          s.phone,
+          String(s._count.catalogItems),
+          ...(bills
+            ? [
+                <Link
+                  key="bills"
+                  href={`/finance/bills?supplier=${s.id}`}
+                  className="tap-area underline underline-offset-4"
+                  aria-label={`${t("catalog.suppliers.bills")}: ${s.name}`}
+                >
+                  {t("catalog.suppliers.bills")}
+                </Link>,
+              ]
+            : []),
+        ],
         form: { name: s.name, category: s.category ?? "", phone: s.phone ?? "", notes: s.notes ?? "" },
       }))}
     />

@@ -6,18 +6,23 @@ import "server-only";
 import { assertCan, type Ctx } from "@/lib/auth/permissions";
 import { audit } from "@/lib/audit";
 import { db, type Tx } from "@/lib/db";
-import { Conflict, Forbidden, NotFound, Validation } from "@/lib/errors";
-import { asDbDate, todayCairo } from "@/lib/time";
-import { openDayReport, refreshFlags } from "@/modules/reports/core";
-import { canMove, occursOn, type TaskStatus } from "./rules";
+import { Prisma } from "@/generated/prisma/client";
+import { Conflict, Forbidden, isDomainError, NotFound, Validation } from "@/lib/errors";
+import { addDays, asDbDate, todayCairo } from "@/lib/time";
+import { siteEngineersWhere, stillWorksWhere } from "@/modules/employees/present";
+import { lockReportKey, openDayReport, refreshFlags } from "@/modules/reports/core";
+import { tellAssignee } from "./notify";
+import { canMove, mergeChecklist, occursOn, readChecklist, takesTasks, type TaskStatus } from "./rules";
 import {
   bulkTaskInput,
   cancelTaskInput,
   fieldTaskOp,
+  moveTaskInput,
   selfTaskInput,
   taskInput,
   taskUpdateInput,
   templateInput,
+  templateUpdateInput,
   type FieldTaskOp,
   type TaskInput,
 } from "./schema";
@@ -46,8 +51,7 @@ async function assertRefs(
     select: { status: true, acceptedVersionId: true },
   });
   if (!p) throw NotFound("المشروع");
-  if (p.status !== "ACTIVE" && p.status !== "PLANNED")
-    throw Conflict("PROJECT_NOT_ACTIVE", "المشروع مش شغال؛ مينفعش تتضاف له تاسكات");
+  if (!takesTasks(p.status)) throw Conflict("PROJECT_NOT_ACTIVE", "المشروع مش شغال؛ مينفعش تتضاف له تاسكات");
   if (i.estimateLineId) {
     const l = await tx.estimateLine.findUnique({ where: { id: i.estimateLineId }, select: { versionId: true } });
     if (!l || !p.acceptedVersionId || l.versionId !== p.acceptedVersionId)
@@ -65,6 +69,8 @@ async function assertRefs(
   }
 }
 
+const newChecklist = (texts: string[]) => (texts.length ? mergeChecklist([], texts) : undefined);
+
 const createData = (ctx: Ctx, i: TaskInput) => ({
   projectId: i.projectId,
   assigneeId: i.assigneeId,
@@ -78,48 +84,50 @@ const createData = (ctx: Ctx, i: TaskInput) => ({
   contractorId: i.contractorId ?? null,
   expectedQty: i.expectedQty ?? null,
   requiresPhoto: i.requiresPhoto,
+  checklist: newChecklist(i.checklist),
   createdById: ctx.userId,
 });
+
+async function assignOne(tx: Tx, ctx: Ctx, i: TaskInput) {
+  await assertRefs(tx, i.projectId, i);
+  await assertAssignee(tx, i.projectId, i.assigneeId);
+  const report = await openDayReport(tx, i.projectId, i.assigneeId, i.workDate);
+  const t = await tx.task.create({
+    data: { ...createData(ctx, i), dailyReportId: report?.id ?? null },
+    select: { id: true },
+  });
+  if (report) await refreshFlags(tx, report.id);
+  await audit(tx, { actorId: ctx.userId, action: "task.create", entityType: "Task", entityId: t.id, after: i });
+  await tellAssignee(tx, ctx.userId, i, "assigned");
+  return t.id;
+}
 
 /** Owner/manager assigns one task (Q1). */
 export async function createTask(ctx: Ctx, raw: unknown) {
   assertCan(ctx, "task.assign");
   const i = taskInput.parse(raw);
-  return db.$transaction(async (tx) => {
-    await assertRefs(tx, i.projectId, i);
-    await assertAssignee(tx, i.projectId, i.assigneeId);
-    const report = await openDayReport(tx, i.projectId, i.assigneeId, i.workDate);
-    const t = await tx.task.create({
-      data: { ...createData(ctx, i), dailyReportId: report?.id ?? null },
-      select: { id: true },
-    });
-    if (report) await refreshFlags(tx, report.id);
-    await audit(tx, { actorId: ctx.userId, action: "task.create", entityType: "Task", entityId: t.id, after: i });
-    return { taskId: t.id };
-  });
+  return db.$transaction(async (tx) => ({ taskId: await assignOne(tx, ctx, i) }));
 }
 
-/** The same task on several sites / for several engineers (the planner's bulk assign). */
+/**
+ * The same task on several sites / for several engineers. One row per pair, each on its own: a refused pair is
+ * returned with its reason instead of cancelling the others.
+ */
 export async function bulkAssign(ctx: Ctx, raw: unknown) {
   assertCan(ctx, "task.assign");
-  const b = bulkTaskInput.parse(raw);
-  return db.$transaction(async (tx) => {
-    const ids: string[] = [];
-    for (const t of b.targets) {
-      const i = { ...b, ...t } as TaskInput;
-      await assertRefs(tx, i.projectId, i);
-      await assertAssignee(tx, i.projectId, i.assigneeId);
-      const report = await openDayReport(tx, i.projectId, i.assigneeId, i.workDate);
-      const row = await tx.task.create({
-        data: { ...createData(ctx, i), dailyReportId: report?.id ?? null },
-        select: { id: true },
-      });
-      if (report) await refreshFlags(tx, report.id);
-      ids.push(row.id);
-      await audit(tx, { actorId: ctx.userId, action: "task.create", entityType: "Task", entityId: row.id, after: i });
+  const { targets, ...shared } = bulkTaskInput.parse(raw);
+  const taskIds: string[] = [];
+  const refused: { projectId: string; assigneeId: string; code: string }[] = [];
+  for (const target of targets) {
+    try {
+      taskIds.push(await db.$transaction((tx) => assignOne(tx, ctx, { ...shared, ...target })));
+    } catch (e) {
+      if (!isDomainError(e)) throw e;
+      const detail = Array.isArray(e.details) ? (e.details[0] as { message?: string } | undefined)?.message : null;
+      refused.push({ ...target, code: detail ?? e.code });
     }
-    return { taskIds: ids };
-  });
+  }
+  return { taskIds, refused };
 }
 
 async function lockTask(tx: Tx, taskId: string) {
@@ -136,6 +144,16 @@ async function lockTask(tx: Tx, taskId: string) {
       requiresPhoto: true,
       doneQty: true,
       dailyReportId: true,
+      title: true,
+      clientLabel: true,
+      clientVisible: true,
+      description: true,
+      priority: true,
+      estimateLineId: true,
+      contractorId: true,
+      expectedQty: true,
+      checklist: true,
+      templateId: true,
       dailyReport: { select: { status: true } },
       _count: { select: { media: true } },
     },
@@ -147,46 +165,171 @@ const assertOpenDay = (t: { dailyReport: { status: string } | null }) => {
     throw Conflict("REPORT_REVIEWED", "تقرير اليوم ده اتراجع؛ مينفعش تتعدل تاسكاته");
 };
 
-/** Edit before the day's report is reviewed (title, wording, date, assignee, quantities, links). */
+type Locked = Awaited<ReturnType<typeof lockTask>>;
+
+/** Lock order is report key → task row: the keys of the days a change touches, in one fixed order. */
+async function lockDays(tx: Tx, keys: [projectId: string, assigneeId: string, workDate: string][]) {
+  const sorted = [...new Map(keys.map((k) => [k.join(":"), k])).entries()].sort(([a], [b]) => a.localeCompare(b));
+  for (const [, k] of sorted) await lockReportKey(tx, ...k);
+}
+
+/**
+ * A new row standing in for a task that cannot move itself: it is part of a written report, or it came from a
+ * recurring template (moving it would free the day's slot and the generator would create it again).
+ */
+async function copyTask(
+  tx: Tx,
+  ctx: Ctx,
+  t: Locked,
+  patch: Partial<Prisma.TaskUncheckedCreateInput> & { assigneeId: string; workDate: Date },
+) {
+  const report = await openDayReport(tx, t.projectId, patch.assigneeId, day(patch.workDate));
+  const list = readChecklist(t.checklist);
+  const copy = await tx.task.create({
+    data: {
+      projectId: t.projectId,
+      title: t.title,
+      clientLabel: t.clientLabel,
+      clientVisible: t.clientVisible,
+      description: t.description,
+      priority: t.priority,
+      estimateLineId: t.estimateLineId,
+      contractorId: t.contractorId,
+      expectedQty: t.expectedQty,
+      requiresPhoto: t.requiresPhoto,
+      checklist: list.length ? list : undefined,
+      createdById: ctx.userId,
+      dailyReportId: report?.id ?? null,
+      ...patch,
+    },
+    select: { id: true },
+  });
+  if (report) await refreshFlags(tx, report.id);
+  // a template task that is in no report is replaced; a reported one stays as the record of its day
+  if (t.templateId && !t.dailyReportId)
+    await tx.task.update({ where: { id: t.id }, data: { status: "CANCELLED", blockedReason: null } });
+  return copy.id;
+}
+
+/** Edit any field while the task is not done, cancelled or reviewed. */
 export async function updateTask(ctx: Ctx, raw: unknown) {
   assertCan(ctx, "task.assign");
   const i = taskUpdateInput.parse(raw);
   return db.$transaction(async (tx) => {
+    const head = await tx.task.findUnique({
+      where: { id: i.taskId },
+      select: { projectId: true, assigneeId: true, workDate: true },
+    });
+    if (!head) throw NotFound("التاسك");
+    await lockDays(tx, [
+      [head.projectId, head.assigneeId, day(head.workDate)],
+      [head.projectId, i.assigneeId, i.workDate],
+    ]);
     const t = await lockTask(tx, i.taskId);
     assertOpenDay(t);
     if (t.status === "CANCELLED") throw Conflict("TASK_CANCELLED", "التاسك اتلغى");
-    await assertRefs(tx, t.projectId, i);
-    const moves =
-      (i.assigneeId && i.assigneeId !== t.assigneeId) ||
-      (i.workDate && i.workDate !== t.workDate.toISOString().slice(0, 10));
+    if (t.status === "DONE") throw Conflict("TASK_STATE", "التاسك خلص");
+    // a link that did not change stays, even when the accepted estimate has a newer version since
+    await assertRefs(tx, t.projectId, {
+      estimateLineId: i.estimateLineId === t.estimateLineId ? null : i.estimateLineId,
+      contractorId: i.contractorId === t.contractorId ? null : i.contractorId,
+    });
+    const reassigned = i.assigneeId !== t.assigneeId;
+    const moves = reassigned || i.workDate !== day(t.workDate);
     if (moves && t.dailyReportId)
       throw Conflict("TASK_IN_REPORT", "التاسك داخل تقرير يومه؛ مينفعش يتنقل لحد تاني أو يوم تاني");
-    if (i.assigneeId && i.assigneeId !== t.assigneeId) {
+    if (reassigned) {
       if (t.status !== "TODO") throw Conflict("TASK_STARTED", "التاسك بدأ؛ مينفعش يتحول لحد تاني");
       await assertAssignee(tx, t.projectId, i.assigneeId);
     }
-    const { taskId, workDate, ...rest } = i;
-    void taskId;
-    // a moved task joins its new day's open report (refused when that day is already reviewed)
-    const report = moves
-      ? await openDayReport(
-          tx,
-          t.projectId,
-          i.assigneeId ?? t.assigneeId,
-          workDate ?? t.workDate.toISOString().slice(0, 10),
-        )
-      : null;
-    await tx.task.update({
-      where: { id: t.id },
-      data: {
-        ...rest,
-        ...(workDate ? { workDate: asDbDate(workDate) } : {}),
-        ...(report ? { dailyReportId: report.id } : {}),
-      },
-    });
-    if (t.dailyReportId) await refreshFlags(tx, t.dailyReportId);
+    const { taskId: _, workDate, checklist, ...rest } = i;
+    const list = mergeChecklist(readChecklist(t.checklist), checklist);
+    const data = {
+      ...rest,
+      estimateLineId: i.estimateLineId ?? null,
+      contractorId: i.contractorId ?? null,
+      expectedQty: i.expectedQty ?? null,
+      checklist: list.length ? list : Prisma.DbNull,
+      workDate: asDbDate(workDate),
+    };
+    let taskId = t.id;
+    if (moves && t.templateId) {
+      taskId = await copyTask(tx, ctx, t, { ...data, checklist: list.length ? list : undefined });
+    } else {
+      // a moved task joins its new day's open report (refused when that day is already reviewed)
+      const report = moves ? await openDayReport(tx, t.projectId, i.assigneeId, workDate) : null;
+      await tx.task.update({ where: { id: t.id }, data: { ...data, ...(report ? { dailyReportId: report.id } : {}) } });
+      const reportId = t.dailyReportId ?? report?.id;
+      if (reportId) await refreshFlags(tx, reportId);
+    }
     await audit(tx, { actorId: ctx.userId, action: "task.update", entityType: "Task", entityId: t.id, after: i });
-    return { taskId: t.id };
+    if (moves) {
+      const seen = { projectId: t.projectId, assigneeId: i.assigneeId, workDate, title: i.title };
+      await tellAssignee(tx, ctx.userId, seen, reassigned ? "assigned" : "moved");
+    }
+    return { taskId };
+  });
+}
+
+/**
+ * One tap for an unfinished task: it becomes tomorrow's. A task already in a written report (reviewed or not) stays
+ * there as that day's record and tomorrow gets a copy. Repeating the tap changes nothing.
+ */
+export async function moveToTomorrow(ctx: Ctx, raw: unknown) {
+  assertCan(ctx, "task.assign");
+  const { taskId } = moveTaskInput.parse(raw);
+  const today = todayCairo();
+  const tomorrow = addDays(today, 1);
+  return db.$transaction(async (tx) => {
+    const head = await tx.task.findUnique({
+      where: { id: taskId },
+      select: { projectId: true, assigneeId: true, workDate: true },
+    });
+    if (!head) throw NotFound("التاسك");
+    await lockDays(tx, [
+      [head.projectId, head.assigneeId, day(head.workDate)],
+      [head.projectId, head.assigneeId, tomorrow],
+    ]);
+    const t = await lockTask(tx, taskId);
+    const marker = `move:${t.id}`;
+    const already = await tx.task.findUnique({ where: { clientMutationId: marker }, select: { id: true } });
+    if (already) return { taskId: already.id, copied: true };
+    if (t.status === "CANCELLED") throw Conflict("TASK_CANCELLED", "التاسك اتلغى");
+    if (t.status === "DONE") throw Conflict("TASK_STATE", "التاسك خلص");
+    if (day(t.workDate) >= tomorrow) return { taskId: t.id, copied: false };
+    await assertRefs(tx, t.projectId, {});
+    await assertAssignee(tx, t.projectId, t.assigneeId);
+    const copied = !!t.dailyReportId || !!t.templateId;
+    let id = t.id;
+    if (copied) {
+      id = await copyTask(tx, ctx, t, {
+        assigneeId: t.assigneeId,
+        workDate: asDbDate(tomorrow),
+        clientMutationId: marker,
+      });
+    } else {
+      const report = await openDayReport(tx, t.projectId, t.assigneeId, tomorrow);
+      await tx.task.update({
+        where: { id: t.id },
+        data: {
+          workDate: asDbDate(tomorrow),
+          ...(t.status === "BLOCKED" ? { status: "TODO", blockedReason: null } : {}),
+          ...(report ? { dailyReportId: report.id } : {}),
+        },
+      });
+      if (report) await refreshFlags(tx, report.id);
+    }
+    await audit(tx, {
+      actorId: ctx.userId,
+      action: "task.move",
+      entityType: "Task",
+      entityId: t.id,
+      before: { workDate: day(t.workDate) },
+      after: { workDate: tomorrow, taskId: id },
+    });
+    const seen = { projectId: t.projectId, assigneeId: t.assigneeId, workDate: tomorrow, title: t.title };
+    await tellAssignee(tx, ctx.userId, seen, "moved");
+    return { taskId: id, copied };
   });
 }
 
@@ -252,7 +395,7 @@ export async function fieldTask(ctx: Ctx, taskId: string, raw: unknown) {
     assertOpenDay(t);
     const seen = await tx.auditLog.findFirst({
       where: {
-        action: "task.status",
+        action: { in: ["task.status", "task.check"] },
         entityId: t.id,
         after: { path: ["clientMutationId"], equals: i.clientMutationId },
       },
@@ -260,6 +403,22 @@ export async function fieldTask(ctx: Ctx, taskId: string, raw: unknown) {
     });
     if (seen) return { taskId: t.id, status: t.status, replay: true };
     await assertWorkedThere(tx, ctx.userId, t.projectId, t.workDate);
+    if (i.op === "check") {
+      if (t.status === "DONE" || t.status === "CANCELLED") throw Conflict("TASK_STATE", "التاسك مش مفتوح");
+      const list = readChecklist(t.checklist);
+      const at = list[i.index]?.text === i.text ? i.index : list.findIndex((x) => x.text === i.text);
+      if (at < 0) throw Conflict("CHECKLIST_CHANGED", "بنود التاسك اتغيرت؛ افتحه تاني");
+      list[at] = { text: i.text, done: i.done };
+      await tx.task.update({ where: { id: t.id }, data: { checklist: list } });
+      await audit(tx, {
+        actorId: ctx.userId,
+        action: "task.check",
+        entityType: "Task",
+        entityId: t.id,
+        after: { text: i.text, done: i.done, clientMutationId: i.clientMutationId },
+      });
+      return { taskId: t.id, status: t.status, replay: false };
+    }
     const target: TaskStatus =
       i.op === "start" || i.op === "reopen" ? "IN_PROGRESS" : i.op === "block" ? "BLOCKED" : "DONE";
     const capturedAt = i.capturedAt ? new Date(i.capturedAt) : null;
@@ -267,6 +426,8 @@ export async function fieldTask(ctx: Ctx, taskId: string, raw: unknown) {
     if (i.op === "complete") {
       if (t.status === "DONE") return { taskId: t.id, status: "DONE" as const, replay: true };
       if (!canMove(t.status as TaskStatus, "DONE")) throw Conflict("TASK_STATE", "التاسك مش في حالة تسمح");
+      if (!i.openChecklistOk && readChecklist(t.checklist).some((x) => !x.done))
+        throw Validation("فيه بنود لسه في التاسك", [{ message: "CHECKLIST_OPEN" }]);
       const photos = await resolvePhotos(tx, ctx, t.projectId, i.photoIds, i.photoMutationIds);
       for (const p of photos) {
         if (p.taskId && p.taskId !== t.id) throw Validation("الصورة متربطة بتاسك تاني", [{ message: "PHOTO_LINKED" }]);
@@ -360,26 +521,39 @@ export async function addSelfTask(ctx: Ctx, raw: unknown) {
 
 // ───────── templates and recurring tasks ─────────
 
+const templateData = (i: Omit<ReturnType<typeof templateInput.parse>, "projectId">) => ({
+  assigneeId: i.assigneeId ?? null,
+  title: i.title,
+  clientLabel: i.clientLabel,
+  description: i.description,
+  recurrence: i.recurrence,
+  priority: i.priority,
+  requiresPhoto: i.requiresPhoto,
+  startsOn: asDbDate(i.startsOn),
+  endsOn: i.endsOn ? asDbDate(i.endsOn) : null,
+});
+
+async function assertTemplate(tx: Tx, projectId: string, i: { assigneeId?: string | null }) {
+  await assertRefs(tx, projectId, {});
+  if (i.assigneeId) await assertAssignee(tx, projectId, i.assigneeId);
+}
+
+function assertPeriod(i: { startsOn: string; endsOn?: string | null }) {
+  if (i.endsOn && i.endsOn < i.startsOn)
+    throw Validation("تاريخ النهاية قبل البداية", [{ path: ["endsOn"], message: "PERIOD" }]);
+}
+
 export async function createTemplate(ctx: Ctx, raw: unknown) {
   assertCan(ctx, "task.assign");
   const i = templateInput.parse(raw);
-  if (i.endsOn && i.endsOn < i.startsOn)
-    throw Validation("تاريخ النهاية قبل البداية", [{ path: ["endsOn"], message: "PERIOD" }]);
+  assertPeriod(i);
   return db.$transaction(async (tx) => {
-    await assertRefs(tx, i.projectId, {});
-    if (i.assigneeId) await assertAssignee(tx, i.projectId, i.assigneeId);
+    await assertTemplate(tx, i.projectId, i);
     const t = await tx.taskTemplate.create({
       data: {
+        ...templateData(i),
         projectId: i.projectId,
-        assigneeId: i.assigneeId ?? null,
-        title: i.title,
-        clientLabel: i.clientLabel,
-        description: i.description,
-        recurrence: i.recurrence,
-        priority: i.priority,
-        requiresPhoto: i.requiresPhoto,
-        startsOn: asDbDate(i.startsOn),
-        endsOn: i.endsOn ? asDbDate(i.endsOn) : null,
+        checklist: i.checklist.length ? i.checklist.map((text) => ({ text })) : undefined,
         createdById: ctx.userId,
       },
       select: { id: true },
@@ -392,6 +566,33 @@ export async function createTemplate(ctx: Ctx, raw: unknown) {
       after: i,
     });
     return { templateId: t.id };
+  });
+}
+
+/** Changes what the template creates from now on; tasks it already created stay as they are. */
+export async function updateTemplate(ctx: Ctx, raw: unknown) {
+  assertCan(ctx, "task.assign");
+  const i = templateUpdateInput.parse(raw);
+  assertPeriod(i);
+  return db.$transaction(async (tx) => {
+    const t = await tx.taskTemplate.findUnique({ where: { id: i.templateId }, select: { projectId: true } });
+    if (!t) throw NotFound("التاسك المتكرر");
+    await assertTemplate(tx, t.projectId, i);
+    await tx.taskTemplate.update({
+      where: { id: i.templateId },
+      data: {
+        ...templateData(i),
+        checklist: i.checklist.length ? i.checklist.map((text) => ({ text })) : Prisma.DbNull,
+      },
+    });
+    await audit(tx, {
+      actorId: ctx.userId,
+      action: "task.template",
+      entityType: "TaskTemplate",
+      entityId: i.templateId,
+      after: i,
+    });
+    return { templateId: i.templateId };
   });
 }
 
@@ -434,12 +635,23 @@ export async function generateRecurring(workDate: string, projectId?: string) {
       recurrence: true,
       priority: true,
       requiresPhoto: true,
+      checklist: true,
       startsOn: true,
       endsOn: true,
       createdById: true,
-      project: { select: { members: { where: { role: "SITE_ENGINEER" }, select: { userId: true } } } },
+      project: { select: { members: { where: siteEngineersWhere(workDate), select: { userId: true } } } },
     },
   });
+  // a fixed assignee who left, or can no longer work that site, is treated as none: the site's engineers get it
+  const named = await db.user.findMany({
+    where: {
+      id: { in: templates.flatMap((t) => (t.assigneeId ? [t.assigneeId] : [])) },
+      role: { in: ["SITE_ENGINEER", "STOREKEEPER"] },
+      ...stillWorksWhere(workDate),
+    },
+    select: { id: true },
+  });
+  const working = new Set(named.map((u) => u.id));
   const data = templates
     .filter((t) =>
       occursOn(
@@ -448,18 +660,21 @@ export async function generateRecurring(workDate: string, projectId?: string) {
       ),
     )
     .flatMap((t) =>
-      (t.assigneeId ? [t.assigneeId] : t.project.members.map((m) => m.userId)).map((assigneeId) => ({
-        projectId: t.projectId,
-        assigneeId,
-        workDate: asDbDate(workDate),
-        title: t.title,
-        clientLabel: t.clientLabel,
-        description: t.description,
-        priority: t.priority,
-        requiresPhoto: t.requiresPhoto,
-        templateId: t.id,
-        createdById: t.createdById,
-      })),
+      (t.assigneeId && working.has(t.assigneeId) ? [t.assigneeId] : t.project.members.map((m) => m.userId)).map(
+        (assigneeId) => ({
+          projectId: t.projectId,
+          assigneeId,
+          workDate: asDbDate(workDate),
+          title: t.title,
+          clientLabel: t.clientLabel,
+          description: t.description,
+          priority: t.priority,
+          requiresPhoto: t.requiresPhoto,
+          checklist: readChecklist(t.checklist).length ? readChecklist(t.checklist) : undefined,
+          templateId: t.id,
+          createdById: t.createdById,
+        }),
+      ),
     );
   if (data.length === 0) return { created: 0 };
   const reviewed = await db.dailyReport.findMany({
@@ -469,11 +684,14 @@ export async function generateRecurring(workDate: string, projectId?: string) {
   const open = data.filter((x) => !reviewed.some((r) => r.projectId === x.projectId && r.authorId === x.assigneeId));
   if (open.length === 0) return { created: 0 };
   const r = await db.task.createMany({ data: open, skipDuplicates: true });
-  // join the day's written or missing report (the trigger refuses a report reviewed in between)
+  // join the day's written or missing report (the trigger refuses a report reviewed in between); a cancelled task
+  // cannot be updated at all, and one refused row would fail the whole statement (and the engineer's "today")
+  const site = projectId ? Prisma.sql`AND t."projectId" = ${projectId}` : Prisma.empty;
   await db.$executeRaw`
     UPDATE "Task" t SET "dailyReportId" = d."id"
     FROM "DailyReport" d
     WHERE t."dailyReportId" IS NULL AND t."templateId" IS NOT NULL AND t."workDate" = ${asDbDate(workDate)}
+      AND t."status" <> 'CANCELLED' ${site}
       AND d."projectId" = t."projectId" AND d."authorId" = t."assigneeId" AND d."workDate" = t."workDate"
       AND d."status" IN ('SUBMITTED', 'INCOMPLETE', 'MISSING')`;
   return { created: r.count };

@@ -14,7 +14,7 @@ export default async function ChangePasswordPage() {
   const t = await getTranslations("auth.changePassword");
   return (
     <AuthCard title={t("title")} subtitle={ctx.mustChangePassword ? t("subtitle") : undefined}>
-      <ChangePasswordForm home={homeFor(ctx.role)} />
+      <ChangePasswordForm home={homeFor(ctx.role)} canGoBack={!ctx.mustChangePassword} />
     </AuthCard>
   );
 }

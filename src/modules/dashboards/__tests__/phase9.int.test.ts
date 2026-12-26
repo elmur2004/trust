@@ -90,7 +90,7 @@ describe("phase 9: dashboards, inbox, notifications, settings, audit, search (re
     await recordPayment(acc, {
       clientId,
       amount: "4000",
-      method: "BANK_TRANSFER",
+      method: "CASH",
       receivedAt: monthStart,
       clientMutationId: randomUUID(),
     });
@@ -144,8 +144,8 @@ describe("phase 9: dashboards, inbox, notifications, settings, audit, search (re
     const a = await accountantBoard(acc);
     expect(a.due.map((d) => d.id)).toContain(inv.invoiceId);
     expect(a.dueTotal).toBe("6000.00");
-    expect(a.overdue).toEqual({ count: 0, open: "0.00" });
-    // the total covers every invoice due this week, not only the 10 listed
+    expect(a.overdue).toEqual({ count: 0, open: "0.00", rows: [] });
+    // every invoice due this week is listed and totalled
     for (let k = 0; k < 11; k++) {
       const x = await createManualInvoice(acc, {
         projectId: otherProjectId,
@@ -154,7 +154,7 @@ describe("phase 9: dashboards, inbox, notifications, settings, audit, search (re
       await issueInvoice(acc, { invoiceId: x.invoiceId, issueDate: today, dueDate: addDays(today, 1) });
     }
     const a2 = await accountantBoard(acc);
-    expect(a2.due).toHaveLength(10);
+    expect(a2.due).toHaveLength(12);
     expect(a2.dueCount).toBe(12);
     expect(a2.dueTotal).toBe("7100.00");
 
@@ -190,9 +190,10 @@ describe("phase 9: dashboards, inbox, notifications, settings, audit, search (re
     expect((await inboxCounts(manager)).PURCHASE_REQUEST).toBe(205);
     expect((await inboxCounts(owner)).PURCHASE_REQUEST).toBe(210);
     expect(await inboxCounts(eng)).toEqual({});
-    expect((await listInbox(manager)).length).toBe(200); // the list is capped; the count is not
+    expect((await listInbox(manager)).length).toBe(50); // the list is paged; the count is not
+    expect((await listInbox(manager, { page: 5 })).length).toBe(5);
     const m = await managerBoard(manager);
-    expect(m.inbox.approvals.PURCHASE_REQUEST).toBe(205);
+    expect(m.waiting.find((w) => w.key === "purchases")?.count).toBe(205);
     expect(m.today.sites.map((s) => s.id)).toEqual(expect.arrayContaining([projectId, otherProjectId]));
   });
 
@@ -343,9 +344,8 @@ describe("phase 9: dashboards, inbox, notifications, settings, audit, search (re
     expect(forOwner.filter((h) => h.kind === "project").map((h) => h.id)).toEqual(
       expect.arrayContaining([projectId, otherProjectId]),
     );
-    // engineers see only their own projects, and no clients / estimates / catalog
-    const forEng = await globalSearch(eng, "فيلا");
-    expect(forEng.map((h) => h.id)).toEqual([projectId]);
+    // field roles have no search and can't open the staff pages a hit would link to
+    expect(await globalSearch(eng, "فيلا")).toEqual([]);
     expect(await globalSearch(client, "فيلا")).toEqual([]);
     // أ/ا and ة/ه are the same letter for search
     await db.client.update({ where: { id: clientId }, data: { name: "أسامة عبد الله" } });

@@ -9,6 +9,10 @@ import { requirePermission } from "@/lib/auth/session";
 import { formatQty } from "@/lib/money";
 import { FlagChips, ReportStatus, ReviewForm } from "@/modules/reports/components/review";
 import { reportDetail } from "@/modules/reports/repo";
+import { UrgentChip } from "@/modules/tasks/components/urgent-chip";
+import { titleFrom } from "@/lib/i18n/metadata";
+
+export const generateMetadata = titleFrom("titles", "report");
 
 const time = new Intl.DateTimeFormat("ar-EG-u-nu-latn", { timeStyle: "short", timeZone: "Africa/Cairo" });
 
@@ -71,6 +75,7 @@ export default async function ReportPage({ params }: { params: Promise<{ id: str
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="font-medium text-ink-900">{x.title}</p>
                     <span className="flex gap-1">
+                      <UrgentChip priority={x.priority} />
                       {x.addedBySelf ? <StatusChip tone="gold">{tt("addedBySelf")}</StatusChip> : null}
                       <StatusChip
                         tone={x.status === "DONE" ? "success" : x.status === "BLOCKED" ? "warning" : "neutral"}
@@ -86,6 +91,23 @@ export default async function ReportPage({ params }: { params: Promise<{ id: str
                     {x.contractor ? ` · ${td("contractor", { name: x.contractor.name })}` : ""}
                   </p>
                   {x.blockedReason ? <p className="text-sm text-warning-700">{x.blockedReason}</p> : null}
+                  {x.checklist.length ? (
+                    <div className="text-sm text-ink-700">
+                      <p className="text-xs text-ink-500">
+                        {tt("checklistCount", {
+                          done: x.checklist.filter((c) => c.done).length,
+                          total: x.checklist.length,
+                        })}
+                      </p>
+                      <ul>
+                        {x.checklist.map((c, k) => (
+                          <li key={k} className={c.done ? "text-ink-500" : "text-warning-700"}>
+                            {c.done ? "✓" : "✗"} {c.text}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
                   <Thumbs ids={x.media.map((m) => m.id)} alt={x.title} />
                 </li>
               ))}
@@ -107,6 +129,26 @@ export default async function ReportPage({ params }: { params: Promise<{ id: str
                 </div>
               ) : null,
             )}
+            {r.requests.length ? (
+              <div>
+                <p className="text-sm font-medium text-ink-700">{td("requests")}</p>
+                <ul className="space-y-1">
+                  {r.requests.map((q) => (
+                    <li key={q.id} className="flex flex-wrap items-center gap-2 text-ink-900">
+                      <span className="min-w-0 flex-1">
+                        {q.lines.map((l) => `${l.material} ${formatQty(l.qty)} ${l.unit}`).join(" + ")}
+                      </span>
+                      <StatusChip tone={q.status === "PENDING" ? "warning" : "neutral"}>
+                        {t(`requestStatuses.${q.status}`)}
+                      </StatusChip>
+                    </li>
+                  ))}
+                </ul>
+                <Link href={`/projects/${r.project.id}/store?tab=requests`} className="tap-area text-sm underline">
+                  {td("openRequests")}
+                </Link>
+              </div>
+            ) : null}
             {r.workersCount !== null ? (
               <p className="text-sm text-ink-700">
                 {td("workers")}: <bdi className="tabular">{r.workersCount}</bdi>

@@ -24,3 +24,15 @@ export function normalizeArabic(input: string): string {
 /** searchKey for a row: the normalised parts joined by spaces (nulls skipped). */
 export const searchKeyOf = (...parts: (string | null | undefined)[]) =>
   normalizeArabic(parts.filter((p): p is string => !!p && p.trim() !== "").join(" "));
+
+/**
+ * A case-insensitive POSIX regex (`~*`) that accepts every common spelling of the (normalised) query. For tables with
+ * a `searchKey` column prefer `LIKE` on it; this one searches plain columns.
+ */
+export function arabicPattern(q: string) {
+  const esc = normalizeArabic(q).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return esc.replace(/ا/g, "[اأإآٱ]").replace(/ه/g, "[هة]").replace(/ي/g, "[يىئ]").replace(/و/g, "[وؤ]");
+}
+
+/** Backslash-escapes LIKE's wildcards (Prisma's `contains` does not), so "%" and "_" match themselves. */
+export const escapeLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);

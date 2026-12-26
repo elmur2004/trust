@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { useConfirm } from "@/components/trust/confirm";
 import { DateText } from "@/components/trust/date-text";
 import { InlineError } from "@/components/trust/inline-error";
 import { StatusChip } from "@/components/trust/status-chip";
@@ -13,7 +14,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { useActionRunner } from "@/lib/actions/use-action";
 import { normalizeNumberInput } from "@/lib/digits";
-import { decideOvertimeAction, requestOvertimeAction } from "../actions";
+import { cancelOvertimeAction, decideOvertimeAction, requestOvertimeAction } from "../actions";
 import { TextDialog } from "./run";
 
 type Row = {
@@ -26,6 +27,7 @@ type Row = {
   employee: { id: string; name: string };
   own: boolean;
   mine: boolean;
+  frozen: boolean;
 };
 const TONE = { PENDING: "warning", APPROVED: "success", REJECTED: "danger", CANCELLED: "neutral" } as const;
 
@@ -49,6 +51,21 @@ export function OvertimeBoard({
   const { run, pending } = useActionRunner();
   const [open, setOpen] = useState(false);
   const [rejecting, setRejecting] = useState<Row | null>(null);
+  const [takingBack, setTakingBack] = useState<Row | null>(null);
+  const [ask, confirmDialog] = useConfirm();
+  const cancel = async (r: Row) => {
+    const ok = await ask({
+      title: t("cancelTitle"),
+      body: t("cancelBody", { name: r.employee.name, minutes: r.minutes }),
+      action: t("cancel"),
+      danger: true,
+    });
+    if (ok)
+      run(
+        () => cancelOvertimeAction({ requestId: r.id }),
+        () => (toast.success(t("cancelled")), router.refresh()),
+      );
+  };
   return (
     <div className="space-y-4">
       {canRequest ? (
@@ -99,9 +116,29 @@ export function OvertimeBoard({
                 </div>
               )
             ) : null}
+            {canRequest && r.mine && r.status === "PENDING" && !r.frozen ? (
+              <Button size="sm" variant="ghost" className="min-h-11" disabled={pending} onClick={() => void cancel(r)}>
+                {t("cancel")}
+              </Button>
+            ) : null}
+            {canDecide && r.status === "APPROVED" && !r.frozen && (!r.own || isOwner) ? (
+              <Button size="sm" variant="ghost" className="min-h-11" onClick={() => setTakingBack(r)}>
+                {t("takeBack")}
+              </Button>
+            ) : null}
           </li>
         ))}
       </ul>
+      {confirmDialog}
+      {takingBack ? (
+        <TextDialog
+          title={t("takeBack")}
+          label={t("takeBackReason")}
+          onClose={() => setTakingBack(null)}
+          submit={(reason) => cancelOvertimeAction({ requestId: takingBack.id, reason })}
+          onDone={() => (setTakingBack(null), toast.success(t("cancelled")), router.refresh())}
+        />
+      ) : null}
       {open ? (
         <RequestDialog
           employees={employees}

@@ -1,11 +1,12 @@
 /** Quotation and services reads (staff: quotation.manage [O, M, A]). Clients use dto.portal.ts (phase 7). */
 import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
-import { normalizeArabic } from "@/lib/arabic";
+import { idsMatching } from "@/lib/arabic-search";
 import { assertCan, type Ctx } from "@/lib/auth/permissions";
 import { db } from "@/lib/db";
 import { dateOnly } from "@/lib/time";
 import type { QuotationListFilter } from "./schema";
+import { displayStatus, type DisplayStatus } from "./status";
 
 export const PAGE_SIZE = 30;
 
@@ -18,19 +19,30 @@ export async function listServices(ctx: Ctx, opts: { includeArchived?: boolean }
   return rows.map((s) => ({ ...s, defaultPrice: s.defaultPrice.toFixed(2), updatedAt: s.updatedAt.toISOString() }));
 }
 
+/** Filtering by what the chip shows: paid and part paid are the invoice's status, a discarded draft only on request. */
+function statusWhere(status: DisplayStatus | undefined): Prisma.QuotationWhereInput {
+  const invoice = (...s: ("PAID" | "PARTIALLY_PAID")[]) => ({ status: { in: s } });
+  if (!status) return { status: { not: "CANCELLED" } };
+  if (status === "PAID") return { status: "INVOICED", invoices: { some: invoice("PAID") } };
+  if (status === "PARTIAL")
+    return { status: "INVOICED", invoices: { some: invoice("PARTIALLY_PAID"), none: invoice("PAID") } };
+  if (status === "INVOICED") return { status, invoices: { none: invoice("PAID", "PARTIALLY_PAID") } };
+  return { status };
+}
+
 export async function listQuotations(ctx: Ctx, f: QuotationListFilter) {
   assertCan(ctx, "quotation.manage");
-  const words = f.q ? normalizeArabic(f.q).split(" ").filter(Boolean) : [];
+  // each word must be in the number or the client, whatever the Arabic spelling or digits
+  const words = f.q?.split(/\s+/).filter(Boolean).slice(0, 8) ?? [];
+  const search = await Promise.all(
+    words.map(async (w) => ({
+      OR: [{ id: { in: await idsMatching("Quotation", w) } }, { clientId: { in: await idsMatching("Client", w) } }],
+    })),
+  );
   const where: Prisma.QuotationWhereInput = {
-    ...(f.status ? { status: f.status } : {}),
+    ...statusWhere(f.status),
     ...(f.clientId ? { clientId: f.clientId } : {}),
-    ...(words.length
-      ? {
-          AND: words.map((w) => ({
-            OR: [{ number: { contains: w.toUpperCase() } }, { client: { name: { contains: w } } }],
-          })),
-        }
-      : {}),
+    ...(search.length ? { AND: search } : {}),
   };
   const [total, rows] = await Promise.all([
     db.quotation.count({ where }),
@@ -47,6 +59,7 @@ export async function listQuotations(ctx: Ctx, f: QuotationListFilter) {
         createdAt: true,
         validUntil: true,
         client: { select: { id: true, name: true } },
+        invoices: { where: { status: { not: "VOID" } }, select: { id: true, number: true, status: true } },
       },
     }),
   ]);
@@ -56,7 +69,8 @@ export async function listQuotations(ctx: Ctx, f: QuotationListFilter) {
     rows: rows.map((q) => ({
       id: q.id,
       number: q.number,
-      status: q.status,
+      status: displayStatus(q.status, q.invoices),
+      invoice: q.invoices[0] ? { id: q.invoices[0].id, number: q.invoices[0].number } : null,
       total: q.total.toFixed(2),
       createdAt: q.createdAt.toISOString(),
       validUntil: q.validUntil ? dateOnly(q.validUntil) : null,
@@ -74,6 +88,9 @@ export async function getQuotation(ctx: Ctx, id: string) {
       lines: { orderBy: [{ sortOrder: "asc" }, { id: "asc" }] },
       invoices: { select: { id: true, number: true, status: true, total: true } },
       replacedBy: { select: { id: true, number: true } },
+      versionOf: {
+        select: { id: true, number: true, status: true, replacedBy: { select: { id: true, number: true } } },
+      },
       visit: { select: { id: true, scheduledAt: true } },
     },
   });
@@ -82,7 +99,9 @@ export async function getQuotation(ctx: Ctx, id: string) {
     id: q.id,
     number: q.number,
     status: q.status,
+    displayStatus: displayStatus(q.status, q.invoices),
     client: q.client,
+    versionOf: q.versionOf,
     validUntil: q.validUntil ? dateOnly(q.validUntil) : null,
     terms: q.terms,
     discount: q.discount.toFixed(2),

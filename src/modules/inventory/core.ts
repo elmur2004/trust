@@ -11,9 +11,13 @@ import type { Prisma } from "@/generated/prisma/client";
 import { audit } from "@/lib/audit";
 import type { Tx } from "@/lib/db";
 import { Conflict, NotFound, Validation } from "@/lib/errors";
+import { dateOnly, dmy, workDateOf } from "@/lib/time";
 import {
+  addQty,
+  clampQtyAtZero,
   costAt,
   D,
+  moneyDiff,
   overPlanQty,
   round2,
   signedMoney,
@@ -41,6 +45,8 @@ import {
   type BaseType,
   type MovementType,
 } from "./ledger";
+import { isEnded, type ProjectStatus } from "@/modules/projects/status";
+import { onTheBill, valueMove, worthOf, type LedgerRow, type Worth } from "./valuation";
 
 export const STOCK_NOT_ENOUGH = (onHand: DecimalLike, needed: DecimalLike) =>
   Conflict("STOCK_NOT_ENOUGH", "الكمية في المخزن أقل من المطلوب", {
@@ -100,7 +106,7 @@ export async function lockPlan(tx: Tx, projectId: string, materialId: string): P
     : null;
 }
 
-export type ProjectStatus = "PLANNED" | "ACTIVE" | "ON_HOLD" | "HANDED_OVER" | "CLOSED";
+export type { ProjectStatus };
 
 /** Project status under a share lock (a status change waits for the movement to commit). */
 export async function shareProject(tx: Tx, projectId: string) {
@@ -120,7 +126,7 @@ const HANDED_OVER_ALLOWED = new Set<MovementType>([
 ]);
 
 export function assertProjectAcceptsMovement(status: ProjectStatus, type: MovementType) {
-  if (status === "CLOSED") throw Conflict("PROJECT_CLOSED", "المشروع مقفول؛ مفيش حركات مخزن عليه");
+  if (isEnded(status)) throw Conflict("PROJECT_CLOSED", "المشروع مقفول؛ مفيش حركات مخزن عليه");
   if (status === "HANDED_OVER" && !HANDED_OVER_ALLOWED.has(type))
     throw Conflict("PROJECT_HANDED_OVER", "المشروع اتسلّم؛ المسموح بس مرتجع للمورد أو تحويل أو تالف أو تسوية");
 }
@@ -196,38 +202,63 @@ export function movementValue(
   return ownCost;
 }
 
-/** Costs behind one store's stock of a material that the balance row does not hold (all net of reversals). */
-export interface CostBasis {
-  /** What is out with workers is worth: Σ issues − Σ worker returns, each at the value it moved for. */
-  outValue: Decimal;
-  /** Σ cost and Σ quantity of the costed receipts and transfers in. */
-  receivedCost: Decimal;
-  receivedQty: Decimal;
+/**
+ * The posted movements of one store and material that were not reversed, oldest first, each receipt with its live
+ * bill: what `valuation.worthOf` replays. Read under the balance lock when a write depends on it.
+ */
+export async function ledgerRows(tx: Tx, storeId: string, materialId: string): Promise<LedgerRow[]> {
+  const rows = await tx.stockMovement.findMany({
+    where: { storeId, materialId, status: "POSTED", type: { not: "REVERSAL" }, reversedBy: { is: null } },
+    orderBy: [{ postedAt: "asc" }, { id: "asc" }],
+    select: {
+      id: true,
+      type: true,
+      qtyBase: true,
+      totalCost: true,
+      supplierId: true,
+      clientSupplied: true,
+      occurredAt: true,
+      postedAt: true,
+      billLines: {
+        where: { voidedAt: null },
+        select: { amount: true, returnedQty: true, createdAt: true, invoice: { select: { date: true } } },
+      },
+    },
+  });
+  return rows.map((m) => {
+    const bill = m.billLines[0];
+    return {
+      id: m.id,
+      type: m.type as BaseType,
+      qty: D(m.qtyBase),
+      cost: m.totalCost === null ? null : D(m.totalCost),
+      supplierId: m.supplierId,
+      clientSupplied: m.clientSupplied,
+      day: workDateOf(m.occurredAt),
+      postedAt: m.postedAt!,
+      bill: bill
+        ? {
+            amount: D(bill.amount),
+            returnedQty: D(bill.returnedQty),
+            day: dateOnly(bill.invoice.date),
+            at: bill.createdAt,
+          }
+        : null,
+    };
+  });
 }
 
+/** Costs behind one store's stock of a material that the balance row does not hold. */
+export type CostBasis = Pick<Worth, "outValue" | "receivedCost" | "receivedQty">;
+
 /** Read under the balance lock, so it is consistent with the row being changed. */
-export async function costBasis(tx: Tx, storeId: string, materialId: string): Promise<CostBasis> {
-  const rows = await tx.$queryRaw<{ outValue: string; receivedCost: string; receivedQty: string }[]>`
-    SELECT
-      COALESCE(SUM(CASE WHEN x.base = 'ISSUE' THEN x.sign * x.cost
-                        WHEN x.base = 'RETURN_FROM_WORKER' THEN -x.sign * x.cost ELSE 0 END), 0)::text AS "outValue",
-      COALESCE(SUM(CASE WHEN x.base IN ('RECEIPT', 'TRANSFER_IN') THEN x.sign * x.cost ELSE 0 END), 0)::text AS "receivedCost",
-      COALESCE(SUM(CASE WHEN x.base IN ('RECEIPT', 'TRANSFER_IN') AND x.costed THEN x.sign * x.qty ELSE 0 END), 0)::text AS "receivedQty"
-    FROM (
-      SELECT COALESCE(o."type", m."type")::text AS base,
-             CASE WHEN m."type" = 'REVERSAL' THEN -1 ELSE 1 END AS sign,
-             COALESCE(m."totalCost", 0) AS cost, m."totalCost" IS NOT NULL AS costed, m."qtyBase" AS qty
-      FROM "StockMovement" m LEFT JOIN "StockMovement" o ON o."id" = m."reversesMovementId"
-      WHERE m."storeId" = ${storeId} AND m."materialId" = ${materialId} AND m."status" = 'POSTED'
-    ) x`;
-  const r = rows[0]!;
-  return { outValue: D(r.outValue), receivedCost: D(r.receivedCost), receivedQty: D(r.receivedQty) };
-}
+export const costBasis = async (tx: Tx, storeId: string, materialId: string): Promise<CostBasis> =>
+  worthOf(await ledgerRows(tx, storeId, materialId));
 
 /**
  * Applies a POSTED movement to its (already locked) balance: quantities through the ledger rules, the stock value
- * by the movement's totalCost (a reversal undoes it, never below zero). Throws STOCK_NOT_ENOUGH instead of
- * going negative.
+ * by the movement's totalCost; a reversal passes the `valueDelta` the replay without the movement gives. Never below
+ * zero: throws STOCK_NOT_ENOUGH instead of going negative.
  */
 export async function applyToBalance(
   tx: Tx,
@@ -238,6 +269,7 @@ export async function applyToBalance(
     qtyBase: DecimalLike;
     reversedType?: MovementType;
     totalCost: DecimalLike | null;
+    valueDelta?: Decimal;
   },
   locked: LockedBalance,
 ): Promise<LockedBalance> {
@@ -246,8 +278,7 @@ export async function applyToBalance(
     const base = (m.type === "REVERSAL" ? m.reversedType : m.type) as BaseType;
     const inflow = DIRECTION[base] === 1;
     const cost = D(m.totalCost ?? "0");
-    const delta =
-      m.type === "REVERSAL" ? (inflow ? signedMoney(cost, -1) : cost) : inflow ? cost : signedMoney(cost, -1);
+    const delta = m.valueDelta ?? signedMoney(cost, inflow === (m.type !== "REVERSAL") ? 1 : -1);
     const next: LockedBalance = { ...q, value: nextStockValue(locked.value, delta, q.onHand) };
     await writeBalance(tx, m.storeId, m.materialId, next);
     return next;
@@ -375,6 +406,35 @@ export async function postPendingIncoming(
 }
 
 /**
+ * A receipt on a live supplier bill already moved the project's cost by the bill's figure: the bill is voided first.
+ * The database refuses too; this says which bill. Call with the movement locked.
+ */
+export async function assertReceiptNotBilled(tx: Tx, movementId: string) {
+  const line = await tx.purchaseInvoiceLine.findFirst({
+    where: { movementId, voidedAt: null },
+    select: { invoice: { select: { id: true, number: true, date: true, supplier: { select: { name: true } } } } },
+  });
+  if (!line) return;
+  const b = line.invoice;
+  const which = `${b.number ? `رقم ${b.number} ` : ""}من ${b.supplier.name} بتاريخ ${dmy(b.date)}`;
+  throw Conflict("RECEIPT_BILLED", `الاستلام ده على فاتورة مورد ${which}؛ الغي الفاتورة الأول`, { billId: b.id });
+}
+
+/** The same for a supplier return that a live bill was recorded net of: the bill would then charge for too little. */
+async function assertReturnNotBilled(tx: Tx, rows: LedgerRow[], back: { id: string; supplierId: string | null }) {
+  const x = rows.find((r) => r.id === back.id);
+  const billed = rows.find(
+    (r) =>
+      x &&
+      r.supplierId === back.supplierId &&
+      r.bill?.returnedQty.gt(0) &&
+      r.postedAt <= x.postedAt &&
+      onTheBill(x, r.bill),
+  );
+  if (billed) await assertReceiptNotBilled(tx, billed.id);
+}
+
+/**
  * Reverses a POSTED movement (REVERSAL row, opposite effect, negating cost entry). The original must be locked
  * (FOR UPDATE / NO KEY UPDATE) before the balance. TRANSFER_IN and REVERSAL rows cannot be reversed (DB trigger too).
  */
@@ -396,6 +456,7 @@ export async function reverseInTx(tx: Tx, actorId: string, originalId: string, r
       contractorId: true,
       reversedBy: { select: { id: true } },
       counterpartOf: { select: { id: true, status: true } },
+      variance: { select: { id: true } },
     },
   });
   if (!o) throw NotFound("حركة المخزن");
@@ -405,8 +466,23 @@ export async function reverseInTx(tx: Tx, actorId: string, originalId: string, r
     throw Conflict("NOT_REVERSIBLE", "الحركة دي مينفعش تتعكس؛ اعمل تحويل عكسي أو حركة جديدة");
   if (o.type === "TRANSFER_OUT" && o.counterpartOf && o.counterpartOf.status !== "REJECTED")
     throw Conflict("TRANSFER_RECEIVED", "التحويل ده اتستلم أو مستني استلام؛ ارفض الاستلام الأول");
+  await assertReceiptNotBilled(tx, o.id);
   const projectId = await projectOfStore(tx, o.storeId);
   const bal = await lockBalance(tx, o.storeId, o.materialId);
+  const rows = await ledgerRows(tx, o.storeId, o.materialId);
+  if (o.type === "RETURN_TO_SUPPLIER") await assertReturnNotBilled(tx, rows, o);
+  const valueDelta = valueMove(
+    rows,
+    rows.filter((r) => r.id !== o.id),
+  );
+  // what this movement's approved variance added to the plan goes back with it (balance, then plan)
+  const raise = o.variance
+    ? await tx.stockPlanRevision.findFirst({
+        where: { source: "VARIANCE", sourceId: o.variance.id },
+        select: { planId: true, delta: true },
+      })
+    : null;
+  const plan = raise ? await lockPlan(tx, projectId, o.materialId) : null;
   const project = await shareProject(tx, projectId);
   assertProjectAcceptsMovement(project.status, "REVERSAL");
   const now = new Date();
@@ -440,6 +516,7 @@ export async function reverseInTx(tx: Tx, actorId: string, originalId: string, r
       qtyBase: o.qtyBase,
       reversedType: o.type,
       totalCost: o.totalCost,
+      valueDelta,
     },
     bal,
   );
@@ -448,12 +525,23 @@ export async function reverseInTx(tx: Tx, actorId: string, originalId: string, r
     { id: rev.id, type: "REVERSAL", totalCost: o.totalCost, occurredAt: now, reversedType: o.type },
     projectId,
   );
+  // never below zero: a change order may have taken some of the plan back meanwhile
+  const planChange = raise && plan ? D(plan.revisedQty.lt(D(raise.delta)) ? plan.revisedQty : raise.delta).neg() : null;
+  // the revision is keyed by the reversal: the variance's own key holds the raise
+  if (raise && planChange)
+    await addPlanRevision(tx, {
+      planId: raise.planId,
+      source: "VARIANCE",
+      sourceId: rev.id,
+      delta: planChange,
+      actorId,
+    });
   await audit(tx, {
     actorId,
     action: "stock.reverse",
     entityType: "StockMovement",
     entityId: rev.id,
-    after: { reverses: o.id, type: o.type, qtyBase: o.qtyBase, reason },
+    after: { reverses: o.id, type: o.type, qtyBase: o.qtyBase, reason, planChange: planChange?.toFixed(3) },
   });
   return { reversalId: rev.id, projectId };
 }

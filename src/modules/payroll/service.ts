@@ -15,7 +15,12 @@ import { db, type Tx } from "@/lib/db";
 import { Conflict, Forbidden, Locked, NotFound, Validation } from "@/lib/errors";
 import { D, payslipTotals, round2, zMoney, zMoneyPositive } from "@/lib/money";
 import { asDbDate, dateOnly, todayCairo } from "@/lib/time";
-import { custodyBalanceOf, lockCustodyAccountsOf, postPayrollReturnInTx } from "@/modules/custody/service";
+import {
+  custodyBalanceOf,
+  lockCustodyAccountsOf,
+  postPayrollRefundInTx,
+  postPayrollReturnInTx,
+} from "@/modules/custody/service";
 import { notifyRoles, notifyUsers } from "@/modules/notifications/service";
 import { getSettings } from "@/modules/settings/service";
 import { canonicalInputs, computePayslip, hashInputs } from "./compute";
@@ -333,6 +338,58 @@ export async function setCustodyDeduction(ctx: Ctx, raw: unknown) {
   }, TX);
 }
 
+/** Each employee with an account is told about their own payslip (links.ts sends every role to its own page). */
+async function notifyPayslipOwners(tx: Tx, runId: string, n: { type: string; title: string; body: string }) {
+  const slips = await tx.payslip.findMany({
+    where: { runId, employee: { userId: { not: null } } },
+    select: { id: true, employee: { select: { userId: true } } },
+  });
+  for (const p of slips) await notifyUsers(tx, [p.employee.userId!], { ...n, url: `/hr/my-payslip/${p.id}` });
+}
+
+// ───────── delete a run made by mistake ─────────
+
+/**
+ * A run the owner never approved (wrong month) is removed with its payslips and comments (their text stays in the
+ * audit log), so no reminders follow it. Not by someone with an open comment about their own pay, unless the owner.
+ */
+export async function deleteRun(ctx: Ctx, raw: unknown) {
+  assertCan(ctx, "payroll.prepare");
+  const { runId } = z.object({ runId: id }).parse(raw);
+  return db.$transaction(async (tx) => {
+    const run = await lockRun(tx, runId);
+    assertEditable(run);
+    const comments = await tx.payrollComment.findMany({
+      where: { runId },
+      orderBy: { createdAt: "asc" },
+      select: { authorId: true, authorRole: true, text: true, createdAt: true, payslipId: true, lineKey: true },
+    });
+    const aboutMe = await tx.payrollComment.count({
+      where: { runId, resolvedAt: null, payslip: { employee: { userId: ctx.userId } } },
+    });
+    if (aboutMe && ctx.role !== "OWNER") throw Forbidden();
+    await tx.payrollComment.deleteMany({ where: { runId } });
+    await tx.payslipLine.deleteMany({ where: { payslip: { runId } } });
+    const { count } = await tx.payslip.deleteMany({ where: { runId } });
+    await tx.payrollRun.delete({ where: { id: runId } });
+    await audit(tx, {
+      actorId: ctx.userId,
+      action: "payroll.delete",
+      entityType: "PayrollRun",
+      entityId: runId,
+      before: {
+        year: run.periodYear,
+        month: run.periodMonth,
+        status: run.status,
+        payslips: count,
+        totalNet: run.totalNet,
+        comments, // the review stays readable in the audit log
+      },
+    });
+    return { deleted: true as const };
+  }, TX);
+}
+
 // ───────── comments ─────────
 
 const canReview = (ctx: Ctx) =>
@@ -551,20 +608,11 @@ export async function ownerApprove(ctx: Ctx, raw: unknown, now = new Date()) {
       entityId: runId,
       after: { inputsHash: run.inputsHash, disputeWindowEndsAt: endsAt.toISOString() },
     });
-    const users = await tx.payslip.findMany({
-      where: { runId, employee: { userId: { not: null } } },
-      select: { employee: { select: { userId: true } } },
+    await notifyPayslipOwners(tx, runId, {
+      type: "payroll.payslip",
+      title: "قسيمة المرتب جاهزة",
+      body: `مرتب ${monthLabel(run.periodFrom)} — عندك ${hours} ساعة لو عندك اعتراض`,
     });
-    await notifyUsers(
-      tx,
-      users.map((u) => u.employee.userId!),
-      {
-        type: "payroll.payslip",
-        title: "قسيمة المرتب جاهزة",
-        body: `مرتب ${monthLabel(run.periodFrom)} — عندك ${hours} ساعة لو عندك اعتراض`,
-        url: "/field/payslip",
-      },
-    );
     return { status: "DISPUTE_WINDOW" as const, disputeWindowEndsAt: endsAt.toISOString() };
   }, TX);
 }
@@ -630,19 +678,27 @@ async function lockInTx(tx: Tx, runId: string, actorId: string | null, now: Date
   );
   for (const l of custody) {
     if (!l.amount.gt(0)) continue;
+    // what a carried dispute on this line gives back with the next run was never repaid: it stays held as custody
+    const carried = await tx.payrollAdjustment.aggregate({
+      where: { sourceDispute: { payslipLineId: l.id }, amount: { gt: 0 } },
+      _sum: { amount: true },
+    });
+    const repaid = round2(D(l.amount.toString()).minus(carried._sum.amount?.toString() ?? "0"));
+    if (!repaid.gt(0)) continue;
     const r = await postPayrollReturnInTx(tx, {
       employeeId: l.payslip.employeeId,
-      amount: l.amount.toFixed(2),
+      amount: repaid.toFixed(2),
       payslipLineId: l.id,
       actorId: actor,
       note: `خصم من مرتب ${monthLabel(run.periodFrom)}`,
     });
     // deducted from pay but no longer held as custody: paid back with the next run
-    if (D(r.short).gt(0))
+    const short = round2(r.short);
+    if (short.gt(0))
       await tx.payrollAdjustment.create({
         data: {
           employeeId: l.payslip.employeeId,
-          amount: r.short,
+          amount: short,
           reason: `فرق خصم العهدة — الرصيد وقت القفل كان أقل (${monthLabel(run.periodFrom)})`,
           sourceRunId: runId,
           createdById: actor,
@@ -651,18 +707,41 @@ async function lockInTx(tx: Tx, runId: string, actorId: string | null, now: Date
   }
   const adj = await tx.payslipLine.findMany({
     where: { ruleKind: "ADJUSTMENT", payslip: { runId } },
-    select: { evidenceId: true },
+    orderBy: { id: "asc" },
+    select: { evidenceId: true, kind: true, amount: true, payslip: { select: { employeeId: true } } },
   });
-  const ids = adj.map((a) => a.evidenceId).filter((x): x is string => !!x);
-  if (ids.length) {
+  const ids: string[] = [];
+  let takenBack = 0;
+  for (const l of adj) {
+    if (!l.evidenceId) continue;
+    ids.push(l.evidenceId);
     const consumed = await tx.payrollAdjustment.updateMany({
-      where: { id: { in: ids }, consumedRunId: null },
+      where: { id: l.evidenceId, consumedRunId: null },
       data: { consumedRunId: runId },
     });
-    // another run already paid one of them: never pay a correction twice
-    if (consumed.count !== ids.length)
-      throw Conflict("ADJUSTMENT_CONSUMED", "فيه تسوية اتصرفت في كشف تاني؛ احسب الكشف تاني قبل القفل");
+    if (consumed.count) continue;
+    // Another run paid (or deducted) this correction first, and an approved run cannot be computed again: this run
+    // locks as the employee saw it, and the second settlement is reversed in the next run.
+    const amount = l.kind === "EARNING" ? l.amount.negated() : l.amount;
+    if (amount.isZero()) continue;
+    takenBack += 1;
+    await tx.payrollAdjustment.create({
+      data: {
+        employeeId: l.payslip.employeeId,
+        amount,
+        reason: `تسوية اتحسبت مرتين في مرتب ${monthLabel(run.periodFrom)}`,
+        sourceRunId: runId,
+        createdById: actor,
+      },
+    });
   }
+  if (takenBack)
+    await notifyRoles(tx, ["ACCOUNTANT", "OWNER"], {
+      type: "payroll.adjusted",
+      title: "تسوية اتحسبت مرتين",
+      body: `مرتب ${monthLabel(run.periodFrom)}: الفرق هيتسوّى في الكشف الجاي`,
+      url: `/payroll/${runId}`,
+    });
   await tx.payrollRun.update({ where: { id: runId }, data: { status: "LOCKED", lockedAt: now } });
   await audit(tx, {
     actorId: actor,
@@ -721,20 +800,11 @@ export async function markPaid(ctx: Ctx, raw: unknown) {
       entityId: run.id,
       after: { payoutDate: payout },
     });
-    const users = await tx.payslip.findMany({
-      where: { runId: run.id, employee: { userId: { not: null } } },
-      select: { employee: { select: { userId: true } } },
+    await notifyPayslipOwners(tx, run.id, {
+      type: "payroll.paid",
+      title: "المرتب اتصرف",
+      body: `مرتب ${monthLabel(run.periodFrom)}`,
     });
-    await notifyUsers(
-      tx,
-      users.map((u) => u.employee.userId!),
-      {
-        type: "payroll.paid",
-        title: "المرتب اتصرف",
-        body: `مرتب ${monthLabel(run.periodFrom)}`,
-        url: "/field/payslip",
-      },
-    );
     return { status: "PAID" as const, payoutDate: payout };
   });
 }
@@ -912,18 +982,41 @@ export async function resolveDispute(ctx: Ctx, raw: unknown) {
       const old = D(line!.amount.toString());
       const fixed = round2(i.amount!);
       // a deduction that should have been smaller is paid back; an earning that should have been bigger is paid
-      const delta = round2(line!.kind === "DEDUCTION" ? old.minus(fixed) : fixed.minus(old));
+      let delta = round2(line!.kind === "DEDUCTION" ? old.minus(fixed) : fixed.minus(old));
+      // more custody to take back is next month's own deduction: here it would leave the custody account untouched
+      if (line!.ruleKind === "CUSTODY" && delta.isNegative())
+        throw Validation("خصم العهدة الزيادة يتسجل في كشف الشهر الجاي", [
+          { path: ["amount"], message: "CUSTODY_MORE" },
+        ]);
       if (delta.isZero()) throw Validation("مفيش فرق يترحّل", [{ path: ["amount"], message: "NO_DIFFERENCE" }]);
-      await tx.payrollAdjustment.create({
-        data: {
-          employeeId: d.payslip.employeeId,
-          amount: delta,
-          reason: `اعتراض على "${line!.label}"`,
-          sourceRunId: run.id,
-          sourceDisputeId: d.id,
-          createdById: ctx.userId,
-        },
-      });
+      // a locked run already owes back what custody could not take from this line; only the rest is new
+      if (line!.ruleKind === "CUSTODY" && delta.gt(0) && (run.status === "LOCKED" || run.status === "PAID")) {
+        const posted = await tx.custodyTransaction.findUnique({
+          where: { payslipLineId: line!.id },
+          select: { amount: true },
+        });
+        const short = old.minus(posted?.amount.toString() ?? "0");
+        delta = round2(delta.gt(short) ? delta.minus(short) : D("0"));
+        // the lock had taken this part off the custody account; paid back with the salary, it is held again
+        if (delta.gt(0))
+          await postPayrollRefundInTx(tx, {
+            employeeId: d.payslip.employeeId,
+            amount: delta.toFixed(2),
+            actorId: ctx.userId,
+            note: `رجوع جزء من خصم العهدة بعد اعتراض على مرتب ${monthLabel(run.periodFrom)}`,
+          });
+      }
+      if (!delta.isZero())
+        await tx.payrollAdjustment.create({
+          data: {
+            employeeId: d.payslip.employeeId,
+            amount: delta,
+            reason: `اعتراض على "${line!.label}"`,
+            sourceRunId: run.id,
+            sourceDisputeId: d.id,
+            createdById: ctx.userId,
+          },
+        });
     }
     await tx.payrollDispute.update({
       where: { id: d.id },
@@ -946,7 +1039,7 @@ export async function resolveDispute(ctx: Ctx, raw: unknown) {
       type: "payroll.disputeResolved",
       title: "اترد على اعتراضك",
       body: i.reply.slice(0, 120),
-      url: "/field/payslip",
+      url: `/hr/my-payslip/${d.payslipId}`,
     });
     return { outcome: i.outcome };
   }, TX);

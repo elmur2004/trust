@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DateInput } from "@/components/ui/date-input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { Field, NativeSelect, Textarea } from "@/components/ui/input";
+import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Card } from "@/components/ui/skeleton";
 import { useActionRunner } from "@/lib/actions/use-action";
 import { formatEGP } from "@/lib/money";
@@ -23,6 +23,7 @@ import {
   overrideAction,
   unlockPortalAction,
 } from "../actions";
+import { overrideRange } from "../rules";
 import { ReasonDialog } from "./payments";
 
 export interface SuggestionRow {
@@ -50,11 +51,13 @@ export function LockBoard({
   locks,
   canLock,
   today,
+  overrideMaxDays,
 }: {
   suggestions: SuggestionRow[];
   locks: LockRow[];
   canLock: boolean;
   today: string;
+  overrideMaxDays: number;
 }) {
   const t = useTranslations("locks");
   const router = useRouter();
@@ -168,7 +171,15 @@ export function LockBoard({
         </ul>
       </section>
 
-      {locking ? <LockDialog s={locking} onClose={() => setLocking(null)} /> : null}
+      {locking ? (
+        <LockDialog
+          project={locking.project}
+          invoices={locking.invoices}
+          invoiceId={locking.invoiceId}
+          suggestionId={locking.id}
+          onClose={() => setLocking(null)}
+        />
+      ) : null}
       {dismissing ? (
         <ReasonDialog
           title={t("dismiss")}
@@ -189,25 +200,45 @@ export function LockBoard({
           onSubmit={(reason) => unlockPortalAction({ projectId: unlocking.project.id, reason })}
         />
       ) : null}
-      {overriding ? <OverrideDialog l={overriding} today={today} onClose={() => setOverriding(null)} /> : null}
+      {overriding ? (
+        <OverrideDialog
+          l={overriding}
+          range={overrideRange(today, overrideMaxDays)}
+          onClose={() => setOverriding(null)}
+        />
+      ) : null}
     </div>
   );
 }
 
-function LockDialog({ s, onClose }: { s: SuggestionRow; onClose: () => void }) {
+/** Lock a portal: from a suggestion, or by hand from the project's finance tab (then a reason is asked). */
+export function LockDialog({
+  project,
+  invoices,
+  invoiceId: suggested,
+  suggestionId,
+  onClose,
+}: {
+  project: { id: string; name: string };
+  invoices: { id: string; number: string | null; open: string }[];
+  invoiceId?: string | null;
+  suggestionId?: string;
+  onClose: () => void;
+}) {
   const t = useTranslations("locks");
   const tc = useTranslations("common");
   const router = useRouter();
   const { run, pending, error } = useActionRunner();
-  const [invoiceId, setInvoiceId] = useState(s.invoiceId ?? s.invoices[0]?.id ?? "");
+  const [invoiceId, setInvoiceId] = useState(suggested ?? invoices[0]?.id ?? "");
+  const [reason, setReason] = useState("");
   const [message, setMessage] = useState("");
   const [postCard, setPostCard] = useState(true);
   return (
     <Dialog open onOpenChange={(v) => !v && onClose()}>
       <DialogContent closeLabel={tc("close")}>
-        <DialogTitle>{t("lockTitle", { project: s.project.name })}</DialogTitle>
+        <DialogTitle>{t("lockTitle", { project: project.name })}</DialogTitle>
         <DialogDescription>{t("subtitle")}</DialogDescription>
-        {s.invoices.length === 0 ? (
+        {invoices.length === 0 ? (
           <p className="mt-4 text-sm text-warning-700">{t("noInvoice")}</p>
         ) : (
           <form
@@ -217,9 +248,10 @@ function LockDialog({ s, onClose }: { s: SuggestionRow; onClose: () => void }) {
               run(
                 () =>
                   lockPortalAction({
-                    projectId: s.project.id,
+                    projectId: project.id,
                     invoiceId,
-                    suggestionId: s.id,
+                    suggestionId: suggestionId ?? null,
+                    reason: reason || null,
                     message: message || null,
                     postCard,
                   }),
@@ -230,13 +262,25 @@ function LockDialog({ s, onClose }: { s: SuggestionRow; onClose: () => void }) {
           >
             <Field id="lk-inv" label={t("invoice")}>
               <NativeSelect id="lk-inv" value={invoiceId} onChange={(e) => setInvoiceId(e.target.value)}>
-                {s.invoices.map((i) => (
+                {invoices.map((i) => (
                   <option key={i.id} value={i.id}>
                     {`‎${i.number ?? ""} — ${formatEGP(i.open)}`}
                   </option>
                 ))}
               </NativeSelect>
             </Field>
+            {suggestionId ? null : (
+              <Field id="lk-reason" label={t("lockReason")} hint={t("lockReasonHint")}>
+                <Input
+                  id="lk-reason"
+                  required
+                  minLength={3}
+                  maxLength={500}
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                />
+              </Field>
+            )}
             <Field id="lk-msg" label={t("message")}>
               <Textarea
                 id="lk-msg"
@@ -267,7 +311,15 @@ function LockDialog({ s, onClose }: { s: SuggestionRow; onClose: () => void }) {
   );
 }
 
-function OverrideDialog({ l, today, onClose }: { l: LockRow; today: string; onClose: () => void }) {
+function OverrideDialog({
+  l,
+  range,
+  onClose,
+}: {
+  l: LockRow;
+  range: { min: string; max: string };
+  onClose: () => void;
+}) {
   const t = useTranslations("locks");
   const tc = useTranslations("common");
   const router = useRouter();
@@ -292,7 +344,7 @@ function OverrideDialog({ l, today, onClose }: { l: LockRow; today: string; onCl
           }}
         >
           <Field id="ov-until" label={t("overrideUntil")}>
-            <DateInput id="ov-until" min={today} value={until} onValueChange={(v) => setUntil(v)} />
+            <DateInput id="ov-until" min={range.min} max={range.max} value={until} onValueChange={(v) => setUntil(v)} />
           </Field>
           <InlineError error={error} />
           <div className="flex flex-wrap justify-end gap-2">

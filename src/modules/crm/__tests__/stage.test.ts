@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canAutoAdvance, canManualMove, PIPELINE, type Stage } from "../stage";
+import { canAutoAdvance, canManualMove, PIPELINE, type Stage, projectStageOf } from "../stage";
 
 describe("client stage rules", () => {
   it.each([
@@ -35,5 +35,16 @@ describe("client stage rules", () => {
     expect(canManualMove("LOST", "VISIT")).toEqual({ ok: true });
     expect(canManualMove("LEAD", "LEAD")).toEqual({ ok: false, code: "STAGE_SAME" });
     expect(PIPELINE).toHaveLength(7);
+  });
+});
+
+describe("a LOST put by mistake on a client with a project", () => {
+  it("goes back to where the project puts them, and only there", () => {
+    expect(projectStageOf(["PLANNED", "CANCELLED"])).toBeNull();
+    expect(projectStageOf(["HANDED_OVER", "ON_HOLD"])).toBe("EXECUTION");
+    expect(projectStageOf(["CLOSED"])).toBe("HANDOVER");
+    expect(canManualMove("LOST", "EXECUTION", { projectStage: "EXECUTION" }).ok).toBe(true);
+    expect(canManualMove("LOST", "HANDOVER", { projectStage: "EXECUTION" }).ok).toBe(false);
+    expect(canManualMove("CONTRACT", "EXECUTION", { projectStage: "EXECUTION" }).ok).toBe(false);
   });
 });

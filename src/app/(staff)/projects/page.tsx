@@ -1,3 +1,4 @@
+import { ExportButton } from "@/components/shells/export-button";
 import { getTranslations } from "next-intl/server";
 import { z } from "zod";
 import { PageHeader } from "@/components/trust/page-header";
@@ -32,7 +33,11 @@ export default async function ProjectsPage({
   ]);
   return (
     <>
-      <PageHeader title={t("title")} subtitle={t("subtitle")} />
+      <PageHeader
+        title={t("title")}
+        subtitle={t("subtitle")}
+        actions={<ExportButton kind="projects" params={{ q: f.q, status: f.status }} />}
+      />
       <ProjectsList
         rows={rows}
         canCreate={canCreate}

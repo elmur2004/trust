@@ -445,6 +445,14 @@ function ClientFooter({ d }: { d: EstimatePdfData }) {
   return (
     <div className="est-foot">
       <dl>
+        {d.estimate.number ? (
+          <div>
+            <dt>رقم المقايسة :</dt>
+            <dd className="num">
+              {d.estimate.number} · v{d.estimate.versionNo}
+            </dd>
+          </div>
+        ) : null}
         <div>
           <dt>تاريخ تحرير المقايسة :</dt>
           <dd className="num">{dmy(d.estimate.date)}</dd>

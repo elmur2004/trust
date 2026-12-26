@@ -30,6 +30,7 @@ export default async function UnitsPage() {
       rows={rows.map((u) => ({
         id: u.id,
         active: u.isActive,
+        name: u.nameAr,
         cells: [u.nameAr, u.nameEn, u.code, String(u._count.materials + u._count.catalogItems)],
         form: { nameAr: u.nameAr, nameEn: u.nameEn, code: u.code },
       }))}

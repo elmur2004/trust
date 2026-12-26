@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import sharp from "sharp";
-import { login } from "./helpers";
+import { login, takeSitePhoto } from "./helpers";
 
 /**
  * Phase 5 acceptance with mocked geolocation and Chromium's fake camera (390 px): outside the fence is refused with
@@ -25,24 +25,21 @@ test.describe("attendance @390px (phase 5)", () => {
 
   test("outside the fence → distance message; inside → checked in; then check-out", async ({ page, context }) => {
     // 400 m north of the villa, accuracy 10 m
-    await context.setGeolocation({
-      latitude: VILLA.latitude + 400 / 111_195,
-      longitude: VILLA.longitude,
-      accuracy: 10,
-    });
+    const far = { latitude: VILLA.latitude + 400 / 111_195, longitude: VILLA.longitude };
+    await context.setGeolocation({ ...far, accuracy: 10 });
     await login(page, "shaimaa", undefined, /\/field$/);
     await expect(page.getByRole("button", { name: "تشيك إن" })).toBeVisible();
     await pickVilla(page);
     const sheet = page.getByRole("dialog", { name: "تشيك إن" });
     await sheet.getByRole("button", { name: "صوّر سيلفي" }).click({ timeout: 45_000 });
-    await sheet.getByRole("button", { name: "صوّر الموقع" }).click();
+    await takeSitePhoto(page, sheet, far);
     await expect(sheet.getByText(/أنت بره نطاق الموقع بـ \d+ متر/)).toBeVisible({ timeout: 30_000 });
 
     // move onto the site and start again
     await context.setGeolocation({ latitude: VILLA.latitude + 20 / 111_195, longitude: VILLA.longitude, accuracy: 10 });
     await sheet.getByRole("button", { name: "ابدأ تاني" }).click();
     await sheet.getByRole("button", { name: "صوّر سيلفي" }).click({ timeout: 45_000 });
-    await sheet.getByRole("button", { name: "صوّر الموقع" }).click();
+    await takeSitePhoto(page, sheet, { ...VILLA, latitude: VILLA.latitude + 20 / 111_195 });
     await expect(page.getByText("أنت في الموقع")).toBeVisible({ timeout: 30_000 });
 
     // phase 6: a site engineer writes the day's report before checking out
@@ -78,14 +75,24 @@ test.describe("attendance @390px (phase 5)", () => {
       422,
     );
 
-    // check-out through the UI (a real phone takes a fresh fix; the emulated one keeps its first timestamp)
+    // check-out through the UI
     await context.setGeolocation({ latitude: VILLA.latitude + 15 / 111_195, longitude: VILLA.longitude, accuracy: 10 });
     await page.getByRole("button", { name: "تشيك أوت" }).click();
     const out = page.getByRole("dialog", { name: "تشيك أوت" });
-    await out.getByRole("button", { name: "صوّر الموقع" }).click({ timeout: 45_000 });
+    await takeSitePhoto(page, out, { ...VILLA, latitude: VILLA.latitude + 15 / 111_195 });
     await expect(page.getByRole("button", { name: "تشيك إن" })).toBeVisible({ timeout: 30_000 });
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(overflow).toBeLessThanOrEqual(0);
+  });
+
+  test("the setup screen is always reachable from More and shows this phone's real state", async ({ page }) => {
+    await login(page, "shaimaa", undefined, /\/field$/);
+    await page.goto("/field/more");
+    await page.getByRole("link", { name: "تجهيز الموبايل" }).click();
+    await expect(page).toHaveURL(/\/field\/onboarding$/);
+    // location and camera are granted by the context; notifications have no subscription here
+    await expect(page.getByLabel("تمام")).toHaveCount(2);
+    await expect(page.getByRole("button", { name: "جرب إشعار" })).toBeDisabled();
   });
 
   test("a nonce cannot be used twice", async ({ page, context }) => {

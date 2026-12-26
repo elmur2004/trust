@@ -34,7 +34,18 @@ describe("stock value and variances (real Postgres)", () => {
     unitId: string,
     qty: string,
     extra = {},
-  ) => svc.postMovement(manager, { projectId, type, materialId, qty, unitId, supplierId, contractorId, ...extra });
+  ) =>
+    svc.postMovement(manager, {
+      projectId,
+      type,
+      materialId,
+      qty,
+      unitId,
+      supplierId,
+      contractorId,
+      noPhotoReason: "تسجيل من المكتب",
+      ...extra,
+    });
   const movement = (id: string) => db.stockMovement.findUniqueOrThrow({ where: { id } });
   const balance = async (projectId: string, materialId: string) => {
     const store = await db.store.findFirstOrThrow({ where: { projectId } });

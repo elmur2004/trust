@@ -3,21 +3,27 @@ import {
   AlertTriangle,
   Building2,
   Check,
+  ChevronDown,
+  Copy,
   CopyPlus,
   FileDown,
   FolderPlus,
   History,
+  MoreHorizontal,
+  Pencil,
   RefreshCw,
   Save,
   Send,
   Undo2,
+  UserPlus,
   X,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { toast } from "sonner";
+import { FileUpload, type Attachment } from "@/components/trust/file-upload";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
 import { SumList, SumRow } from "@/components/trust/sum-list";
@@ -57,6 +63,8 @@ import type { DriftRow } from "../../service";
 import type { EditorDto, EditorLine } from "../../repo";
 import { EstimateStatusChip } from "../status";
 import { Ctx, useEditor, type EditorCtx } from "./context";
+import { saveThenFreeze, type Unsaved } from "./unsaved";
+import { ClientDialog, DecisionCard, DetailsDialog } from "./dialogs-details";
 import { LineGrid } from "./line-grid";
 
 type Dlg =
@@ -69,6 +77,8 @@ type Dlg =
   | { kind: "template" }
   | { kind: "send" }
   | { kind: "sections" }
+  | { kind: "details" }
+  | { kind: "client" }
   | null;
 
 interface Perms {
@@ -76,6 +86,7 @@ interface Perms {
   send: boolean;
   decide: boolean;
   createProject: boolean;
+  createClient: boolean;
 }
 
 export function EstimateEditor({
@@ -83,8 +94,11 @@ export function EstimateEditor({
   drift,
   perms,
   contractors,
+  suppliers,
   units,
   categories,
+  regions,
+  defaultPdf,
   materialsNote = "",
   project = null,
 }: {
@@ -95,8 +109,12 @@ export function EstimateEditor({
   drift: DriftRow[];
   perms: Perms;
   contractors: { id: string; name: string }[];
+  suppliers: { id: string; name: string }[];
   units: { code: string; nameAr: string }[];
   categories: { id: string; nameAr: string; parentId: string | null }[];
+  regions: { id: string; nameAr: string }[];
+  /** setting estimate.defaultPdfVariant */
+  defaultPdf: string;
 }) {
   const [dto, setDto] = useState(initial);
   const [seen, setSeen] = useState(initial);
@@ -106,10 +124,12 @@ export function EstimateEditor({
     setDto(initial);
   }
   const [pending, start] = useTransition();
+  const unsaved = useRef<Unsaved>(new Map());
   const [error, setError] = useState<string | null>(null);
   const [dlg, setDlg] = useState<Dlg>(null);
   const errorText = useErrorText();
   const router = useRouter();
+  const t = useTranslations("estimates");
   const editable = perms.edit && dto.version.status === "DRAFT";
 
   const mutate: EditorCtx["mutate"] = (fn, onOk, opts = {}) =>
@@ -117,7 +137,8 @@ export function EstimateEditor({
       setError(null);
       const r = (await fn()) as ActionResult<unknown>;
       if (!r.ok) {
-        if (opts.inline) setError(errorText(r));
+        if (opts.onFail) opts.onFail(errorText(r));
+        else if (opts.inline) setError(errorText(r));
         else toast.error(errorText(r));
         if (r.code === "STALE" || r.code === "LOCKED") router.refresh();
         return;
@@ -132,11 +153,13 @@ export function EstimateEditor({
     dto,
     mutate,
     pending,
+    unsaved,
     error,
     setError,
     editable,
     internal: dto.internal,
     contractors,
+    suppliers,
     units,
     materialsNote,
   };
@@ -147,13 +170,14 @@ export function EstimateEditor({
 
   return (
     <Ctx.Provider value={ctx}>
-      <HeaderBar perms={perms} project={project} onDialog={setDlg} />
-      {dto.version.status === "DRAFT" && drift.length > 0 ? <DriftBanner drift={drift} /> : null}
-      {dto.version.status === "REJECTED" && dto.version.rejectedReason ? (
-        <p role="status" className="mb-4 rounded-panel bg-danger-50 px-4 py-3 text-sm text-danger-600">
-          {dto.version.rejectedReason}
+      <HeaderBar perms={perms} project={project} defaultPdf={defaultPdf} onDialog={setDlg} />
+      {dto.version.expired ? (
+        <p role="status" className="mb-4 rounded-panel bg-warning-50 px-4 py-3 text-sm text-warning-700">
+          {t("editor.expired")}
         </p>
       ) : null}
+      <DecisionCard />
+      {dto.version.status === "DRAFT" && drift.length > 0 ? <DriftBanner drift={drift} /> : null}
       {/* an editable costing grid is ten columns wide: it keeps the full width until the screen can hold both */}
       <div
         className={cn(
@@ -184,6 +208,10 @@ export function EstimateEditor({
         {dlg?.kind === "template" ? <TemplateDialog onDone={close} /> : null}
         {dlg?.kind === "send" ? <SendDialog onDone={close} /> : null}
         {dlg?.kind === "sections" ? <SectionsDialog categories={categories} onDone={close} /> : null}
+        {dlg?.kind === "details" ? (
+          <DetailsDialog regions={regions} canCreateClient={perms.createClient} onDone={close} />
+        ) : null}
+        {dlg?.kind === "client" ? <ClientDialog canCreateClient={perms.createClient} onDone={close} /> : null}
       </Dialog>
     </Ctx.Provider>
   );
@@ -191,17 +219,20 @@ export function EstimateEditor({
 
 // ───────────── header bar ─────────────
 
-function HeaderBar({
+/** Exported for its tests. */
+export function HeaderBar({
   perms,
   project,
+  defaultPdf,
   onDialog,
 }: {
   perms: Perms;
   project: { id: string; code: string } | null;
+  defaultPdf: string;
   onDialog: (d: Dlg) => void;
 }) {
   const t = useTranslations("estimates");
-  const { dto, mutate, pending } = useEditor();
+  const { dto, mutate, pending, unsaved } = useEditor();
   const router = useRouter();
   const v = dto.version;
   const isTemplate = dto.estimate.kind === "TEMPLATE";
@@ -225,7 +256,7 @@ function HeaderBar({
           {dto.estimate.client ? <span>{dto.estimate.client.name}</span> : null}
           <span>· {v.region.nameAr}</span>
           <span className="tabular">· {t("editor.pricesAsOf", { date: dmy(v.priceListAsOf) })}</span>
-          {v.validUntil && v.sentAt ? (
+          {v.validUntil ? (
             <span className="tabular">· {t("editor.validUntil", { date: dmy(v.validUntil) })}</span>
           ) : null}
         </div>
@@ -248,13 +279,25 @@ function HeaderBar({
         ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {!isTemplate ? <PdfMenu /> : null}
+        {!isTemplate ? <PdfMenu defaultVariant={defaultPdf} /> : null}
+        {perms.edit && v.status === "DRAFT" ? (
+          <Button variant="secondary" onClick={() => onDialog({ kind: "details" })}>
+            <Pencil aria-hidden />
+            {t("actions.editDetails")}
+          </Button>
+        ) : null}
+        {perms.edit && !isTemplate && v.status !== "DRAFT" && !dto.estimate.client ? (
+          <Button variant="secondary" onClick={() => onDialog({ kind: "client" })}>
+            <UserPlus aria-hidden />
+            {t("actions.addClient")}
+          </Button>
+        ) : null}
         {perms.edit && v.status === "DRAFT" && !isTemplate ? (
           <Button
             loading={pending}
             onClick={() =>
               mutate(
-                () => submitForReviewAction({ versionId: v.id }),
+                () => saveThenFreeze(unsaved.current, v.editRevision, () => submitForReviewAction({ versionId: v.id })),
                 () => toast.success(t("editor.submitted")),
               )
             }
@@ -301,7 +344,7 @@ function HeaderBar({
             </Link>
           </Button>
         ) : null}
-        {v.status === "ACCEPTED" && !project && perms.createProject ? (
+        {v.status === "ACCEPTED" && !project && perms.createProject && dto.estimate.client ? (
           <Button asChild>
             <Link href={`/projects?from=${v.id}`}>
               <Building2 aria-hidden />
@@ -310,17 +353,31 @@ function HeaderBar({
           </Button>
         ) : null}
         {perms.edit && !isTemplate ? (
-          <Button variant="ghost" onClick={() => onDialog({ kind: "template" })}>
-            <Save aria-hidden />
-            {t("actions.saveTemplate")}
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon" aria-label={t("actions.more")}>
+                <MoreHorizontal aria-hidden />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => router.push(`/estimates?new=1&copy=${v.id}`)}>
+                <Copy aria-hidden />
+                {t("actions.copy")}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => onDialog({ kind: "template" })}>
+                <Save aria-hidden />
+                {t("actions.saveTemplate")}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         ) : null}
       </div>
     </header>
   );
 }
 
-function PdfMenu() {
+/** The company's default layout in one tap; the other layouts behind the arrow. */
+function PdfMenu({ defaultVariant }: { defaultVariant: string }) {
   const t = useTranslations("estimates.pdf");
   const { dto } = useEditor();
   const [busy, setBusy] = useState(false);
@@ -354,22 +411,29 @@ function PdfMenu() {
       setBusy(false);
     }
   };
+  const first = variants.find((v) => v === defaultVariant) ?? "client-summary";
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="secondary" loading={busy}>
-          <FileDown aria-hidden />
-          {t("menu")}
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        {variants.map((v) => (
-          <DropdownMenuItem key={v} onSelect={() => open(v)}>
-            {t(`variants.${v}`)}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <div className="flex items-center gap-1">
+      <Button variant="secondary" loading={busy} onClick={() => open(first)}>
+        <FileDown aria-hidden />
+        {t("menu")}
+      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="secondary" size="icon" aria-label={t("others")} disabled={busy}>
+            <ChevronDown aria-hidden />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {variants.map((v) => (
+            <DropdownMenuItem key={v} onSelect={() => open(v)}>
+              {t(`variants.${v}`)}
+              {v === first ? <span className="ms-auto text-xs text-ink-500">{t("default")}</span> : null}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
   );
 }
 
@@ -472,7 +536,7 @@ function RunningTotal({ wide }: { wide: boolean }) {
 
 function TotalsPanel({ onDialog }: { onDialog: (d: Dlg) => void }) {
   const t = useTranslations("estimates.totals");
-  const { dto, mutate, editable, internal } = useEditor();
+  const { dto, mutate, editable, internal, unsaved } = useEditor();
   const v = dto.version;
   const [pct, setPct] = useState(v.supervisionPct);
   const [seen, setSeen] = useState(v.supervisionPct);
@@ -480,6 +544,18 @@ function TotalsPanel({ onDialog }: { onDialog: (d: Dlg) => void }) {
     setSeen(v.supervisionPct);
     setPct(v.supervisionPct);
   }
+  useEffect(() => {
+    const fields = unsaved.current;
+    fields.set("supervision", () =>
+      editable && pct !== v.supervisionPct
+        ? {
+            save: (revision) =>
+              updateHeaderAction({ versionId: v.id, expectedRevision: revision, supervisionPct: pct }),
+          }
+        : null,
+    );
+    return () => void fields.delete("supervision");
+  });
   return (
     <aside
       aria-label={t("title")}
@@ -774,6 +850,7 @@ function DiscountDialog({ onDone }: { onDone: () => void }) {
                 expectedRevision: v.editRevision,
                 discountAmount: normalizeNumberInput(String(f.get("amount") || "0")),
                 discountReason: String(f.get("reason") ?? ""),
+                discountReasonOnPdf: f.get("onPdf") === "on",
               }),
             onDone,
             { inline: true },
@@ -791,9 +868,18 @@ function DiscountDialog({ onDone }: { onDone: () => void }) {
             autoFocus
           />
         </Field>
-        <Field id="d-reason" label={t("discountReason")}>
+        <Field id="d-reason" label={t("discountReason")} hint={t("discountReasonHint")}>
           <Input id="d-reason" name="reason" defaultValue={v.discountReason ?? ""} />
         </Field>
+        <label className="flex min-h-11 items-center gap-2 text-sm text-ink-700">
+          <input
+            type="checkbox"
+            name="onPdf"
+            defaultChecked={v.discountReasonOnPdf}
+            className="size-4 accent-ink-950"
+          />
+          {t("showReason")}
+        </label>
         <InlineError error={error} />
         <div className="flex justify-end">
           <Button type="submit" loading={pending}>
@@ -880,7 +966,11 @@ function DecisionDialog({ onDone }: { onDone: () => void }) {
   const t = useTranslations("estimates.decision");
   const { tc } = useClose(onDone);
   const { dto, mutate, pending, error } = useEditor();
-  const [decision, setDecision] = useState<"ACCEPTED" | "REJECTED">("ACCEPTED");
+  const router = useRouter();
+  const [decision, setDecision] = useState<"ACCEPTED" | "REJECTED">(dto.version.expired ? "REJECTED" : "ACCEPTED");
+  const [files, setFiles] = useState<Attachment[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const clientId = dto.estimate.client?.id;
   return (
     <DialogContent closeLabel={tc("close")}>
       <DialogTitle>{t("title")}</DialogTitle>
@@ -891,8 +981,18 @@ function DecisionDialog({ onDone }: { onDone: () => void }) {
           e.preventDefault();
           const f = new FormData(e.currentTarget);
           mutate(
-            () => recordDecisionAction({ versionId: dto.version.id, decision, reason: String(f.get("reason") ?? "") }),
-            onDone,
+            () =>
+              recordDecisionAction({
+                versionId: dto.version.id,
+                decision,
+                reason: String(f.get("reason") ?? ""),
+                evidenceAssetId: files[0]?.id ?? null,
+              }),
+            () => {
+              onDone();
+              // the decision card and the project button come from the fresh page
+              router.refresh();
+            },
             { inline: true },
           );
         }}
@@ -910,9 +1010,26 @@ function DecisionDialog({ onDone }: { onDone: () => void }) {
         <Field id="dc-reason" label={decision === "REJECTED" ? t("reasonRequired") : t("note")}>
           <Textarea id="dc-reason" name="reason" required={decision === "REJECTED"} />
         </Field>
+        {clientId ? (
+          <FileUpload
+            label={t("evidence")}
+            hint={t("evidenceHint")}
+            kind="DOCUMENT"
+            documents
+            target={{ clientId }}
+            value={files}
+            onChange={setFiles}
+            onBusy={setUploading}
+          />
+        ) : null}
         <InlineError error={error} />
         <div className="flex justify-end">
-          <Button type="submit" loading={pending} variant={decision === "REJECTED" ? "danger" : "primary"}>
+          <Button
+            type="submit"
+            loading={pending}
+            disabled={uploading}
+            variant={decision === "REJECTED" ? "danger" : "primary"}
+          >
             {decision === "REJECTED" ? tc("recordRejected") : tc("recordAccepted")}
           </Button>
         </div>
@@ -979,10 +1096,16 @@ function SendDialog({ onDone }: { onDone: () => void }) {
           </dd>
         </div>
       </dl>
+      {dto.estimate.client ? null : (
+        <p role="alert" className="mt-4 rounded-panel bg-warning-50 px-3 py-2 text-sm text-warning-700">
+          {t("sendNeedsClient")}
+        </p>
+      )}
       <InlineError error={error} />
       <div className="mt-6 flex justify-end">
         <Button
           loading={pending}
+          disabled={!dto.estimate.client}
           onClick={() =>
             mutate(
               () => sendVersionAction({ versionId: dto.version.id }),

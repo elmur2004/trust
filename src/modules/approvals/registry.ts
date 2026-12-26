@@ -23,6 +23,8 @@ export interface ApprovalHandler {
   permission: Action;
   /** Link to the subject (relative URL). */
   href: (req: ApprovalRequestRow) => string;
+  /** False when the subject cannot be edited and sent again: the inbox offers approve or reject only. */
+  returnable?: boolean;
   onApproved: (tx: Tx, ctx: Ctx, req: ApprovalRequestRow) => Promise<void>;
   /** REJECTED or RETURNED ("return for changes"); the comment is required. */
   onRejected: (tx: Tx, ctx: Ctx, req: ApprovalRequestRow, comment: string, returned: boolean) => Promise<void>;

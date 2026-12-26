@@ -18,6 +18,7 @@ export const zPhone = z
   });
 
 const zReason = z.string().trim().min(3).max(500);
+
 const zId = z.string().min(1).max(64);
 
 export const createUserInput = z
@@ -31,6 +32,16 @@ export const createUserInput = z
   .refine((v) => v.role !== "CLIENT" || !!v.clientId, { message: "CLIENT_REQUIRED", path: ["clientId"] })
   .refine((v) => v.role === "CLIENT" || !v.clientId, { message: "VALIDATION", path: ["clientId"] });
 export type CreateUserInput = z.output<typeof createUserInput>;
+
+export const updateUserInput = z.object({
+  userId: zId,
+  name: z.string().trim().min(2).max(80),
+  username: zUsername,
+  phone: zPhone,
+});
+export type UpdateUserInput = z.output<typeof updateUserInput>;
+
+export const clientSearchInput = z.object({ q: z.string().max(100) });
 
 export const changeRoleInput = z.object({ userId: zId, role: zRole, reason: zReason });
 export type ChangeRoleInput = z.output<typeof changeRoleInput>;

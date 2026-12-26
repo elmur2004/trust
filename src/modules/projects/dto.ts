@@ -1,9 +1,11 @@
 /** Staff/field project list item. No money here; costs live in finance/estimate DTOs behind their own actions. */
+import type { ProjectStatus } from "./status";
+
 export interface ProjectListItem {
   id: string;
   code: string;
   name: string;
-  status: "PLANNED" | "ACTIVE" | "ON_HOLD" | "HANDED_OVER" | "CLOSED";
+  status: ProjectStatus;
   address: string | null;
   clientName: string;
   regionName: string | null;

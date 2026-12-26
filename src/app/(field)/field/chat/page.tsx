@@ -1,17 +1,22 @@
 import { ChevronLeft } from "lucide-react";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
+import { z } from "zod";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Card } from "@/components/ui/skeleton";
 import { LIST } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import { myConversations } from "@/modules/chat/repo";
+import { titleFrom } from "@/lib/i18n/metadata";
 
-/** Field: the project chats this user belongs to, newest first. */
-export default async function FieldChatList() {
+export const generateMetadata = titleFrom("titles", "chats");
+
+/** Field: the project chats this user belongs to, newest first (`?project=` from a notification: that site's). */
+export default async function FieldChatList({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const ctx = await requirePermission("chat.internal", LIST);
   const t = await getTranslations("chat");
-  const convs = await myConversations(ctx);
+  const { project } = z.object({ project: z.string().max(64).optional() }).parse(await searchParams);
+  const convs = await myConversations(ctx, { projectId: project });
   return (
     <div className="space-y-4">
       <h1 className="font-display text-xl text-ink-900">{t("conversations")}</h1>
@@ -28,9 +33,9 @@ export default async function FieldChatList() {
                   <span className="block font-medium text-ink-900">
                     {c.project.name} · {c.kind === "CLIENT" ? t("client") : t("internal")}
                   </span>
-                  {c.last?.text || c.last?.card ? (
+                  {c.last?.text || c.last?.card || c.last?.file ? (
                     <span className="block truncate text-sm text-ink-500">
-                      {c.last.card ? t("systemCard") : c.last.text}
+                      {c.last.card ? t("systemCard") : c.last.file ? t("fileMessage") : c.last.text}
                     </span>
                   ) : null}
                 </span>

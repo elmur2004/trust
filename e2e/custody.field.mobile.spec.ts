@@ -35,6 +35,14 @@ test.describe("field custody @390px (phase 7)", () => {
     const row = page.getByRole("listitem").filter({ hasText: note }).filter({ hasNotText: "قيد الإرسال" });
     await expect(row).toBeVisible({ timeout: 20_000 });
     await expect(row.getByText("مستني مراجعة")).toBeVisible();
+
+    // ── a pending spend can be corrected
+    await row.getByRole("button", { name: "تعديل" }).click();
+    const edit = page.getByRole("dialog", { name: "تعديل المصروف" });
+    await edit.getByLabel("المبلغ").fill("80");
+    await edit.getByRole("button", { name: "حفظ التعديل" }).click();
+    await expect(edit).toBeHidden({ timeout: 20_000 });
+    await expect(row.getByText(/80/).first()).toBeVisible({ timeout: 20_000 });
     await row.getByRole("button", { name: "إلغاء المصروف" }).click();
     await row.getByRole("button", { name: "أيوه، الغيه" }).click();
     await expect(page.getByRole("listitem").filter({ hasText: note }).getByText("اتلغى")).toBeVisible({

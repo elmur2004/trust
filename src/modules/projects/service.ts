@@ -16,7 +16,9 @@ import { asDbDate, workDateOf } from "@/lib/time";
 import { advanceStageInTx, clientEvent } from "@/modules/crm/service";
 import { addPlanRevision, createPlanRow } from "@/modules/inventory/core";
 import { getSetting } from "@/modules/settings/service";
+import { syncClientMembership } from "./membership";
 import {
+  cancelProjectInput,
   createProjectInput,
   linkPlanInput,
   memberInput,
@@ -26,7 +28,7 @@ import {
   type CreateProjectInput,
   type UpdateProjectInput,
 } from "./schema";
-import { activationBlockers, canMove, MEMBER_ROLES_FOR_USER, STAGE_FOR, type ProjectStatus } from "./status";
+import { activationBlockers, canMove, MEMBER_ROLES_FOR_USER, STAGE_FOR, type ProjectStatus, isEnded } from "./status";
 
 const isUniqueViolation = (e: unknown) => (e as { code?: string })?.code === "P2002";
 
@@ -138,7 +140,10 @@ export async function createProject(ctx: Ctx, raw: CreateProjectInput) {
       async (tx) => {
         const v = i.fromVersionId ? await acceptedVersion(tx, i.fromVersionId) : null;
         if (v) {
-          const dup = await tx.project.findFirst({ where: { acceptedVersionId: v.id }, select: { code: true } });
+          const dup = await tx.project.findFirst({
+            where: { acceptedVersionId: v.id, status: { not: "CANCELLED" } },
+            select: { code: true },
+          });
           if (dup) throw Conflict("PROJECT_EXISTS", `المقايسة دي اتعمل منها مشروع قبل كده (${dup.code})`);
         }
         const clientId = v ? v.estimate.clientId : i.clientId!;
@@ -171,6 +176,7 @@ export async function createProject(ctx: Ctx, raw: CreateProjectInput) {
         });
         await tx.store.create({ data: { kind: "SITE", name: `مخزن ${name}`.slice(0, 200), projectId: p.id } });
         await ensureConversations(tx, p.id); // phase 7: the client chat and the internal chat
+        await syncClientMembership(tx, clientId);
         let planRows = 0;
         let milestones = 0;
         if (v) {
@@ -210,7 +216,7 @@ export async function updateProject(ctx: Ctx, raw: UpdateProjectInput) {
   const i = updateProjectInput.parse(raw);
   return db.$transaction(async (tx) => {
     const p = await lockProject(tx, i.projectId);
-    if (p.status === "CLOSED") throw Conflict("PROJECT_CLOSED", "المشروع مقفول");
+    if (isEnded(p.status)) throw Conflict("PROJECT_CLOSED", "المشروع مقفول");
     if (p.status !== "PLANNED" && i.lat === null)
       throw Validation("المشروع شغال؛ لازم يفضل له موقع على الخريطة", [{ message: "GEOFENCE_REQUIRED" }]);
     const before = await tx.project.findUniqueOrThrow({
@@ -257,7 +263,8 @@ export async function setProjectStatus(ctx: Ctx, raw: { projectId: string; to: P
   return db.$transaction(async (tx) => {
     const p = await lockProject(tx, i.projectId);
     if (p.status === i.to) return { projectId: p.id, status: p.status };
-    if (!canMove(p.status, i.to))
+    // cancelling has its own checks and needs a reason (cancelProject)
+    if (i.to === "CANCELLED" || !canMove(p.status, i.to))
       throw Conflict("STATUS_TRANSITION", "مينفعش تنقل المشروع للحالة دي من حالته الحالية", {
         from: p.status,
         to: i.to,
@@ -314,12 +321,100 @@ export async function setProjectStatus(ctx: Ctx, raw: { projectId: string; to: P
   });
 }
 
+/** Nothing of value may stay on a cancelled project: its estimate is free for another one from then on. */
+async function assertNothingOnIt(tx: Tx, projectId: string) {
+  const refuse = (code: string, message: string) => {
+    throw Conflict(code, message);
+  };
+  const ofStore = { store: { projectId } };
+  if (await tx.invoice.count({ where: { projectId, status: { not: "VOID" } } }))
+    refuse("PROJECT_HAS_INVOICES", "المشروع عليه فواتير؛ ألغيها الأول");
+  // even when the goods were moved on since: the supplier's bill for them belongs to this project
+  const delivered = await tx.stockMovement.count({
+    where: { ...ofStore, type: "RECEIPT", status: "POSTED", clientSupplied: false, reversedBy: { is: null } },
+  });
+  if (delivered) refuse("PROJECT_HAS_RECEIPTS", "المشروع استلم خامات من مورد؛ اعكس الاستلام الأول");
+  if (await tx.stockBalance.count({ where: { ...ofStore, onHand: { not: 0 } } }))
+    refuse("PROJECT_HAS_STOCK", "مخزن المشروع فيه خامات؛ حوّلها أو اعكس حركاتها الأول");
+  const waiting = await tx.stockMovement.count({
+    where: {
+      OR: [
+        { ...ofStore, status: "PENDING_APPROVAL" },
+        { ...ofStore, type: "TRANSFER_OUT", counterpartOf: { status: "PENDING_APPROVAL" } },
+      ],
+    },
+  });
+  if (waiting) refuse("PENDING_MOVEMENTS", "في حركات مخزن مستنية قرار؛ خلّصها الأول");
+  if (await tx.purchaseRequest.count({ where: { projectId, status: "PENDING" } }))
+    refuse("PENDING_PURCHASE_REQUEST", "في طلب شراء مستني قرار؛ خلّصه الأول");
+  if (await tx.custodyTransaction.count({ where: { projectId, type: "SPEND", status: "PENDING" } }))
+    refuse("PENDING_CUSTODY", "في مصاريف عهدة مستنية مراجعة؛ خلّصها الأول");
+  const cost = await tx.projectCostEntry.aggregate({ where: { projectId }, _sum: { amount: true } });
+  if (cost._sum.amount && !cost._sum.amount.isZero())
+    refuse("PROJECT_HAS_COST", "المشروع عليه تكاليف متسجلة؛ مينفعش يتلغي");
+}
+
+/**
+ * A PLANNED project made by mistake. It stays in the database (visible with the status filter) with the reason in the
+ * audit log; its uninvoiced milestones, open change orders and open tasks go with it, and its client and site engineers
+ * leave the team so it disappears from their screens. Creating a project never moved the client's stage, so nothing to undo.
+ */
+export async function cancelProject(ctx: Ctx, raw: { projectId: string; reason: string }) {
+  assertCan(ctx, "project.manage");
+  const i = cancelProjectInput.parse(raw);
+  return db.$transaction(async (tx) => {
+    // the lock order of a change-order decision and of stock: ChangeOrder → StockPlan rows (sorted) → Project
+    await tx.$queryRaw`SELECT "id" FROM "ChangeOrder" WHERE "projectId" = ${i.projectId} ORDER BY "id" FOR UPDATE`;
+    await tx.$queryRaw`SELECT "id" FROM "StockPlan" WHERE "projectId" = ${i.projectId} ORDER BY "materialId" FOR UPDATE`;
+    const p = await lockProject(tx, i.projectId);
+    if (!canMove(p.status, "CANCELLED"))
+      throw Conflict("STATUS_TRANSITION", "الإلغاء للمشروع اللي لسه ما بدأش بس", { from: p.status, to: "CANCELLED" });
+    await assertNothingOnIt(tx, p.id);
+    await tx.project.update({ where: { id: p.id }, data: { status: "CANCELLED" } });
+    const milestones = await tx.paymentMilestone.deleteMany({ where: { projectId: p.id, invoices: { none: {} } } });
+    const orders = await tx.changeOrder.updateMany({
+      where: { projectId: p.id, status: { in: ["DRAFT", "PENDING_CLIENT"] } },
+      data: { status: "CANCELLED" },
+    });
+    const tasks = await tx.task.updateMany({
+      where: { projectId: p.id, status: { notIn: ["DONE", "CANCELLED"] } },
+      data: { status: "CANCELLED" },
+    });
+    const gone = { projectId: p.id, role: { in: ["CLIENT", "SITE_ENGINEER"] as ("CLIENT" | "SITE_ENGINEER")[] } };
+    const members = await tx.projectMember.findMany({ where: gone, select: { userId: true, role: true } });
+    await tx.projectMember.deleteMany({ where: gone });
+    await clientEvent(tx, {
+      clientId: p.clientId,
+      type: "project",
+      body: `اتلغى المشروع ${p.code}: ${i.reason}`,
+      data: { projectId: p.id },
+      actorId: ctx.userId,
+    });
+    await audit(tx, {
+      actorId: ctx.userId,
+      action: "project.cancel",
+      entityType: "Project",
+      entityId: p.id,
+      before: { status: p.status },
+      after: {
+        status: "CANCELLED",
+        reason: i.reason,
+        milestonesRemoved: milestones.count,
+        changeOrdersCancelled: orders.count,
+        tasksCancelled: tasks.count,
+        membersRemoved: members,
+      },
+    });
+    return { projectId: p.id };
+  });
+}
+
 export async function addMember(ctx: Ctx, raw: { projectId: string; userId: string; role: string }) {
   assertCan(ctx, "project.members");
   const i = memberInput.parse(raw);
   return db.$transaction(async (tx) => {
     const p = await lockProject(tx, i.projectId);
-    if (p.status === "CLOSED") throw Conflict("PROJECT_CLOSED", "المشروع مقفول");
+    if (isEnded(p.status)) throw Conflict("PROJECT_CLOSED", "المشروع مقفول");
     const u = await tx.user.findUnique({ where: { id: i.userId }, select: { role: true, banned: true } });
     if (!u || u.banned) throw Validation("المستخدم موقوف أو مش موجود", [{ message: "INACTIVE_REFERENCE" }]);
     if (!(MEMBER_ROLES_FOR_USER[u.role] ?? []).includes(i.role))
@@ -383,8 +478,7 @@ export async function linkPlanFromVersion(ctx: Ctx, raw: { projectId: string; ve
       await tx.$queryRaw`SELECT "id" FROM "StockPlan" WHERE "projectId" = ${i.projectId} ORDER BY "materialId" FOR UPDATE`;
       const p = await lockProject(tx, i.projectId);
       if (p.acceptedVersionId) throw Conflict("PLAN_LINKED", "المشروع مربوط بمقايسة قبل كده");
-      if (p.status === "CLOSED" || p.status === "HANDED_OVER")
-        throw Conflict("PROJECT_CLOSED", "المشروع اتسلّم أو اتقفل");
+      if (isEnded(p.status) || p.status === "HANDED_OVER") throw Conflict("PROJECT_CLOSED", "المشروع اتسلّم أو اتقفل");
       if (v.estimate.clientId !== p.clientId) throw Validation("المقايسة لعميل تاني", [{ message: "CLIENT_MISMATCH" }]);
       await tx.project.update({ where: { id: p.id }, data: { acceptedVersionId: v.id, estimateId: v.estimate.id } });
       const planRows = await applyInitialPlan(tx, ctx.userId, p.id, v);

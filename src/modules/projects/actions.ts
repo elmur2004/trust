@@ -7,6 +7,7 @@ import * as contractors from "./contractors";
 import { catalogItemOptions } from "./work-repo";
 import {
   assignmentInput,
+  cancelProjectInput,
   changeOrderDecisionInput,
   changeOrderHeaderInput,
   changeOrderLineInput,
@@ -43,6 +44,13 @@ export const updateProjectAction = defineAction(updateProjectInput, async (ctx, 
 
 export const setProjectStatusAction = defineAction(setStatusInput, async (ctx, i) => {
   const r = await svc.setProjectStatus(ctx, i);
+  refresh(i.projectId);
+  revalidatePath("/clients", "layout");
+  return r;
+});
+
+export const cancelProjectAction = defineAction(cancelProjectInput, async (ctx, i) => {
+  const r = await svc.cancelProject(ctx, i);
   refresh(i.projectId);
   revalidatePath("/clients", "layout");
   return r;

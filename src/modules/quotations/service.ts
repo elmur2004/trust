@@ -77,7 +77,10 @@ async function lockQuotation(tx: Tx, id: string): Promise<QRow> {
 
 async function draftQuotation(tx: Tx, id: string, expectedRevision?: number) {
   const q = await lockQuotation(tx, id);
-  if (q.status !== "DRAFT") throw Locked("الكوتيشن اتبعت ومينفعش يتعدّل؛ اعمل نسخة جديدة", { status: q.status });
+  if (q.status !== "DRAFT")
+    throw Locked(q.status === "CANCELLED" ? "المسودة دي اتلغت" : "الكوتيشن اتبعت ومينفعش يتعدّل؛ اعمل نسخة جديدة", {
+      status: q.status,
+    });
   if (expectedRevision !== undefined && expectedRevision !== q.editRevision)
     throw Conflict("STALE", "حد تاني عدّل الكوتيشن، حدّث الصفحة");
   return q;
@@ -323,7 +326,8 @@ async function quotationHash(
     .digest("hex");
 }
 
-export async function sendQuotation(ctx: Ctx, quotationId: string, opts: { replacesId?: string | null } = {}) {
+/** A version made with "new version" replaces its original here, in the same transaction, if it is still only SENT. */
+export async function sendQuotation(ctx: Ctx, quotationId: string) {
   assertCan(ctx, "quotation.manage");
   return db.$transaction(async (tx) => {
     const q = await draftQuotation(tx, quotationId);
@@ -333,7 +337,10 @@ export async function sendQuotation(ctx: Ctx, quotationId: string, opts: { repla
       where: { id: q.clientId },
       select: { name: true, phone: true, address: true },
     });
-    const cur = await tx.quotation.findUniqueOrThrow({ where: { id: q.id }, select: { validUntil: true } });
+    const cur = await tx.quotation.findUniqueOrThrow({
+      where: { id: q.id },
+      select: { validUntil: true, versionOfId: true },
+    });
     const s = await getSettings(tx, ["quotation.validityDays"]);
     const today = todayCairo();
     const validUntil =
@@ -356,10 +363,12 @@ export async function sendQuotation(ctx: Ctx, quotationId: string, opts: { repla
         billToAddressSnapshot: bill.address,
       },
     });
-    // the quotation this one replaces (it was duplicated from it) closes as REJECTED, linked to the new one
-    if (opts.replacesId && opts.replacesId !== q.id) {
-      const old = await lockQuotation(tx, opts.replacesId);
-      if (old.clientId === q.clientId && old.status === "SENT")
+    // the sent quotation this one is a new version of closes as REJECTED, linked to the new one. One that was
+    // accepted, rejected, expired or replaced meanwhile is left as it is (the draft's screen says so).
+    let replaced = false;
+    if (cur.versionOfId) {
+      const old = await lockQuotation(tx, cur.versionOfId);
+      if (old.clientId === q.clientId && old.status === "SENT") {
         await tx.quotation.update({
           where: { id: old.id },
           data: {
@@ -370,6 +379,10 @@ export async function sendQuotation(ctx: Ctx, quotationId: string, opts: { repla
             replacedById: q.id,
           },
         });
+        // a visit's quotation: the visit now points at the version the client has
+        await tx.siteVisit.updateMany({ where: { quotationId: old.id }, data: { quotationId: q.id } });
+        replaced = true;
+      }
     }
     await audit(tx, {
       actorId: ctx.userId,
@@ -393,7 +406,7 @@ export async function sendQuotation(ctx: Ctx, quotationId: string, opts: { repla
       entityId: q.id,
       actorId: ctx.userId,
     });
-    return { status: "SENT" as const, contentHash };
+    return { status: "SENT" as const, contentHash, replaced };
   });
 }
 
@@ -448,15 +461,26 @@ export async function recordQuotationDecision(
   });
 }
 
-/** Revise a sent quotation: a new DRAFT copy; when the copy is sent, the old one closes as REJECTED (replaced). */
+/**
+ * "New version": a new DRAFT copy. Copied from a SENT quotation it remembers its original (`versionOfId`), so sending
+ * it replaces the original however long after and from wherever it is opened; asked twice, the same draft comes back.
+ */
 export async function duplicateQuotation(ctx: Ctx, quotationId: string) {
   assertCan(ctx, "quotation.manage");
   return db.$transaction(async (tx) => {
-    const src = await tx.quotation.findUnique({
+    await lockQuotation(tx, quotationId);
+    const src = await tx.quotation.findUniqueOrThrow({
       where: { id: quotationId },
       include: { lines: { orderBy: { sortOrder: "asc" } } },
     });
-    if (!src) throw NotFound("الكوتيشن");
+    const versionOfId = src.status === "SENT" ? src.id : null;
+    if (versionOfId) {
+      const open = await tx.quotation.findFirst({
+        where: { versionOfId, status: "DRAFT" },
+        select: { id: true, number: true },
+      });
+      if (open) return { quotationId: open.id, number: open.number, replaces: versionOfId };
+    }
     const s = await getSettings(tx, ["quotation.validityDays"]);
     const q = await tx.quotation.create({
       data: {
@@ -465,6 +489,7 @@ export async function duplicateQuotation(ctx: Ctx, quotationId: string) {
         validUntil: asDbDate(addDays(todayCairo(), s["quotation.validityDays"])),
         terms: src.terms,
         createdById: ctx.userId,
+        versionOfId,
       },
     });
     for (const l of src.lines)
@@ -492,7 +517,36 @@ export async function duplicateQuotation(ctx: Ctx, quotationId: string) {
     const year = workDateOf(new Date()).slice(0, 4);
     const number = await nextNumber(tx, `QUOTATION-${year}`, `QUO-${year}-`);
     await tx.quotation.update({ where: { id: q.id }, data: { number } });
-    return { quotationId: q.id, number, replaces: src.status === "SENT" ? src.id : null };
+    return { quotationId: q.id, number, replaces: versionOfId };
+  });
+}
+
+/**
+ * A draft made by mistake: CANCELLED, never deleted (its number stays used). It was never sent, so no invoice and no
+ * fee hang on it: the visit it was made from is free to get another quotation.
+ */
+export async function discardQuotation(ctx: Ctx, quotationId: string) {
+  assertCan(ctx, "quotation.manage");
+  return db.$transaction(async (tx) => {
+    const q = await draftQuotation(tx, quotationId);
+    await tx.quotation.update({ where: { id: q.id }, data: { status: "CANCELLED" } });
+    const visit = await tx.siteVisit.findUnique({ where: { quotationId: q.id }, select: { id: true } });
+    if (visit) await tx.siteVisit.update({ where: { id: visit.id }, data: { quotationId: null } });
+    await audit(tx, {
+      actorId: ctx.userId,
+      action: "quotation.discard",
+      entityType: "Quotation",
+      entityId: q.id,
+      after: { status: "CANCELLED", freedVisitId: visit?.id ?? null },
+    });
+    await clientEvent(tx, {
+      clientId: q.clientId,
+      type: "quotation_cancelled",
+      body: q.number,
+      data: { quotationId: q.id },
+      actorId: ctx.userId,
+    });
+    return { status: "CANCELLED" as const };
   });
 }
 

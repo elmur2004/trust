@@ -1,3 +1,4 @@
+import { ExportButton } from "@/components/shells/export-button";
 import { z } from "zod";
 import { can, LIST } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
@@ -11,6 +12,10 @@ import {
 } from "@/modules/inventory/repo";
 import { projectFor } from "@/modules/projects/cached";
 import { transferTargets } from "@/modules/projects/repo";
+import { isEnded } from "@/modules/projects/status";
+import { titleFrom } from "@/lib/i18n/metadata";
+
+export const generateMetadata = titleFrom("titles", "projectStore");
 
 const filter = z.object({
   filter: z.enum(["all", "attention", "over", "notReceived", "low"]).optional().catch(undefined),
@@ -34,6 +39,7 @@ export default async function ProjectStorePage({
     adjust: can(ctx, "stock.adjust"),
     transfer: can(ctx, "stock.transfer"),
     request: can(ctx, "purchase.request", { projectId: id }),
+    approve: can(ctx, "purchase.approve"),
     money: can(ctx, "finance.view"),
   };
   const [all, history, incoming, requests, parties, targets] = await Promise.all([
@@ -57,20 +63,34 @@ export default async function ProjectStorePage({
             ? r.inPlan && r.received === "0.000"
             : true,
   );
-  const closed = p.status === "CLOSED";
+  const closed = isEnded(p.status);
   return (
-    <StoreTab
-      projectId={id}
-      filter={effective}
-      rows={rows}
-      totalRows={all.length}
-      history={history}
-      pageNo={f.page}
-      incoming={incoming}
-      requests={requests}
-      parties={parties}
-      targets={targets}
-      can={closed ? { move: false, adjust: false, transfer: false, request: false, money: flags.money } : flags}
-    />
+    <>
+      <div className="mb-4 flex flex-wrap justify-end gap-2">
+        <ExportButton kind="store-stock" params={{ projectId: id, filter: effective }} />
+        <ExportButton kind="store-movements" params={{ projectId: id, material: f.material }} />
+      </div>
+      <StoreTab
+        projectId={id}
+        filter={effective}
+        rows={rows}
+        totalRows={all.length}
+        material={
+          f.material ? { id: f.material, name: all.find((r) => r.materialId === f.material)?.name ?? "" } : null
+        }
+        history={history}
+        pageNo={f.page}
+        incoming={incoming}
+        requests={requests}
+        parties={parties}
+        targets={targets}
+        handedOver={p.status === "HANDED_OVER"}
+        can={
+          closed
+            ? { move: false, adjust: false, transfer: false, request: false, approve: false, money: flags.money }
+            : flags
+        }
+      />
+    </>
   );
 }

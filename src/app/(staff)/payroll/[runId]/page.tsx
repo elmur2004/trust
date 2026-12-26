@@ -7,11 +7,20 @@ import { StatusChip } from "@/components/trust/status-chip";
 import { Card } from "@/components/ui/skeleton";
 import { can } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
-import { cairoDmy, cairoHm } from "@/lib/time";
+import { cairoDmy, cairoHm, dmy } from "@/lib/time";
 import { Comments, Disputes, PayslipList, RUN_TONE, RunActions, RunSteps } from "@/modules/payroll/components/run";
 import { runDetail } from "@/modules/payroll/repo";
+import { titleFrom } from "@/lib/i18n/metadata";
 
-export default async function PayrollRunPage({ params }: { params: Promise<{ runId: string }> }) {
+export const generateMetadata = titleFrom("titles", "payrollRun");
+
+export default async function PayrollRunPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ runId: string }>;
+  searchParams: Promise<{ tab?: string }>;
+}) {
   const ctx = await requirePermission("payroll.view");
   const { runId } = await params;
   const d = await runDetail(ctx, runId);
@@ -20,6 +29,12 @@ export default async function PayrollRunPage({ params }: { params: Promise<{ run
   const frozen = ["OWNER_APPROVED", "DISPUTE_WINDOW", "LOCKED", "PAID"].includes(r.status);
   const locked = r.status === "LOCKED" || r.status === "PAID";
   const exportable = frozen;
+  // a dispute notification opens here: the disputes come first
+  const disputesFirst = (await searchParams).tab === "disputes";
+  const disputes =
+    frozen || d.disputes.length ? (
+      <Disputes runId={r.id} disputes={d.disputes} canResolve={can(ctx, "payroll.prepare")} locked={locked} />
+    ) : null;
   const canComment =
     !locked && (can(ctx, "payroll.prepare") || can(ctx, "payroll.reviewManager") || can(ctx, "payroll.approveOwner"));
   return (
@@ -30,6 +45,9 @@ export default async function PayrollRunPage({ params }: { params: Promise<{ run
           <>
             {t("employees", { n: d.payslips.length })} · {t("policyVersion", { n: r.policyVersion })}
             {r.revision ? ` · ${t("revision", { n: r.revision })}` : ""}
+            {r.payoutDate
+              ? ` · ${t(r.status === "PAID" ? "payoutDone" : "payoutPlanned", { date: dmy(r.payoutDate) })}`
+              : ""}
           </>
         }
         actions={<StatusChip tone={RUN_TONE[r.status] ?? "neutral"}>{t(`statuses.${r.status}`)}</StatusChip>}
@@ -38,6 +56,7 @@ export default async function PayrollRunPage({ params }: { params: Promise<{ run
         <RunSteps status={r.status} />
         <RunActions
           run={r}
+          deletable={d.deletable}
           can={{
             prepare: can(ctx, "payroll.prepare"),
             manager: can(ctx, "payroll.reviewManager"),
@@ -73,10 +92,9 @@ export default async function PayrollRunPage({ params }: { params: Promise<{ run
           · {t("frozenNote")}
         </p>
       ) : null}
+      {disputesFirst ? disputes : null}
       <PayslipList runId={r.id} payslips={d.payslips} />
-      {frozen || d.disputes.length ? (
-        <Disputes disputes={d.disputes} canResolve={can(ctx, "payroll.prepare")} locked={locked} />
-      ) : null}
+      {disputesFirst ? null : disputes}
       <Comments
         runId={r.id}
         comments={d.comments}
@@ -91,6 +109,7 @@ export default async function PayrollRunPage({ params }: { params: Promise<{ run
           <div className="flex flex-wrap gap-2">
             {(
               [
+                ["summary", t("exportSummary")],
                 ["bank", t("exportBank")],
                 ["cash", t("exportCash")],
                 ["journal", t("exportJournal")],
@@ -101,7 +120,7 @@ export default async function PayrollRunPage({ params }: { params: Promise<{ run
                 href={`/api/payroll/${r.id}/export/${k}`}
                 className="inline-flex min-h-11 items-center gap-2 rounded-control border border-ink-200 bg-surface px-4 text-sm text-ink-900 hover:bg-ink-100"
               >
-                {k === "journal" ? (
+                {k === "journal" || k === "summary" ? (
                   <FileSpreadsheet aria-hidden className="size-4" />
                 ) : (
                   <Download aria-hidden className="size-4" />

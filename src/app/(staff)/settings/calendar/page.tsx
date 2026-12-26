@@ -5,6 +5,9 @@ import { PageHeader } from "@/components/trust/page-header";
 import { requirePermission } from "@/lib/auth/session";
 import { calendar } from "@/modules/settings/calendar";
 import { CalendarEditor } from "@/modules/settings/components/calendar-editor";
+import { titleFrom } from "@/lib/i18n/metadata";
+
+export const generateMetadata = titleFrom("titles", "calendar");
 
 export default async function CalendarPage() {
   const ctx = await requirePermission("settings.manage");

@@ -1,8 +1,9 @@
 "use client";
-import { Trash2 } from "lucide-react";
+import { Ban, MessageCircle, Trash2, Wallet } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
+import { useState } from "react";
 import { toast } from "sonner";
 import { todayCairo } from "@/lib/time";
 import { useConfirm } from "@/components/trust/confirm";
@@ -21,7 +22,16 @@ import { DateInput } from "@/components/ui/date-input";
 import { Field, Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/skeleton";
 import { useActionRunner } from "@/lib/actions/use-action";
-import { deleteDraftInvoiceAction, issueInvoiceAction } from "../actions";
+import {
+  applyCreditAction,
+  deleteDraftInvoiceAction,
+  issueInvoiceAction,
+  requestPaymentAction,
+  voidInvoiceAction,
+} from "../actions";
+import { ReasonDialog } from "./payments";
+import { ReinvoiceButton } from "./reinvoice";
+import { ReceiptLink } from "./receipt";
 import type { InvoiceDto } from "../repo";
 
 const TONE = { DRAFT: "neutral", ISSUED: "warning", PARTIALLY_PAID: "info", PAID: "success", VOID: "danger" } as const;
@@ -143,8 +153,15 @@ export function InvoiceDetail({ inv, canManage }: { inv: InvoiceDto; canManage: 
   const router = useRouter();
   const { run, pending, error } = useActionRunner();
   const [ask, confirmDialog] = useConfirm();
+  const tp = useTranslations("payments");
+  const ti = useTranslations("invoiceExtra");
+  const [voiding, setVoiding] = useState(false);
   const today = todayCairo();
   const overdue = isOverdue(inv);
+  const open = inv.status === "ISSUED" || inv.status === "PARTIALLY_PAID";
+  const issued = inv.status !== "DRAFT" && inv.status !== "VOID";
+  // the same rules as the service: nothing paid on it and no lock showing it
+  const voidable = canManage && issued && inv.paidAmount === "0.00" && !inv.locksPortal;
   return (
     <>
       <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
@@ -176,6 +193,12 @@ export function InvoiceDetail({ inv, canManage }: { inv: InvoiceDto; canManage: 
         </div>
         <div className="flex items-center gap-2">
           <PdfButton url={`/api/pdf/invoice/${inv.id}`} label={t("pdf")} />
+          {canManage && inv.canReinvoice && inv.quotation ? <ReinvoiceButton quotationId={inv.quotation.id} /> : null}
+          {voidable ? (
+            <MoreMenu
+              items={[{ label: ti("void"), icon: <Ban aria-hidden />, danger: true, onSelect: () => setVoiding(true) }]}
+            />
+          ) : null}
           {inv.status === "DRAFT" && canManage ? (
             <MoreMenu
               items={[
@@ -201,37 +224,84 @@ export function InvoiceDetail({ inv, canManage }: { inv: InvoiceDto; canManage: 
             />
           ) : null}
           {confirmDialog}
+          {voiding ? (
+            <ReasonDialog
+              title={ti("void")}
+              label={ti("voidReason")}
+              done={ti("voided")}
+              onClose={() => setVoiding(false)}
+              onSubmit={(reason) => voidInvoiceAction({ invoiceId: inv.id, reason })}
+            />
+          ) : null}
         </div>
       </header>
+      {inv.status === "VOID" && inv.voidReason ? (
+        <p role="note" className="mb-4 rounded-card bg-surface p-4 text-sm text-danger-600 shadow-card">
+          {ti("voidReason")}: {inv.voidReason}
+        </p>
+      ) : null}
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_20rem] xl:gap-6">
-        <Card className="overflow-clip p-0 md:p-0">
-          <Table stack caption={t("lines")}>
-            <THead>
-              <tr>
-                <Th>{t("description")}</Th>
-                <Th numeric>{t("qty")}</Th>
-                <Th numeric>{t("unitPrice")}</Th>
-                <Th numeric>{t("total")}</Th>
-              </tr>
-            </THead>
-            <TBody>
-              {inv.lines.map((l) => (
-                <Tr key={l.id}>
-                  <Td lead>{l.description}</Td>
-                  <Td numeric label={t("qty")}>
-                    <QtyText value={l.qty} />
-                  </Td>
-                  <Td numeric label={t("unitPrice")}>
-                    <MoneyText value={l.unitPrice} currency={false} />
-                  </Td>
-                  <Td numeric label={t("total")}>
-                    <MoneyText value={l.lineTotal} />
-                  </Td>
-                </Tr>
-              ))}
-            </TBody>
-          </Table>
-        </Card>
+        <div className="min-w-0 space-y-4">
+          <Card className="overflow-clip p-0 md:p-0">
+            <Table stack caption={t("lines")}>
+              <THead>
+                <tr>
+                  <Th>{t("description")}</Th>
+                  <Th numeric>{t("qty")}</Th>
+                  <Th numeric>{t("unitPrice")}</Th>
+                  <Th numeric>{t("total")}</Th>
+                </tr>
+              </THead>
+              <TBody>
+                {inv.lines.map((l) => (
+                  <Tr key={l.id}>
+                    <Td lead>{l.description}</Td>
+                    <Td numeric label={t("qty")}>
+                      <QtyText value={l.qty} />
+                    </Td>
+                    <Td numeric label={t("unitPrice")}>
+                      <MoneyText value={l.unitPrice} currency={false} />
+                    </Td>
+                    <Td numeric label={t("total")}>
+                      <MoneyText value={l.lineTotal} />
+                    </Td>
+                  </Tr>
+                ))}
+              </TBody>
+            </Table>
+          </Card>
+          {inv.status === "DRAFT" ? null : (
+            <Card className="space-y-2">
+              <h2 className="font-display text-lg text-ink-900">{t("payments")}</h2>
+              {inv.payments.length === 0 ? <p className="text-sm text-ink-500">{t("noPayments")}</p> : null}
+              <ul className="divide-y divide-ink-100">
+                {inv.payments.map((p) => (
+                  <li key={p.id} className="flex flex-wrap items-center gap-3 py-2">
+                    <div className="min-w-0 flex-1 text-sm">
+                      <p className="text-ink-900">
+                        <DateText value={p.receivedAt} /> · {tp(`methods.${p.method}`)}
+                        {p.reference ? (
+                          <>
+                            {" · "}
+                            <bdi dir="ltr">{p.reference}</bdi>
+                          </>
+                        ) : null}
+                      </p>
+                      {p.voided ? (
+                        <p className="text-xs text-danger-600">
+                          {tp("voided")}
+                          {p.voidReason ? ` — ${p.voidReason}` : ""}
+                        </p>
+                      ) : null}
+                    </div>
+                    {p.receipt ? <ReceiptLink receipt={p.receipt} /> : null}
+                    <MoneyText value={p.amount} className={p.voided ? "line-through opacity-60" : ""} />
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
+        </div>
         <aside className="space-y-4">
           <HeroKpiCard
             label={t("total")}
@@ -244,6 +314,69 @@ export function InvoiceDetail({ inv, canManage }: { inv: InvoiceDto; canManage: 
               ) : undefined
             }
           />
+          {inv.status === "DRAFT" || inv.status === "VOID" ? null : (
+            <Card className="space-y-2 text-sm">
+              <p className="flex flex-wrap justify-between gap-2">
+                <span className="text-ink-700">{t("paid")}</span>
+                <MoneyText value={inv.paidAmount} />
+              </p>
+              <p className="flex flex-wrap justify-between gap-2 font-medium text-ink-900">
+                <span>{t("open")}</span>
+                <MoneyText value={inv.open} />
+              </p>
+              {inv.dueDate ? (
+                <p className={`flex flex-wrap justify-between gap-2 ${overdue ? "text-danger-600" : "text-ink-500"}`}>
+                  <span>{t("dueDate")}</span>
+                  <DateText value={inv.dueDate} />
+                </p>
+              ) : null}
+              {canManage && open && inv.credit !== "0.00" ? (
+                <div className="space-y-2 border-t border-ink-200 pt-2">
+                  <p className="text-ink-700">
+                    {t("clientCredit")} <MoneyText value={inv.credit} />
+                  </p>
+                  <Button
+                    size="sm"
+                    className="w-full"
+                    disabled={pending}
+                    onClick={() =>
+                      run(
+                        () => applyCreditAction({ invoiceId: inv.id }),
+                        () => (toast.success(tp("allocatedDone")), router.refresh()),
+                      )
+                    }
+                  >
+                    <Wallet aria-hidden />
+                    {t("useCredit")}
+                  </Button>
+                </div>
+              ) : null}
+              {canManage && inv.canRequest ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="w-full"
+                  disabled={pending}
+                  onClick={() =>
+                    run(
+                      () => requestPaymentAction({ invoiceId: inv.id }),
+                      () => (toast.success(t("requestSent")), router.refresh()),
+                    )
+                  }
+                >
+                  <MessageCircle aria-hidden />
+                  {t("requestPayment")}
+                </Button>
+              ) : null}
+              {canManage && open && inv.project && inv.requestedToday ? (
+                <p className="text-ink-500">{t("requestedToday")}</p>
+              ) : null}
+              {canManage && open && inv.portalClosed ? <p className="text-ink-500">{t("portalClosed")}</p> : null}
+              {canManage && !voidable ? (
+                <p className="text-xs text-ink-500">{inv.locksPortal ? t("voidLocked") : t("voidPaid")}</p>
+              ) : null}
+            </Card>
+          )}
           {inv.status === "DRAFT" && canManage ? (
             <Card>
               <form
@@ -281,11 +414,6 @@ export function InvoiceDetail({ inv, canManage }: { inv: InvoiceDto; canManage: 
               <p className="text-ink-500">{t("billTo")}</p>
               <p className="font-medium text-ink-900">{inv.billTo.name}</p>
               {inv.billTo.phone ? <bdi dir="ltr">{inv.billTo.phone}</bdi> : null}
-              {inv.dueDate ? (
-                <p className={`mt-2 tabular ${overdue ? "text-danger-600" : "text-ink-500"}`}>
-                  {t("dueDate")}: <DateText value={inv.dueDate} />
-                </p>
-              ) : null}
             </Card>
           ) : null}
         </aside>

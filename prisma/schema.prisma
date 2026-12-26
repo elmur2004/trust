@@ -82,6 +82,7 @@ enum QuotationStatus {
   REJECTED
   EXPIRED
   INVOICED
+  CANCELLED // a draft made by mistake, discarded before it was ever sent (its number stays taken)
 }
 
 enum EstimateKind {
@@ -130,6 +131,7 @@ enum ProjectStatus {
   ON_HOLD
   HANDED_OVER
   CLOSED
+  CANCELLED // a project created by mistake, cancelled before it started (its estimate can start another one)
 }
 
 enum ProjectMemberRole {
@@ -432,6 +434,10 @@ model User {
   custodySettlements CustodySettlement[] @relation("SettlementCreator")
   voidedPayments     ClientPayment[]     @relation("PaymentVoider")
   voidedInvoices     Invoice[]           @relation("InvoiceVoider")
+  placedLocks        PortalLock[]        @relation("PortalLocker")
+  lockOverrides      PortalLock[]        @relation("PortalLockOverrider")
+  releasedLocks      PortalLock[]        @relation("PortalLockReleaser")
+  closedSuggestions  LockSuggestion[]    @relation("SuggestionCloser")
 
   @@map("user")
 }
@@ -529,11 +535,11 @@ model AuditLog {
   after      Json?
   ip         String?
   at         DateTime @default(now()) @db.Timestamptz(6)
+  // trigger (raw SQL): audit_log_append_only — UPDATE and DELETE raise; production app role has no UPDATE/DELETE
 
   @@index([entityType, entityId])
   @@index([actorId, at])
   @@index([at])
-  // trigger (raw SQL): audit_log_append_only — UPDATE and DELETE raise; production app role has no UPDATE/DELETE
 }
 
 model Device {
@@ -585,10 +591,10 @@ model Notification {
   readAt    DateTime? @db.Timestamptz(6)
   pushedAt  DateTime? @db.Timestamptz(6)
   createdAt DateTime  @default(now()) @db.Timestamptz(6)
+  // partial indexes (raw SQL): notification_unpushed (createdAt WHERE pushedAt IS NULL), notification_read_at
 
   @@index([userId, readAt])
   @@index([userId, createdAt])
-  // partial indexes (raw SQL): notification_unpushed (createdAt WHERE pushedAt IS NULL), notification_read_at
 }
 
 model NotificationPreference {
@@ -616,9 +622,9 @@ model Holiday {
   id   String   @id @default(cuid())
   date DateTime @db.Date
   name String
+  // trigger (raw SQL): holiday_payroll_lock — no insert/update/delete inside an owner-approved payroll month
 
   @@unique([date])
-  // trigger (raw SQL): holiday_payroll_lock — no insert/update/delete inside an owner-approved payroll month
 }
 
 model Employee {
@@ -646,6 +652,7 @@ model Employee {
   exceptions         AttendanceException[]
   overtimeRequests   OvertimeRequest[]
   leaveRecords       LeaveRecord[]
+  manualAttendance   ManualAttendance[]
   payslips           Payslip[]
   custodyAccount     CustodyAccount?
   fingerprintRows    FingerprintRow[]
@@ -654,18 +661,22 @@ model Employee {
 }
 
 model SalaryHistory {
-  id            String   @id @default(cuid())
+  id            String    @id @default(cuid())
   employeeId    String
-  employee      Employee @relation(fields: [employeeId], references: [id])
-  baseSalary    Decimal  @db.Decimal(14, 2)
-  allowances    Decimal  @default(0) @db.Decimal(14, 2)
-  effectiveFrom DateTime @db.Date
+  employee      Employee  @relation(fields: [employeeId], references: [id])
+  baseSalary    Decimal   @db.Decimal(14, 2)
+  allowances    Decimal   @default(0) @db.Decimal(14, 2)
+  effectiveFrom DateTime  @db.Date
   note          String?
   createdById   String?
-  createdAt     DateTime @default(now()) @db.Timestamptz(6)
+  createdAt     DateTime  @default(now()) @db.Timestamptz(6)
+  voidedAt      DateTime? @db.Timestamptz(6) // a row typed by mistake: set once with voidReason/voidedById, then ignored
+  voidReason    String?
+  voidedById    String?
 
-  // CHECK base > 0, allowances >= 0; insert-only; never effective inside a payroll period from owner approval on
-  @@unique([employeeId, effectiveFrom])
+  // CHECK base > 0, allowances >= 0; insert-only except the void columns; neither a new row nor a void may change a
+  // payslip the owner already approved. Partial unique (raw SQL): one live row per employee and date
+  @@index([employeeId, effectiveFrom])
 }
 
 // ───────────────────────────── Catalog & pricing ─────────────────────────────
@@ -957,6 +968,7 @@ model Client {
   projects     Project[]
   invoices     Invoice[]
   payments     ClientPayment[]
+  files        MediaAsset[]
 
   @@index([stage])
   @@index([phone])
@@ -1064,6 +1076,9 @@ model Quotation {
   replacedById          String? // the later quotation that replaced this one
   replacedBy            Quotation?      @relation("QuotationReplaced", fields: [replacedById], references: [id], onDelete: Restrict)
   replaces              Quotation[]     @relation("QuotationReplaced")
+  versionOfId           String? // on a new version: the sent quotation it takes the place of when it is sent
+  versionOf             Quotation?      @relation("QuotationNewVersion", fields: [versionOfId], references: [id], onDelete: Restrict)
+  newVersions           Quotation[]     @relation("QuotationNewVersion")
   pdfAssetId            String?
   createdById           String?
   createdAt             DateTime        @default(now()) @db.Timestamptz(6)
@@ -1074,10 +1089,12 @@ model Quotation {
   visit    SiteVisit?      @relation("VisitQuotation")
 
   // trigger (raw SQL): inserted as DRAFT; after SENT only status (forward), decision columns (once), pdfAssetId and
-  // replacedById change; never deleted. Lines change only while the quotation is DRAFT.
+  // replacedById change; never deleted (a draft made by mistake becomes CANCELLED). Lines change only while the
+  // quotation is DRAFT.
   @@index([clientId])
   @@index([status, validUntil])
   @@index([replacedById])
+  @@index([versionOfId])
 }
 
 model QuotationLine {
@@ -1133,7 +1150,8 @@ model EstimateVersion {
   supervisionPct          Decimal                  @db.Decimal(6, 3)
   supervisionAmount       Decimal                  @default(0) @db.Decimal(14, 2)
   discountAmount          Decimal                  @default(0) @db.Decimal(14, 2)
-  discountReason          String?
+  discountReason          String? // internal; printed for the client only when discountReasonOnPdf
+  discountReasonOnPdf     Boolean                  @default(false)
   taxPct                  Decimal                  @default(0) @db.Decimal(6, 3) // 0–100 (CHECK)
   taxAmount               Decimal                  @default(0) @db.Decimal(14, 2)
   grandTotal              Decimal                  @default(0) @db.Decimal(14, 2)
@@ -1150,6 +1168,7 @@ model EstimateVersion {
   decidedById             String? // who recorded (staff) or made (portal client) the decision
   decisionEvidenceAssetId String? // signed paper / screenshot (MediaAsset)
   decisionEvidence        MediaAsset?              @relation("EstimateDecisionEvidence", fields: [decisionEvidenceAssetId], references: [id], onDelete: Restrict)
+  decisionNote            String? // what the client said when accepting (a rejection keeps it in rejectedReason)
   editRevision            Int                      @default(0) // optimistic concurrency for the editor (409 on mismatch)
   // document snapshot written in the send UPDATE (the estimate/client rows may change later; a sent PDF never does)
   titleSnapshot           String?
@@ -1192,6 +1211,7 @@ model EstimateSection {
   sortOrder  Int             @default(0)
   subtotal   Decimal         @default(0) @db.Decimal(14, 2)
   lines      EstimateLine[]
+  media      MediaAsset[]
 
   @@index([versionId])
 }
@@ -1323,7 +1343,7 @@ model Project {
   conversations         Conversation[]
   media                 MediaAsset[]
 
-  // partial unique index (raw SQL): one project per accepted version (also serves FK lookups)
+  // partial unique index (raw SQL): one project per accepted version, cancelled ones aside (also serves FK lookups)
   @@index([status])
   @@index([clientId])
   @@index([estimateId])
@@ -1499,18 +1519,21 @@ model StockMovement {
   reversedBy            StockMovement?   @relation("StockReversal")
   purchaseRequestId     String?
   purchaseRequest       PurchaseRequest? @relation(fields: [purchaseRequestId], references: [id], onDelete: Restrict)
+  // unused: a bill arrives after the receipt is posted and a posted row never changes; see billLines
   purchaseInvoiceId     String?
   purchaseInvoice       PurchaseInvoice? @relation(fields: [purchaseInvoiceId], references: [id])
   reason                String?
-  signatureAssetId      String?
+  signatureAssetId      String? // in-app signature of whoever received the goods (MediaAsset SIGNATURE)
+  signatureAsset        MediaAsset?      @relation("MovementSignature", fields: [signatureAssetId], references: [id], onDelete: Restrict)
   clientMutationId      String?          @unique
   occurredAt            DateTime         @db.Timestamptz(6) // capturedAt on device
   postedAt              DateTime?        @db.Timestamptz(6) // CHECK: set ⇔ status = POSTED
   createdById           String
   createdAt             DateTime         @default(now()) @db.Timestamptz(6)
 
-  variance VarianceRequest?
-  media    MediaAsset[]
+  variance  VarianceRequest?
+  media     MediaAsset[] // photo of the goods, the delivery note or the damage
+  billLines PurchaseInvoiceLine[]
 
   // triggers (raw SQL): a POSTED or REJECTED movement cannot be updated or deleted — correct with a REVERSAL;
   // a REVERSAL must match a POSTED movement (store, material, qtyBase); a TRANSFER_IN's counterpart must be a
@@ -1526,6 +1549,7 @@ model StockMovement {
   @@index([purchaseInvoiceId])
   @@index([unitId])
   @@index([purchaseRequestId])
+  @@index([signatureAssetId])
 }
 
 model VarianceRequest {
@@ -1581,19 +1605,57 @@ model PurchaseRequestLine {
   @@index([unitId])
 }
 
+/// A supplier's bill (فاتورة مورد). Its lines say what receipts really cost; it is voided, never edited or deleted.
 model PurchaseInvoice {
-  id          String          @id @default(cuid())
-  supplierId  String
-  supplier    Supplier        @relation(fields: [supplierId], references: [id])
-  number      String?
-  date        DateTime        @db.Date
-  total       Decimal         @db.Decimal(14, 2)
-  assetId     String?
-  createdById String?
-  createdAt   DateTime        @default(now()) @db.Timestamptz(6)
-  movements   StockMovement[]
+  id               String              @id @default(cuid())
+  supplierId       String
+  supplier         Supplier            @relation(fields: [supplierId], references: [id])
+  number           String? // the supplier's own number, as printed
+  date             DateTime            @db.Date
+  total            Decimal             @db.Decimal(14, 2) // as printed (CHECK > 0); Σ lines never exceeds it
+  note             String?
+  assetId          String? // scan or photo of the paper
+  asset            MediaAsset?         @relation("PurchaseInvoiceScan", fields: [assetId], references: [id], onDelete: Restrict)
+  clientMutationId String?             @unique // a double click records the bill once
+  recordedXid      Unsupported("xid8") @default(dbgenerated("pg_current_xact_id()")) // set by trigger: its lines come in the same transaction
+  voidedAt         DateTime?           @db.Timestamptz(6) // set once with voidReason/voidedById; its cost entries are reversed
+  voidReason       String?
+  voidedById       String?
+  createdById      String?
+  createdAt        DateTime            @default(now()) @db.Timestamptz(6)
 
-  @@index([supplierId])
+  movements StockMovement[]
+  lines     PurchaseInvoiceLine[]
+
+  // partial unique (raw SQL): one live bill per supplier and number
+  @@index([supplierId, date])
+  @@index([date])
+  @@index([assetId])
+}
+
+/// What one receipt cost according to the supplier's bill. The receipt itself is posted and never changes: the
+/// difference goes to the project as a cost entry (source PURCHASE_INVOICE, sourceId = this line) and the part of it
+/// that is still in the store moves the store's value.
+model PurchaseInvoiceLine {
+  id              String          @id @default(cuid())
+  invoiceId       String
+  invoice         PurchaseInvoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  movementId      String
+  movement        StockMovement   @relation(fields: [movementId], references: [id], onDelete: Restrict)
+  amount          Decimal         @db.Decimal(14, 2) // billed for this receipt (CHECK >= 0)
+  costBefore      Decimal         @db.Decimal(14, 2) // what the receipt was posted at (0 when it had no cost)
+  returnedQty     Decimal         @default(0) @db.Decimal(14, 3) // base units the supplier had taken back by the bill's day
+  returnedCost    Decimal         @default(0) @db.Decimal(14, 2) // what that already took off the site's cost
+  adjustment      Decimal         @db.Decimal(14, 2) // CHECK = amount − (costBefore − returnedCost)
+  stockValueDelta Decimal         @default(0) @db.Decimal(14, 2) // what the bill did to the store's value
+  voidedAt        DateTime?       @db.Timestamptz(6) // with its bill
+  voidValueDelta  Decimal?        @db.Decimal(14, 2) // what voiding took back from the store's value
+  createdAt       DateTime        @default(now()) @db.Timestamptz(6)
+
+  // triggers (raw SQL): only a POSTED receipt of the bill's supplier, not reversed; insert-only except the void
+  // columns; a receipt with a live line cannot be reversed. Partial unique: one live line per receipt
+  @@index([invoiceId])
+  @@index([movementId])
 }
 
 // ───────────────────────────── Contractors on site & project cost ─────────────────────────────
@@ -1652,6 +1714,7 @@ model ContractorPayment {
   paidAt           DateTime      @db.Timestamptz(6)
   note             String?
   receiptAssetId   String?
+  receiptAsset     MediaAsset?   @relation("ContractorPaymentReceipt", fields: [receiptAssetId], references: [id], onDelete: Restrict)
   createdById      String
   createdAt        DateTime      @default(now()) @db.Timestamptz(6)
   voidedAt         DateTime?     @db.Timestamptz(6) // trigger: set once with voidReason/voidedById; else frozen
@@ -1661,6 +1724,7 @@ model ContractorPayment {
 
   @@index([projectId, paidAt])
   @@index([contractorId])
+  @@index([receiptAssetId])
 }
 
 model ProjectCostEntry {
@@ -1937,6 +2001,10 @@ model OvertimeRequest {
   decisionNote     String?
   clientMutationId String?       @unique
   capturedAt       DateTime?     @db.Timestamptz(6)
+  // taken back after it was approved (the approval above stays as it was); refused once payroll froze its day
+  cancelledAt      DateTime?     @db.Timestamptz(6)
+  cancelledById    String?
+  cancelReason     String?
 
   // CHECK minutes > 0; decided ⇔ decidedAt; one PENDING/APPROVED request per employee and day; frozen in payroll
 
@@ -1954,11 +2022,35 @@ model LeaveRecord {
   type              String // ANNUAL, SICK, MISSION, UNPAID (CHECK)
   note              String?
   createdById       String
+  createdAt         DateTime             @default(now()) @db.Timestamptz(6)
   sourceExceptionId String? // an exception resolved as leave / mission
   sourceException   AttendanceException? @relation(fields: [sourceExceptionId], references: [id], onDelete: Restrict)
 
+  // removed (with an audit row) only while no approved payroll covers it
   @@index([employeeId, from])
   @@index([sourceExceptionId])
+}
+
+/// A day the office corrected by hand (phase 5 Q11): the phone broke, the GPS refused a real attendance, the
+/// fingerprint device was off. One live row per employee and day; it wins over sessions and punches (source MANUAL).
+model ManualAttendance {
+  id            String    @id @default(cuid())
+  employeeId    String
+  employee      Employee  @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  workDate      DateTime  @db.Date
+  inAt          DateTime  @db.Timestamptz(6)
+  outAt         DateTime? @db.Timestamptz(6) // CHECK after inAt, at most 24 h later
+  reason        String // CHECK not blank
+  createdById   String
+  createdAt     DateTime  @default(now()) @db.Timestamptz(6)
+  cancelledAt   DateTime? @db.Timestamptz(6) // set once with cancelledById/cancelReason; the day is derived again
+  cancelledById String?
+  cancelReason  String?
+
+  // triggers (raw SQL): only the cancel columns change; never deleted; frozen from the owner's payroll approval on
+  // partial unique (raw SQL): one live row per employee and day
+  @@index([employeeId, workDate])
+  @@index([workDate])
 }
 
 // ───────────────────────────── Tasks & daily reports ─────────────────────────────
@@ -1975,6 +2067,7 @@ model TaskTemplate {
   recurrence    String // "DAILY", "WEEKLY:0,2,4" (0 = Sunday; CHECK)
   priority      Int       @default(2)
   requiresPhoto Boolean   @default(true)
+  checklist     Json? // [{ text }] copied to each day's task
   startsOn      DateTime  @db.Date
   endsOn        DateTime? @db.Date
   isActive      Boolean   @default(true)
@@ -2009,7 +2102,7 @@ model Task {
   addedBySelf      Boolean            @default(false) // the engineer added it on site (flags the report)
   expectedQty      Decimal?           @db.Decimal(14, 3)
   doneQty          Decimal?           @db.Decimal(14, 3)
-  checklist        Json?
+  checklist        Json? // [{ text, done }]
   requiresPhoto    Boolean            @default(true)
   status           TaskStatus         @default(TODO)
   blockedReason    String?
@@ -2339,7 +2432,7 @@ model CustodyTransaction {
   amount           Decimal             @db.Decimal(14, 2) // > 0
   category         String? // نقل، مواد صغيرة، إكراميات، أدوات …
   projectId        String?
-  project          Project?            @relation(fields: [projectId], references: [id])
+  project          Project?            @relation(fields: [projectId], references: [id], onDelete: Restrict)
   note             String?
   invoiceAssetId   String?
   invoiceAsset     MediaAsset?         @relation("CustodyReceipt", fields: [invoiceAssetId], references: [id], onDelete: Restrict)
@@ -2501,10 +2594,12 @@ model LockSuggestion {
   createdAt     DateTime     @default(now()) @db.Timestamptz(6)
   closedAt      DateTime?    @db.Timestamptz(6)
   closedById    String?
+  closedBy      User?        @relation("SuggestionCloser", fields: [closedById], references: [id], onDelete: Restrict)
   locks         PortalLock[]
 
   @@index([projectId, status])
   @@index([invoiceId])
+  @@index([closedById])
 }
 
 model PortalLock {
@@ -2518,13 +2613,16 @@ model PortalLock {
   invoice             Invoice?        @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   message             String?
   lockedById          String
+  lockedBy            User            @relation("PortalLocker", fields: [lockedById], references: [id], onDelete: Restrict)
   lockedAt            DateTime        @default(now()) @db.Timestamptz(6)
   overrideUntil       DateTime?       @db.Timestamptz(6) // hidden accountant override
   overrideById        String?
+  overrideBy          User?           @relation("PortalLockOverrider", fields: [overrideById], references: [id], onDelete: Restrict)
   overrideSetAt       DateTime?       @db.Timestamptz(6)
   releaseReason       String?
   releasedAt          DateTime?       @db.Timestamptz(6)
   releasedById        String?
+  releasedBy          User?           @relation("PortalLockReleaser", fields: [releasedById], references: [id], onDelete: Restrict)
   releasedByPaymentId String?
   releasedByPayment   ClientPayment?  @relation(fields: [releasedByPaymentId], references: [id], onDelete: Restrict)
 
@@ -2532,6 +2630,9 @@ model PortalLock {
   @@index([invoiceId])
   @@index([suggestionId])
   @@index([releasedByPaymentId])
+  @@index([lockedById])
+  @@index([overrideById])
+  @@index([releasedById])
 }
 
 // ───────────────────────────── Chat ─────────────────────────────
@@ -2589,6 +2690,7 @@ model MediaAsset {
   id               String            @id @default(cuid())
   kind             MediaKind
   storageKey       String            @unique // relative path under /data/media
+  fileName         String? // the name a document was uploaded with (shown and used for its download)
   thumbKey         String?
   watermarkKey     String?
   mime             String
@@ -2602,6 +2704,7 @@ model MediaAsset {
   lng              Decimal?          @db.Decimal(10, 7)
   visibility       MediaVisibility   @default(INTERNAL)
   caption          String?
+  fromLibrary      Boolean           @default(false) // picked from the phone's or computer's files, not taken by the camera
   approvedById     String?
   approvedAt       DateTime?         @db.Timestamptz(6)
   publicationId    String?
@@ -2629,12 +2732,19 @@ model MediaAsset {
   message             Message?           @relation(fields: [messageId], references: [id])
   siteVisitId         String?
   siteVisit           SiteVisit?         @relation(fields: [siteVisitId], references: [id])
+  clientId            String? // a file of the client's card (always INTERNAL), or the receipt of one of their payments
+  client              Client?            @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  estimateSectionId   String? // the section (بند) of the project's accepted estimate a site photo shows
+  estimateSection     EstimateSection?   @relation(fields: [estimateSectionId], references: [id], onDelete: Restrict)
 
-  estimateDecisions EstimateVersion[]    @relation("EstimateDecisionEvidence")
-  checkSelfies      GeofenceCheck[]      @relation("CheckSelfie")
-  checkSitePhotos   GeofenceCheck[]      @relation("CheckSitePhoto")
-  custodyReceipts   CustodyTransaction[] @relation("CustodyReceipt")
-  paymentReceipts   ClientPayment[]      @relation("PaymentReceipt")
+  estimateDecisions  EstimateVersion[]    @relation("EstimateDecisionEvidence")
+  checkSelfies       GeofenceCheck[]      @relation("CheckSelfie")
+  checkSitePhotos    GeofenceCheck[]      @relation("CheckSitePhoto")
+  custodyReceipts    CustodyTransaction[] @relation("CustodyReceipt")
+  paymentReceipts    ClientPayment[]      @relation("PaymentReceipt")
+  contractorReceipts ContractorPayment[]  @relation("ContractorPaymentReceipt")
+  supplierBills      PurchaseInvoice[]    @relation("PurchaseInvoiceScan")
+  movementSignatures StockMovement[]      @relation("MovementSignature")
 
   // CHECK (raw SQL): a SELFIE is always INTERNAL (never reaches the portal)
 
@@ -2649,6 +2759,8 @@ model MediaAsset {
   @@index([messageId])
   @@index([siteVisitId])
   @@index([publicationId])
+  @@index([clientId])
+  @@index([estimateSectionId])
 }
 
 /**
@@ -2681,7 +2793,7 @@ model BackupRun {
   ok         Boolean?
   bytes      BigInt?
   detail     Json?
+  // CHECK (raw SQL): backup_run_kind, backup_run_finished (ok ⇔ finishedAt; finishedAt ≥ startedAt; bytes ≥ 0)
 
   @@index([kind, startedAt])
-  // CHECK (raw SQL): backup_run_kind, backup_run_finished (ok ⇔ finishedAt; finishedAt ≥ startedAt; bytes ≥ 0)
 }

@@ -1,4 +1,7 @@
+import { PushRuntime } from "@/components/push/push-runtime";
+import { quickActions } from "@/modules/search/actions-list";
 import { CommandPalette } from "./command-palette";
+import { QuickNewMenu } from "./quick-new-menu";
 import { NotificationBell } from "./notification-bell";
 import { getTranslations } from "next-intl/server";
 import { navFor } from "@/app/(staff)/_nav";
@@ -16,7 +19,7 @@ export async function StaffShell({
   badges,
   children,
 }: {
-  user: { name: string; role: Role };
+  user: { name: string; role: Role; payslipHref?: string | null };
   sidebarCollapsed: boolean;
   /** Work waiting for this user, by nav key. */
   badges?: NavBadges;
@@ -27,6 +30,7 @@ export async function StaffShell({
   const pages = groups.flatMap((g) =>
     g.items.filter((i) => i.ready).map((i) => ({ key: i.key, href: i.href, label: t(`nav.${i.key}`) })),
   );
+  const actions = quickActions(user.role).map((a) => ({ ...a, label: t(`search.actions.${a.key}`) }));
   return (
     <div className="flex min-h-dvh bg-canvas" data-shell="staff">
       <a
@@ -40,11 +44,12 @@ export async function StaffShell({
         <header className="sticky top-0 z-30 flex min-h-16 flex-wrap items-center gap-x-3 border-b border-ink-200 bg-canvas/90 px-4 backdrop-blur md:px-8">
           <StaffMobileNav groups={groups} badges={badges} />
           <div className="sm:max-w-md sm:flex-1">
-            <CommandPalette pages={pages} />
+            <CommandPalette pages={pages} actions={actions} />
           </div>
           <div className="ms-auto flex items-center gap-1">
+            <QuickNewMenu role={user.role} />
             <NotificationBell settingsHref="/notifications" />
-            <UserMenu name={user.name} role={user.role} />
+            <UserMenu name={user.name} role={user.role} payslipHref={user.payslipHref} />
           </div>
         </header>
         <main
@@ -54,6 +59,7 @@ export async function StaffShell({
         >
           {children}
         </main>
+        <PushRuntime />
       </div>
     </div>
   );

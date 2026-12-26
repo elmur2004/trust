@@ -8,6 +8,7 @@ import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { SheetBody, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { useActionRunner } from "@/lib/actions/use-action";
 import { createClientAction, updateClientAction } from "../actions";
+import { keepCurrent } from "./keep-current";
 import { SOURCES } from "../schema";
 
 export interface ClientFormValues {
@@ -20,6 +21,9 @@ export interface ClientFormValues {
   address?: string | null;
   source?: string | null;
   ownerUserId?: string | null;
+  /** Shown when the owner or region in use is no longer offered. */
+  ownerName?: string | null;
+  regionName?: string | null;
   notes?: string | null;
 }
 
@@ -39,6 +43,14 @@ export function ClientSheet({
   const tc = useTranslations("common");
   const router = useRouter();
   const { run, pending, error } = useActionRunner();
+  const people = keepCurrent<{ id: string; name: string; gone?: boolean }>(
+    staff,
+    initial?.ownerUserId ? { id: initial.ownerUserId, name: initial.ownerName ?? "—" } : null,
+  );
+  const places = keepCurrent<{ id: string; nameAr: string }>(
+    regions,
+    initial?.regionId ? { id: initial.regionId, nameAr: initial.regionName ?? "—" } : null,
+  );
   return (
     <SheetContent closeLabel={tc("close")}>
       <form
@@ -123,7 +135,7 @@ export function ClientSheet({
             <Field id="c-region" label={t("fields.region")}>
               <NativeSelect id="c-region" name="regionId" defaultValue={initial?.regionId ?? ""}>
                 <option value="">{tc("none")}</option>
-                {regions.map((r) => (
+                {places.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.nameAr}
                   </option>
@@ -133,9 +145,9 @@ export function ClientSheet({
             <Field id="c-owner" label={t("fields.owner")}>
               <NativeSelect id="c-owner" name="ownerUserId" defaultValue={initial?.ownerUserId ?? ""}>
                 <option value="">{tc("none")}</option>
-                {staff.map((u) => (
+                {people.map((u) => (
                   <option key={u.id} value={u.id}>
-                    {u.name}
+                    {u.gone ? `${u.name} (${t("notListed")})` : u.name}
                   </option>
                 ))}
               </NativeSelect>

@@ -1,230 +1,314 @@
 "use client";
 /**
- * One conversation, live: Server-Sent Events announce new/edited messages (then `?after=` fetches them); when the
- * stream fails the thread polls every 15 s. Own messages can be edited/deleted (the server enforces the window);
- * staff can attach site photos. Cards render from their whitelisted fields only.
+ * One conversation, live: Server-Sent Events announce new/edited messages and reads; when the stream fails the
+ * thread polls every 15 s. Both stop while the tab is hidden (the reader gets pushes) and it catches up on return. Older history loads with the button or by scrolling to the top. The server enforces every
+ * rule; the buttons only follow it. Cards render from their whitelisted fields only.
  */
-import { ImagePlus, Lock, Pencil, Send, Trash2, WifiOff, X } from "lucide-react";
+import { Bell, BellOff, Lock } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { toast } from "sonner";
-import { DateText } from "@/components/trust/date-text";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/input";
-import { formatEGP } from "@/lib/money";
+import { useErrorText } from "@/lib/actions/use-action";
+import type { Role } from "@/lib/auth/permissions";
 import { cn } from "@/lib/utils";
-import type { PortalCardDTO, PortalMessageDTO } from "@/modules/portal/dto.portal";
+import { Composer, type Outgoing } from "./composer";
+import { LoadFailed } from "./load-failed";
+import { MessageBubble, type Msg } from "./message-bubble";
+import { CHAT_READ_EVENT } from "./use-unread";
+import { followVisibility } from "./visibility";
 
-type Msg = PortalMessageDTO & { authorRole?: string | null };
-type Page = { conversation: { id: string; kind: string }; messages: Msg[] };
+interface Page {
+  messages: Msg[];
+  hasMore: boolean;
+  members: { id: string; name: string; role: string }[];
+  reads: { name: string | null; at: string }[];
+  muted: boolean;
+  me: { canModerate: boolean; editWindowMs: number; name: string };
+  now: string;
+}
+type Meta = Pick<Page, "members" | "reads" | "muted" | "me">;
 
-const onlineStore = {
-  subscribe: (cb: () => void) => {
-    window.addEventListener("online", cb);
-    window.addEventListener("offline", cb);
-    return () => {
-      window.removeEventListener("online", cb);
-      window.removeEventListener("offline", cb);
-    };
-  },
-  get: () => navigator.onLine,
-  server: () => true,
-};
+type Failure = { ok: false; status: number; code: string; details?: unknown; messageAr: string };
 
-async function call<T>(
-  url: string,
-  init?: RequestInit,
-): Promise<{ ok: true; data: T } | { ok: false; status: number; code: string; messageAr?: string }> {
+async function call<T>(url: string, init?: RequestInit): Promise<{ ok: true; data: T } | Failure> {
   try {
     const res = await fetch(url, init);
-    const body = (await res.json().catch(() => null)) as {
-      ok: boolean;
-      data?: T;
-      code?: string;
-      messageAr?: string;
-    } | null;
+    const body = (await res.json().catch(() => null)) as
+      ({ ok: boolean; data?: T } & Partial<Pick<Failure, "code" | "details" | "messageAr">>) | null;
     if (res.ok && body?.ok) return { ok: true, data: body.data as T };
-    return { ok: false, status: res.status, code: body?.code ?? `HTTP_${res.status}`, messageAr: body?.messageAr };
+    return {
+      ok: false,
+      status: res.status,
+      code: body?.code ?? `HTTP_${res.status}`,
+      details: body?.details,
+      messageAr: body?.messageAr ?? "",
+    };
   } catch {
-    return { ok: false, status: 0, code: "OFFLINE" };
+    return { ok: false, status: 0, code: "OFFLINE", messageAr: "" };
   }
 }
+
+const json = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+/** As many messages as one request returns. */
+const PAGE = 60;
 
 export function ChatThread({
   conversationId,
   projectId,
+  role,
   canAttach = false,
   className,
 }: {
   conversationId: string;
   projectId: string;
+  /** The reader's role: which app a card opens in. */
+  role: Role;
   canAttach?: boolean;
   className?: string;
 }) {
   const t = useTranslations("chat");
-  const te = useTranslations("errors");
+  const errorText = useErrorText();
   const router = useRouter();
   const [msgs, setMsgs] = useState<Msg[]>([]);
+  const [meta, setMeta] = useState<Meta | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [mode, setMode] = useState<"live" | "polling">("live");
   const [locked, setLocked] = useState(false);
-  const [body, setBody] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [editing, setEditing] = useState<{ id: string; body: string } | null>(null);
-  const [pending, setPending] = useState<{ id: string; url: string }[]>([]);
-  const last = useRef<string | null>(null);
-  const end = useRef<HTMLLIElement>(null);
-  const [confirming, setConfirming] = useState<string | null>(null);
-  const online = useSyncExternalStore(onlineStore.subscribe, onlineStore.get, onlineStore.server);
+  const [now, setNow] = useState(0);
+  const [loadError, setLoadError] = useState(false);
+  const loaded = useRef(false);
+  const list = useRef<HTMLOListElement>(null);
+  const known = useRef(new Set<string>());
+  const last = useRef<{ id: string; at: string } | null>(null);
+  const skew = useRef(0);
+  /** The start of what is on screen: history before it is loaded only by asking. */
+  const oldest = useRef("");
+  const unreadPending = useRef(false);
 
-  const merge = useCallback((incoming: Msg[]) => {
+  const merge = useCallback((incoming: Msg[], stick = true) => {
     if (!incoming.length) return;
+    const newest = incoming.at(-1)!;
+    const moved = !last.current || newest.createdAt > last.current.at;
+    if (moved) last.current = { id: newest.id, at: newest.createdAt };
+    for (const m of incoming) {
+      known.current.add(m.id);
+      if (!oldest.current || m.createdAt < oldest.current) oldest.current = m.createdAt;
+    }
     setMsgs((prev) => {
       const byId = new Map(prev.map((m) => [m.id, m]));
       for (const m of incoming) byId.set(m.id, m);
-      const out = [...byId.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-      last.current = out.at(-1)?.id ?? null;
-      return out;
+      return [...byId.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     });
-    requestAnimationFrame(() => end.current?.scrollIntoView({ block: "end" }));
+    if (moved && stick) requestAnimationFrame(() => list.current?.scrollTo({ top: list.current.scrollHeight }));
   }, []);
 
   const fail = useCallback(
-    (r: { status: number; code: string; messageAr?: string }) => {
+    (r: Failure) => {
       if (r.status === 423) {
         setLocked(true);
         router.refresh();
-        return;
+        return false;
       }
-      if (r.code === "OFFLINE") toast.error(t("offline"));
-      else toast.error(te.has(r.code) ? te(r.code) : r.messageAr || te("INTERNAL"));
+      toast.error(r.code === "OFFLINE" ? t("offline") : errorText(r));
+      return false;
     },
-    [router, t, te],
+    [errorText, router, t],
   );
 
-  /** Everything after the newest message we have; a known id (an edit) reloads the last page. */
-  const refresh = useCallback(
-    async (knownId?: string) => {
-      const url =
-        knownId || !last.current
-          ? `/api/chat/${conversationId}/messages`
-          : `/api/chat/${conversationId}/messages?after=${last.current}`;
-      const r = await call<Page>(url);
-      if (r.ok) merge(r.data.messages);
-      else fail(r);
-      void fetch(`/api/chat/${conversationId}/read`, { method: "POST" }).catch(() => undefined);
+  /** "Read up to now", only while the chat is really on screen (that is what "شافها" means). */
+  const markRead = useCallback(async () => {
+    if (document.visibilityState !== "visible") {
+      unreadPending.current = true;
+      return;
+    }
+    unreadPending.current = false;
+    const r = await call(`/api/chat/${conversationId}/read`, { method: "POST" });
+    if (r.ok) window.dispatchEvent(new Event(CHAT_READ_EVENT));
+  }, [conversationId]);
+
+  const fetchPage = useCallback(
+    async (query: string) => {
+      const r = await call<Page>(`/api/chat/${conversationId}/messages${query}`);
+      if (!r.ok) {
+        setLoadError(true);
+        fail(r);
+        return null;
+      }
+      loaded.current = true;
+      setLoadError(false);
+      const { members, reads, muted, me } = r.data;
+      skew.current = Date.parse(r.data.now) - Date.now();
+      setNow(Date.parse(r.data.now));
+      setMeta({ members, reads, muted, me });
+      return r.data;
     },
-    [conversationId, fail, merge],
+    [conversationId, fail],
   );
+
+  /** The last page again: the first load, and each poll (it also brings edits, deletes and reads). */
+  const loadLatest = useCallback(async () => {
+    const first = !last.current;
+    const page = await fetchPage("");
+    if (!page) return;
+    if (first) setHasMore(page.hasMore);
+    const fresh = page.messages.some((m) => !m.mine && !known.current.has(m.id));
+    merge(page.messages);
+    if (first || fresh) void markRead();
+  }, [fetchPage, markRead, merge]);
+
+  const loadNew = useCallback(async () => {
+    if (!last.current) return loadLatest();
+    const page = await fetchPage(`?after=${last.current.id}`);
+    if (!page?.messages.length) return;
+    merge(page.messages);
+    if (page.messages.some((m) => !m.mine)) void markRead();
+  }, [fetchPage, loadLatest, markRead, merge]);
+
+  /** One message by id: a new one, or an edit or delete (which keeps its id, so "after" would miss it). */
+  const loadOne = useCallback(
+    async (id: string) => {
+      if (!last.current) return loadLatest();
+      const isNew = !known.current.has(id);
+      const page = await fetchPage(`?only=${id}`);
+      const m = page?.messages[0];
+      // a change to history that was never loaded would leave a gap above it
+      if (!m || (isNew && m.createdAt < oldest.current)) return;
+      merge([m]);
+      if (isNew && !m.mine) void markRead();
+    },
+    [fetchPage, loadLatest, markRead, merge],
+  );
+
+  const loadOlder = async () => {
+    const el = list.current;
+    if (!el || loadingOlder || !hasMore || !msgs[0]) return;
+    setLoadingOlder(true);
+    const page = await fetchPage(`?before=${msgs[0].id}`);
+    if (page) {
+      const fromEnd = el.scrollHeight - el.scrollTop;
+      // the reader stays on the same message while the older ones appear above it
+      flushSync(() => {
+        setHasMore(page.hasMore);
+        merge(page.messages, false);
+      });
+      el.scrollTop = el.scrollHeight - fromEnd;
+    }
+    setLoadingOlder(false);
+  };
+
+  /** Back to a tab that was hidden: everything after the last message seen, then the edits of the latest page. */
+  const catchUp = useCallback(async () => {
+    for (let k = 0; k < 20 && last.current; k++) {
+      const page = await fetchPage(`?after=${last.current.id}`);
+      if (!page) return;
+      merge(page.messages);
+      if (page.messages.length < PAGE) break;
+    }
+    await loadLatest();
+    void markRead();
+  }, [fetchPage, loadLatest, markRead, merge]);
 
   useEffect(() => {
     let es: EventSource | null = null;
     let poll: number | null = null;
     let live = true;
-    void refresh();
+    let shut = false;
+    void Promise.resolve().then(loadLatest);
+    const stop = () => {
+      es?.close();
+      es = null;
+      if (poll !== null) window.clearInterval(poll);
+      poll = null;
+    };
     const startPolling = () => {
       setMode("polling");
-      if (poll === null) poll = window.setInterval(() => live && void refresh(), 15_000);
+      if (poll === null) poll = window.setInterval(() => live && void loadLatest(), 15_000);
     };
-    if (typeof EventSource === "undefined") startPolling();
-    else {
+    const connect = () => {
+      if (shut) return;
+      if (typeof EventSource === "undefined") return startPolling();
       es = new EventSource(`/api/chat/stream?conversationId=${conversationId}`);
-      es.addEventListener("ready", () => setMode("live"));
-      // a new or edited message: reload the latest page (an edit keeps its id, so "after" would miss it)
-      es.addEventListener("message", (e) => {
-        const id = (JSON.parse((e as MessageEvent).data) as { id: string }).id;
-        void refresh(id);
+      es.addEventListener("ready", () => {
+        setMode("live");
+        // the stream is up but the first load failed: load now
+        if (!loaded.current) void loadLatest();
       });
+      es.addEventListener("message", (e) => void loadOne((JSON.parse((e as MessageEvent).data) as { id: string }).id));
+      es.addEventListener("read", () => void fetchPage(`?after=${last.current?.id ?? ""}`));
       es.addEventListener("locked", () => {
+        shut = true;
         setLocked(true);
-        es?.close();
+        stop();
+        router.refresh();
+      });
+      es.addEventListener("closed", () => {
+        // no longer allowed here: stop asking; the refreshed page says where the reader belongs now
+        shut = true;
+        stop();
         router.refresh();
       });
       es.onerror = () => {
         es?.close();
         startPolling();
       };
-    }
+    };
+    const unfollow = followVisibility(document, {
+      open: (returned) => {
+        connect();
+        if (returned) void catchUp();
+      },
+      close: stop,
+    });
+    const onVisible = () => {
+      if (unreadPending.current) void markRead();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    // the edit and delete buttons leave when their window passes
+    const clock = window.setInterval(() => setNow(Date.now() + skew.current), 15_000);
     return () => {
       live = false;
-      es?.close();
-      if (poll !== null) window.clearInterval(poll);
+      unfollow();
+      stop();
+      document.removeEventListener("visibilitychange", onVisible);
+      window.clearInterval(clock);
     };
-  }, [conversationId, refresh, router]);
+  }, [conversationId, fetchPage, loadLatest, loadOne, markRead, catchUp, router]);
 
-  const send = async () => {
-    const text = body.trim();
-    if (!text && pending.length === 0) return;
-    setBusy(true);
-    const r = await call<{ messageId: string }>(`/api/chat/${conversationId}/messages`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        body: text || null,
-        attachmentIds: pending.map((p) => p.id),
-        clientMutationId: crypto.randomUUID(),
-      }),
-    });
-    setBusy(false);
+  const send = async (m: Outgoing) => {
+    const r = await call<{ messageId: string }>(`/api/chat/${conversationId}/messages`, json("POST", m));
     if (!r.ok) return fail(r);
-    setBody("");
-    setPending([]);
-    await refresh();
+    await loadNew();
+    return true;
   };
-
-  const attach = async (file: File) => {
-    const form = new FormData();
-    form.set("file", file);
-    form.set("kind", "PHOTO");
-    form.set("projectId", projectId);
-    form.set("clientMutationId", crypto.randomUUID());
-    const r = await call<{ mediaId: string }>("/api/media/upload", { method: "POST", body: form });
+  const edit = async (id: string, body: string) => {
+    const r = await call(`/api/chat/messages/${id}`, json("PATCH", { body }));
     if (!r.ok) return fail(r);
-    setPending((xs) => [...xs, { id: r.data.mediaId, url: URL.createObjectURL(file) }]);
+    await loadOne(id);
+    return true;
   };
-
-  const saveEdit = async () => {
-    if (!editing) return;
-    const r = await call(`/api/chat/messages/${editing.id}`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ body: editing.body }),
-    });
+  const remove = async (id: string, reason: string | null) => {
+    const r = await call(`/api/chat/messages/${id}`, json("DELETE", { reason }));
     if (!r.ok) return fail(r);
-    setEditing(null);
-    await refresh(editing.id);
+    await loadOne(id);
+    list.current?.focus();
+    return true;
   };
-
-  const remove = async (id: string) => {
-    setConfirming(null);
-    const r = await call(`/api/chat/messages/${id}`, { method: "DELETE" });
-    if (!r.ok) return fail(r);
-    await refresh(id);
-  };
-
-  // numbers and amounts are isolated so the currency and digits never flip inside Arabic text
-  const ltr = (chunks: React.ReactNode) => <bdi dir="ltr">{chunks}</bdi>;
-  const cardText = (c: PortalCardDTO) => {
-    switch (c.type) {
-      case "photos_published":
-        return (
-          <>
-            {t.rich("cards.photos_published", { count: c.count, n: ltr })}
-            {c.caption ? ` — ${c.caption}` : ""}
-          </>
-        );
-      case "invoice_request":
-        return t.rich("cards.invoice_request", {
-          number: c.invoiceNumber ?? "",
-          amount: c.amount ? formatEGP(c.amount) : "",
-          n: ltr,
-          m: ltr,
-        });
-      case "payment_received":
-        return t.rich("cards.payment_received", { amount: c.amount ? formatEGP(c.amount) : "", m: ltr });
-      case "change_order":
-        return t.rich("cards.change_order", { code: c.code ?? "", n: ltr });
-    }
+  const toggleMute = async () => {
+    if (!meta) return;
+    const muted = !meta.muted;
+    const r = await call(`/api/chat/${conversationId}/mute`, json("POST", { muted }));
+    if (!r.ok) return void fail(r);
+    setMeta((x) => (x ? { ...x, muted } : x));
+    toast.success(muted ? t("mutedDone") : t("unmutedDone"));
   };
 
   if (locked)
@@ -235,182 +319,68 @@ export function ChatThread({
       </div>
     );
 
+  // the members list leaves the reader out, and a mention of the reader is highlighted too
+  const names = meta ? [...meta.members.map((p) => p.name), meta.me.name] : [];
+  const seenBy = (m: Msg) => {
+    if (!meta || !m.mine || m.card || m.deleted) return null;
+    const who = meta.reads.filter((r) => r.at >= m.createdAt);
+    return who.length ? who.flatMap((r) => (r.name ? [r.name] : [])) : null;
+  };
+
   return (
     <div className={cn("flex min-h-0 flex-col", className)}>
-      <p className="mb-2 text-xs text-ink-500" role="status">
-        {mode === "live" ? t("live") : t("polling")}
-      </p>
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <p className="text-xs text-ink-500" role="status">
+          {mode === "live" ? t("live") : t("polling")}
+        </p>
+        {meta ? (
+          <Button variant="ghost" size="sm" className="min-h-11" aria-pressed={meta.muted} onClick={toggleMute}>
+            {meta.muted ? <BellOff aria-hidden /> : <Bell aria-hidden />}
+            {meta.muted ? t("unmute") : t("mute")}
+          </Button>
+        ) : null}
+      </div>
       <ol
+        ref={list}
         tabIndex={0} // the arrow keys scroll the conversation even when no message has a link
         aria-label={t("messages")}
         className="min-h-48 flex-1 space-y-3 overflow-y-auto rounded-panel pe-1 focus-visible:outline-2 focus-visible:outline-gold-500"
         aria-live="polite"
-      >
-        {msgs.length === 0 ? <li className="text-sm text-ink-500">{t("empty")}</li> : null}
-        {msgs.map((m) => (
-          <li key={m.id} className={cn("flex", m.mine ? "justify-start" : "justify-end")}>
-            <div
-              className={cn(
-                "max-w-[85%] rounded-2xl px-3 py-2",
-                m.card ? "bg-gold-50 text-ink-900" : m.mine ? "bg-ink-950 text-cream" : "bg-surface-2 text-ink-900",
-              )}
-            >
-              <p className={cn("text-xs", m.mine && !m.card ? "text-gold-200" : "text-ink-500")}>
-                {m.mine ? t("you") : (m.author ?? "")} · <DateText value={m.createdAt} time />
-                {m.edited && !m.deleted ? ` · ${t("edited")}` : ""}
-              </p>
-              {m.deleted ? (
-                <p className="text-sm italic opacity-70">{t("deleted")}</p>
-              ) : editing?.id === m.id ? (
-                <div className="mt-1 space-y-2">
-                  <Textarea
-                    aria-label={t("edit")}
-                    rows={2}
-                    value={editing.body}
-                    onChange={(e) => setEditing({ id: m.id, body: e.target.value })}
-                    className="text-ink-900"
-                  />
-                  <div className="flex gap-2">
-                    <Button className="min-h-11" onClick={saveEdit}>
-                      {t("save")}
-                    </Button>
-                    <Button className="min-h-11" variant="ghost" onClick={() => setEditing(null)}>
-                      {t("cancel")}
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  {m.card ? <p className="font-medium">{cardText(m.card)}</p> : null}
-                  {m.body && !m.card ? <p className="whitespace-pre-line">{m.body}</p> : null}
-                  {m.attachments.length ? (
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      {m.attachments.map((a) => (
-                        <a key={a} href={`/api/media/${a}`} target="_blank" rel="noreferrer">
-                          {/* eslint-disable-next-line @next/next/no-img-element -- authenticated media route */}
-                          <img
-                            src={`/api/media/${a}?thumb=1`}
-                            alt={t("attachment")}
-                            className="size-24 rounded-xl object-cover"
-                            loading="lazy"
-                          />
-                        </a>
-                      ))}
-                    </div>
-                  ) : null}
-                  {m.mine && !m.card ? (
-                    confirming === m.id ? (
-                      <div
-                        className="mt-1 flex flex-wrap items-center gap-2"
-                        role="group"
-                        aria-label={t("confirmDelete")}
-                      >
-                        <span className="text-sm">{t("confirmDelete")}</span>
-                        <Button size="sm" variant="danger" className="min-h-11" onClick={() => remove(m.id)}>
-                          {t("delete")}
-                        </Button>
-                        <Button size="sm" variant="ghost" className="min-h-11" onClick={() => setConfirming(null)}>
-                          {t("cancel")}
-                        </Button>
-                      </div>
-                    ) : (
-                      <div className="mt-1 flex gap-1">
-                        <button
-                          type="button"
-                          className="grid size-11 place-items-center rounded-full opacity-70 hover:opacity-100 focus-visible:outline-2 focus-visible:outline-gold-500"
-                          aria-label={t("edit")}
-                          onClick={() => setEditing({ id: m.id, body: m.body ?? "" })}
-                        >
-                          <Pencil aria-hidden className="size-4" />
-                        </button>
-                        <button
-                          type="button"
-                          className="grid size-11 place-items-center rounded-full opacity-70 hover:opacity-100 focus-visible:outline-2 focus-visible:outline-gold-500"
-                          aria-label={t("delete")}
-                          onClick={() => setConfirming(m.id)}
-                        >
-                          <Trash2 aria-hidden className="size-4" />
-                        </button>
-                      </div>
-                    )
-                  ) : null}
-                </>
-              )}
-            </div>
-          </li>
-        ))}
-        <li ref={end} aria-hidden className="h-0" />
-      </ol>
-      {pending.length ? (
-        <div className="mt-2 flex gap-2">
-          {pending.map((p) => (
-            <div key={p.id} className="relative">
-              {/* eslint-disable-next-line @next/next/no-img-element -- local preview */}
-              <img src={p.url} alt={t("attachment")} className="size-14 rounded-xl object-cover" />
-              <button
-                type="button"
-                className="absolute -end-2 -top-2 grid size-11 place-items-center"
-                aria-label={t("removeAttachment")}
-                onClick={() => (URL.revokeObjectURL(p.url), setPending((xs) => xs.filter((x) => x.id !== p.id)))}
-              >
-                <span className="grid size-6 place-items-center rounded-full bg-ink-950 text-cream">
-                  <X aria-hidden className="size-3.5" />
-                </span>
-              </button>
-            </div>
-          ))}
-        </div>
-      ) : null}
-      {!online ? (
-        <p className="mt-2 flex items-center gap-2 text-sm text-warning-700" role="status">
-          <WifiOff aria-hidden className="size-4" />
-          {t("offline")}
-        </p>
-      ) : null}
-      <form
-        className="mt-3 flex items-end gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void send();
+        onScroll={(e) => {
+          if (e.currentTarget.scrollTop < 40) void loadOlder();
         }}
       >
-        {canAttach ? (
-          <label className="grid size-12 shrink-0 cursor-pointer place-items-center rounded-full border border-ink-200 focus-within:outline-2 focus-within:outline-gold-500 hover:bg-ink-100">
-            <ImagePlus aria-hidden className="size-5" />
-            <span className="sr-only">{t("attach")}</span>
-            <input
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              capture="environment"
-              className="sr-only"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void attach(f);
-                e.target.value = "";
-              }}
-            />
-          </label>
+        {hasMore ? (
+          <li className="flex justify-center">
+            <Button variant="secondary" className="min-h-11" loading={loadingOlder} onClick={loadOlder}>
+              {t("loadOlder")}
+            </Button>
+          </li>
         ) : null}
-        <Textarea
-          aria-label={t("placeholder")}
-          placeholder={t("placeholder")}
-          rows={1}
-          maxLength={4000}
-          value={body}
-          onChange={(e) => setBody(e.target.value)}
-          onKeyDown={(e) => {
-            // Enter sends on a keyboard; on a phone it is a new line (the send button sends)
-            if (e.key === "Enter" && !e.shiftKey && window.matchMedia("(pointer: fine)").matches) {
-              e.preventDefault();
-              void send();
-            }
-          }}
-          className="min-h-12 flex-1"
-        />
-        <Button type="submit" size="lg" className="h-12" loading={busy} disabled={!online} aria-label={t("send")}>
-          <Send aria-hidden className="rtl:-scale-x-100" />
-        </Button>
-      </form>
+        {msgs.length === 0 ? (
+          !meta && loadError ? (
+            <LoadFailed onRetry={() => void loadLatest()} />
+          ) : (
+            <li className="text-sm text-ink-500">{meta ? t("empty") : t("loading")}</li>
+          )
+        ) : null}
+        {msgs.map((m) => (
+          <MessageBubble
+            key={m.id}
+            m={m}
+            role={role}
+            projectId={projectId}
+            names={names}
+            seenBy={seenBy(m)}
+            now={now}
+            windowMs={meta?.me.editWindowMs ?? 0}
+            moderator={meta?.me.canModerate ?? false}
+            onEdit={edit}
+            onDelete={remove}
+          />
+        ))}
+      </ol>
+      <Composer projectId={projectId} canAttach={canAttach} members={meta?.members ?? []} onSend={send} />
     </div>
   );
 }

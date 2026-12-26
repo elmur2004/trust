@@ -5,7 +5,12 @@ import { Card } from "@/components/ui/skeleton";
 import { requirePortalCtx } from "@/lib/auth/session";
 import { formatQty } from "@/lib/money";
 import { ChangeOrderDecision } from "@/modules/portal/components/change-order-decision";
+import { PortalPdfButton } from "@/modules/portal/components/pdf-button";
+import { SentEstimates } from "@/modules/portal/components/sent-estimates";
 import { portalEstimate } from "@/modules/portal/repo";
+import { titleFrom } from "@/lib/i18n/metadata";
+
+export const generateMetadata = titleFrom("titles", "portalEstimate");
 
 const TONE = { PENDING_CLIENT: "warning", APPROVED: "success", REJECTED: "danger" } as const;
 
@@ -20,11 +25,15 @@ export default async function PortalProjectEstimate({ params }: { params: Promis
       <div className="flex flex-wrap items-end justify-between gap-2">
         <h1 className="font-display text-2xl text-ink-900">{t("estimateTitle")}</h1>
         {e.total ? (
-          <p className="text-ink-700">
-            {t("agreedTotal")}: <MoneyText value={e.total} className="font-display text-xl" />
-          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="text-ink-700">
+              {t("agreedTotal")}: <MoneyText value={e.total} className="font-display text-xl" />
+            </p>
+            {e.accepted ? <PortalPdfButton url={`/api/pdf/estimate/${e.accepted}`} label={t("estimatePdf")} /> : null}
+          </div>
         ) : null}
       </div>
+      <SentEstimates estimates={e.sent} />
       {e.changeOrders.length ? (
         <Card className="space-y-4">
           <h2 className="font-display text-lg text-ink-900">{t("changeOrders")}</h2>
@@ -55,7 +64,7 @@ export default async function PortalProjectEstimate({ params }: { params: Promis
           ))}
         </Card>
       ) : null}
-      {e.sections.length === 0 ? (
+      {e.sections.length === 0 && e.sent.length === 0 ? (
         <Card>
           <p className="text-sm text-ink-500">{t("noEstimate")}</p>
         </Card>
@@ -70,6 +79,19 @@ export default async function PortalProjectEstimate({ params }: { params: Promis
                   <span className="whitespace-nowrap text-ink-700 tabular">
                     <bdi dir="ltr">{formatQty(l.qty)}</bdi> {l.unit}
                   </span>
+                  {l.progress !== null ? (
+                    <span className="flex w-full items-center gap-2 text-xs text-ink-500">
+                      <progress
+                        className="h-1.5 min-w-0 flex-1 accent-ink-950"
+                        max={100}
+                        value={Number(l.progress)}
+                        aria-label={l.description}
+                      />
+                      <span className="whitespace-nowrap">
+                        {t("lineDone")} <bdi dir="ltr">{l.progress}%</bdi>
+                      </span>
+                    </span>
+                  ) : null}
                 </li>
               ))}
             </ul>

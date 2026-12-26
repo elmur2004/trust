@@ -5,6 +5,9 @@ import { can } from "@/lib/auth/permissions";
 import { requireCtx } from "@/lib/auth/session";
 import { ChatThread } from "@/modules/chat/components/chat-thread";
 import { conversationFor } from "@/modules/chat/service";
+import { titleFrom } from "@/lib/i18n/metadata";
+
+export const generateMetadata = titleFrom("titles", "chat");
 
 export default async function FieldChatThread({ params }: { params: Promise<{ id: string }> }) {
   const ctx = await requireCtx();
@@ -28,8 +31,9 @@ export default async function FieldChatThread({ params }: { params: Promise<{ id
       <ChatThread
         conversationId={c.id}
         projectId={c.projectId}
+        role={ctx.role}
         canAttach={can(ctx, "media.upload", { projectId: c.projectId })}
-        className="h-[65dvh]"
+        className="h-[70dvh]"
       />
     </div>
   );

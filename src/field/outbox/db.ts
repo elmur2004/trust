@@ -1,9 +1,11 @@
-/** IndexedDB (Dexie) stores of the field PWA: the write outbox and the device id. Browser-only. */
+/** IndexedDB (Dexie) stores of the field PWA: the write outbox, the device id and cached reads. Browser-only. */
 import Dexie, { type Table } from "dexie";
 
 export interface OutboxItem {
   /** = clientMutationId sent to the server (idempotency key). */
   id: string;
+  /** Who made it: only their session sends it, so a shared phone never records it under someone else. */
+  userId?: string | null;
   url: string;
   method: "POST" | "PUT" | "PATCH";
   body: Record<string, unknown>;
@@ -24,12 +26,21 @@ export interface KV {
   value: string;
 }
 
+/** The last good answer of a read, shown when there is no signal (with the time it was fetched). */
+export interface Cached {
+  key: string;
+  value: unknown;
+  savedAt: number;
+}
+
 class FieldDb extends Dexie {
   outbox!: Table<OutboxItem, string>;
   kv!: Table<KV, string>;
+  cache!: Table<Cached, string>;
   constructor() {
     super("trust-field");
     this.version(1).stores({ outbox: "id, status, createdAt", kv: "key" });
+    this.version(2).stores({ cache: "key" });
   }
 }
 

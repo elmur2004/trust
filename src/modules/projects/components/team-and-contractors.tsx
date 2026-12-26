@@ -6,6 +6,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { useConfirm } from "@/components/trust/confirm";
 import { DateText } from "@/components/trust/date-text";
+import { FileUpload, type Attachment } from "@/components/trust/file-upload";
 import { EmptyState } from "@/components/trust/empty-state";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
@@ -29,6 +30,9 @@ import {
   voidContractorPaymentAction,
 } from "../actions";
 import type { ProjectDto } from "../repo";
+import { isEnded } from "../status";
+import type { ContractorWork } from "../work-repo";
+import { ContractorWorkTables } from "./contractor-work";
 
 const MEMBER_ROLE_FOR: Record<string, string> = {
   OWNER: "MANAGER",
@@ -62,7 +66,7 @@ export function TeamTab({
     <Card className="overflow-clip p-0 md:p-0">
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
         <h2 className="font-medium text-ink-900">{t("title")}</h2>
-        {canManage && p.status !== "CLOSED" ? (
+        {canManage && !isEnded(p.status) ? (
           <Button size="sm" onClick={() => setOpen(true)}>
             <UserPlus aria-hidden />
             {t("add")}
@@ -198,6 +202,7 @@ type Payments = {
   note: string | null;
   voided: boolean;
   voidReason: string | null;
+  receipt: { id: string; image: boolean } | null;
 }[];
 
 export function ContractorsTab({
@@ -210,7 +215,7 @@ export function ContractorsTab({
   showPaid,
 }: {
   projectId: string;
-  data: { assignments: Assignments; payments: Payments };
+  data: { assignments: Assignments; payments: Payments; work: ContractorWork };
   options: { id: string; name: string; trades: string[] }[];
   canAssign: boolean;
   canPay: boolean;
@@ -313,6 +318,8 @@ export function ContractorsTab({
         )}
       </Card>
 
+      <ContractorWorkTables work={data.work} />
+
       {canPay || data.payments.length ? (
         <Card className="overflow-clip p-0 md:p-0">
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
@@ -335,6 +342,7 @@ export function ContractorsTab({
                   <Th>{t("method")}</Th>
                   <Th numeric>{t("amount")}</Th>
                   <Th>{t("note")}</Th>
+                  <Th>{t("receipt")}</Th>
                   {canPay ? (
                     <Th>
                       <span className="sr-only">{t("void")}</span>
@@ -360,6 +368,30 @@ export function ContractorsTab({
                         </StatusChip>
                       ) : (
                         (p.note ?? "—")
+                      )}
+                    </Td>
+                    <Td label={t("receipt")}>
+                      {p.receipt ? (
+                        <a
+                          href={`/api/media/${p.receipt.id}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label={`${t("openReceipt")}: ${p.contractor}`}
+                          className="inline-flex min-h-11 min-w-11 items-center rounded-lg focus-visible:outline-2 focus-visible:outline-gold-500"
+                        >
+                          {p.receipt.image ? (
+                            // eslint-disable-next-line @next/next/no-img-element -- authenticated media route
+                            <img
+                              src={`/api/media/${p.receipt.id}?thumb=1`}
+                              alt=""
+                              className="size-11 rounded-lg object-cover"
+                            />
+                          ) : (
+                            <span className="underline underline-offset-4">{t("openReceipt")}</span>
+                          )}
+                        </a>
+                      ) : (
+                        "—"
                       )}
                     </Td>
                     {canPay ? (
@@ -557,6 +589,8 @@ function PayDialog({
     note: "",
   });
   const [cmid] = useState(() => crypto.randomUUID()); // one per dialog: a double submit records once
+  const [receipt, setReceipt] = useState<Attachment[]>([]);
+  const [uploading, setUploading] = useState(false);
   return (
     <Dialog open onOpenChange={(v) => !v && onClose()}>
       <DialogContent closeLabel={tc("close")}>
@@ -575,6 +609,7 @@ function PayDialog({
                   method: f.method as "CASH",
                   paidAt: f.paidAt,
                   note: f.note || null,
+                  receiptAssetId: receipt[0]?.id ?? null,
                   clientMutationId: cmid,
                 }),
               () => {
@@ -626,12 +661,22 @@ function PayDialog({
           <Field id="py-note" label={t("note")}>
             <Input id="py-note" value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} maxLength={500} />
           </Field>
+          <FileUpload
+            label={t("receipt")}
+            hint={f.method === "CASH" ? t("receiptOptional") : t("receiptRequired")}
+            required={f.method !== "CASH"}
+            kind="RECEIPT"
+            documents
+            value={receipt}
+            onChange={setReceipt}
+            onBusy={setUploading}
+          />
           <InlineError error={error} />
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={onClose}>
               {tc("cancel")}
             </Button>
-            <Button type="submit" loading={pending}>
+            <Button type="submit" loading={pending} disabled={uploading}>
               {tc("save")}
             </Button>
           </div>

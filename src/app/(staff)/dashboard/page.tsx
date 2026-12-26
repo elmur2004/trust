@@ -1,8 +1,10 @@
-import { ChevronLeft, CircleCheck } from "lucide-react";
+import { CircleCheck } from "lucide-react";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { CollectedSpentChart } from "@/components/trust/charts/collected-spent";
-import { DateText } from "@/components/trust/date-text";
+import { EstimatesSentChart } from "@/components/trust/charts/estimates-sent";
+import { PositionTrendChart } from "@/components/trust/charts/position-trend";
+import { StockBySiteChart } from "@/components/trust/charts/stock-by-site";
 import { HeroKpiCard, KpiCard } from "@/components/trust/kpi-card";
 import { MoneyText } from "@/components/trust/money-text";
 import { PageHeader } from "@/components/trust/page-header";
@@ -13,8 +15,11 @@ import { can } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import { titleFrom } from "@/lib/i18n/metadata";
 import { isNegativeMoney } from "@/lib/money";
-import { cairoDmy, dmy } from "@/lib/time";
 import { overdueNextActions } from "@/modules/crm/repo";
+import { AccountantSection } from "@/modules/dashboards/components/accountant-board";
+import { LinkRow } from "@/modules/dashboards/components/link-row";
+import { MorningChip } from "@/modules/dashboards/components/morning-chip";
+import { PipelineCard } from "@/modules/dashboards/components/pipeline-card";
 import { accountantBoard, managerBoard, ownerBoard } from "@/modules/dashboards/repo";
 
 export const generateMetadata = titleFrom("nav", "dashboard");
@@ -40,63 +45,60 @@ export default async function DashboardPage() {
     can(ctx, "client.view") ? overdueNextActions(ctx, 6) : Promise.resolve([]),
   ]);
   const nf = new Intl.NumberFormat("en-US");
-  const count = (r: Record<string, number>) => Object.values(r).reduce((x, y) => x + y, 0);
+  const ta = await getTranslations("attendance");
 
-  // one queue from every board: what waits for this person, money decisions first, each with its own screen
-  const queue: { key: string; label: string; href: string; figure?: React.ReactNode }[] = [];
+  // the owner's money decisions first, each opening its own screen
+  const decisions: { key: string; label: string; href: string; figure?: React.ReactNode }[] = [];
   for (const p of o?.decisions.payroll ?? [])
-    queue.push({
+    decisions.push({
       key: p.id,
       label: t("decisions.payroll", { month: p.month }),
       href: `/payroll/${p.id}`,
       figure: <MoneyText value={p.net} />,
     });
   for (const v of o?.decisions.variances ?? [])
-    queue.push({
+    decisions.push({
       key: v.id,
       label: t("decisions.variance", { material: v.material, project: v.project?.name ?? "" }),
-      href: "/approvals",
+      href: "/approvals?type=STOCK_VARIANCE",
       figure: v.overCost ? <MoneyText value={v.overCost} /> : undefined,
     });
-  const approvals = m ? count(m.inbox.approvals) : count(o?.decisions.approvals ?? {});
-  for (const [k, n, href] of [
-    ["approvals", approvals, "/approvals"],
-    ["reports", m?.inbox.reports, "/reports"],
-    ["exceptions", m?.inbox.exceptions, "/attendance/exceptions"],
-    ["custody", m?.inbox.custody, "/custody"],
-    ["overtime", m?.inbox.overtime, "/payroll/overtime"],
-  ] as const)
-    if (n) queue.push({ key: k, label: t(`inbox.${k}`), href, figure: nf.format(n) });
+  // then one row per kind of waiting work; kinds with nothing waiting are not listed
+  const waiting = (m?.waiting ?? []).map((w) => ({
+    key: w.key,
+    label: t(`waiting.${w.key}`),
+    href: w.href,
+    figure: nf.format(w.count),
+  }));
 
-  const queueCard =
-    o || m ? (
-      <Card className={o ? "lg:col-span-2" : undefined} data-testid="decision-queue">
-        <h2 className="font-display text-lg text-ink-900">{t("decisions.title")}</h2>
-        {queue.length === 0 ? (
-          <p className="mt-3 flex items-center gap-2 text-sm text-ink-500">
-            <CircleCheck className="size-4 text-success-600" aria-hidden />
-            {t("decisions.empty")}
-          </p>
-        ) : (
-          <ul className="-mx-3 mt-2 divide-y divide-ink-100">
-            {queue.map((q) => (
-              <li key={q.key}>
-                <Link
-                  href={q.href}
-                  className="flex min-h-12 flex-wrap items-center gap-x-3 rounded-lg px-3 py-2.5 text-sm hover:bg-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gold-500"
-                >
-                  <span className="min-w-0 flex-1 basis-24 text-ink-900">{q.label}</span>
-                  {q.figure ? (
-                    <span className="text-[min(1em,4.5vw)] font-medium text-ink-900 tabular">{q.figure}</span>
-                  ) : null}
-                  <ChevronLeft className="size-4 shrink-0 text-ink-400 ltr:-scale-x-100" aria-hidden />
-                </Link>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Card>
-    ) : null;
+  const rows = (list: typeof decisions) => (
+    <ul className="-mx-3 mt-2 divide-y divide-ink-100">
+      {list.map(({ key, ...q }) => (
+        <li key={key}>
+          <LinkRow {...q} />
+        </li>
+      ))}
+    </ul>
+  );
+  const nothing = (text: string) => (
+    <p className="mt-3 flex items-center gap-2 text-sm text-ink-500">
+      <CircleCheck className="size-4 text-success-600" aria-hidden />
+      {text}
+    </p>
+  );
+
+  const waitingCard = m ? (
+    <Card className={o ? "lg:col-span-2" : undefined} data-testid="decision-queue">
+      {decisions.length ? (
+        <div className="mb-4">
+          <h2 className="font-display text-lg text-ink-900">{t("decisions.title")}</h2>
+          {rows(decisions)}
+        </div>
+      ) : null}
+      <h2 className="font-display text-lg text-ink-900">{t("waiting.title")}</h2>
+      {waiting.length ? rows(waiting) : nothing(t("waiting.empty"))}
+    </Card>
+  ) : null;
 
   const todayCard = m ? (
     <Card>
@@ -122,13 +124,7 @@ export default async function DashboardPage() {
               <Link href={`/projects/${s.id}`} className="min-w-0 truncate text-ink-900 hover:underline">
                 {s.name}
               </Link>
-              <StatusChip tone={!s.morning ? "warning" : s.morning === "NO_WORK_TODAY" ? "neutral" : "success"}>
-                {!s.morning
-                  ? t("today.silent")
-                  : s.morning === "NO_WORK_TODAY"
-                    ? t("today.noWork")
-                    : t("today.running")}
-              </StatusChip>
+              <MorningChip status={s.morning} />
             </li>
           ))}
         </ul>
@@ -160,7 +156,7 @@ export default async function DashboardPage() {
         <>
           {/* decide first, then the one number the owner opens the app for */}
           <div className="grid items-start gap-4 md:gap-6 lg:grid-cols-3">
-            {queueCard}
+            {waitingCard}
             <HeroKpiCard
               label={t("hero.label")}
               value={
@@ -190,7 +186,7 @@ export default async function DashboardPage() {
             />
           </div>
 
-          <div className="phone-pair gap-3 [--pair-min:9.25rem] sm:grid-cols-2 md:gap-4 lg:grid-cols-3 xl:grid-cols-5">
+          <div className="phone-pair gap-3 [--pair-min:9.25rem] sm:grid-cols-2 md:gap-4 lg:grid-cols-3 2xl:grid-cols-6">
             <KpiCard
               label={t("kpi.receivables")}
               value={<MoneyText value={o.kpis.receivables} />}
@@ -210,8 +206,15 @@ export default async function DashboardPage() {
               label={t("kpi.activeProjects")}
               value={nf.format(o.kpis.activeProjects)}
               href="/projects?status=ACTIVE"
-              className="max-lg:col-span-full max-lg:[&:nth-child(even)]:col-span-1"
             />
+            {o.kpis.exceptionsToday !== null ? (
+              <KpiCard
+                label={t("kpi.exceptions")}
+                value={nf.format(o.kpis.exceptionsToday)}
+                href="#today-exceptions"
+                tone={o.kpis.exceptionsToday > 0 ? "attention" : "default"}
+              />
+            ) : null}
           </div>
 
           <div className="grid items-start gap-4 md:gap-6 lg:grid-cols-3">
@@ -245,116 +248,71 @@ export default async function DashboardPage() {
             {todayCard}
           </div>
 
-          <div className="grid items-start gap-4 md:gap-6 lg:grid-cols-3">
-            <Card className={followUps ? "lg:col-span-2" : "lg:col-span-3"}>
+          <div className="grid items-start gap-4 md:gap-6 lg:grid-cols-2">
+            <Card>
+              <PositionTrendChart data={o.trend} />
+            </Card>
+            <Card>
               <CollectedSpentChart data={o.series} />
             </Card>
+            {o.estimates ? (
+              <Card>
+                <EstimatesSentChart data={o.estimates} />
+              </Card>
+            ) : null}
+            {o.stock ? (
+              <Card>
+                <StockBySiteChart sites={o.stock} />
+              </Card>
+            ) : null}
+            {o.pipeline ? (
+              <Card>
+                <PipelineCard stages={o.pipeline.stages} />
+              </Card>
+            ) : null}
+            {o.kpis.exceptionsToday !== null ? (
+              <Card id="today-exceptions" className="scroll-mt-20">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-display text-lg text-ink-900">{t("todayExceptions.title")}</h2>
+                  <Link href="/attendance/exceptions" className="flex min-h-11 items-center text-sm underline">
+                    {t("todayExceptions.all")}
+                  </Link>
+                </div>
+                {o.todayExceptions.length === 0 ? (
+                  nothing(t("todayExceptions.empty"))
+                ) : (
+                  <ul className="-mx-3 mt-2 divide-y divide-ink-100">
+                    {o.todayExceptions.map((e) => (
+                      <li key={e.id}>
+                        <LinkRow
+                          href="/attendance/exceptions"
+                          label={
+                            <>
+                              <span className="block">
+                                {e.employee} · {ta(`kinds.${e.kind}`)}
+                              </span>
+                              {e.project ? <span className="text-xs text-ink-500">{e.project}</span> : null}
+                            </>
+                          }
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Card>
+            ) : null}
             {followUps}
           </div>
         </>
       ) : m ? (
         <div className="grid items-start gap-4 md:gap-6 lg:grid-cols-2">
-          {queueCard}
+          {waitingCard}
           {todayCard}
           {followUps}
         </div>
       ) : null}
 
-      {a ? (
-        <section className="space-y-3 md:space-y-4" aria-labelledby="acc-h">
-          <h2 id="acc-h" className="font-display text-lg text-ink-900">
-            {t("accountant.title")}
-          </h2>
-          <div className="phone-pair gap-3 [--pair-min:9.25rem] sm:grid-cols-2 md:gap-4 lg:grid-cols-4">
-            <KpiCard
-              label={t("accountant.overdue")}
-              value={<MoneyText value={a.overdue.open} />}
-              footer={t("accountant.overdueBody", { n: a.overdue.count })}
-              href="/finance/invoices"
-              tone={a.overdue.count > 0 ? "attention" : "default"}
-            />
-            <KpiCard label={t("accountant.suggestions")} value={nf.format(a.suggestions)} href="/finance/locks" />
-            <KpiCard
-              label={t("accountant.custody")}
-              value={<MoneyText value={a.custody.amount} />}
-              footer={t("accountant.custodyBody", { n: a.custody.count })}
-              href="/custody"
-            />
-            <KpiCard
-              label={t("accountant.contractors")}
-              value={<MoneyText value={a.contractors.amount} />}
-              footer={t("accountant.contractorsBody", { n: a.contractors.count })}
-            />
-          </div>
-          <div className="grid items-start gap-4 md:gap-6 lg:grid-cols-3">
-            <Card className="lg:col-span-2">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h3 className="font-display text-base text-ink-900">{t("accountant.dueWeek")}</h3>
-                <MoneyText value={a.dueTotal} className="font-medium text-ink-900" />
-              </div>
-              {a.due.length === 0 ? <p className="mt-2 text-sm text-ink-500">{t("accountant.noDue")}</p> : null}
-              <ul className="-mx-3 mt-2 divide-y divide-ink-100 text-sm">
-                {a.due.map((i) => (
-                  <li key={i.id}>
-                    <Link
-                      href={`/finance/invoices/${i.id}`}
-                      className="grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 rounded-lg px-3 py-2 hover:bg-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gold-500"
-                    >
-                      <span className="min-w-0">
-                        <span className="block truncate text-ink-900">
-                          {i.client}
-                          {i.project ? ` · ${i.project}` : ""}
-                        </span>
-                        <span className="text-xs text-ink-500">
-                          <bdi dir="ltr">{i.number}</bdi>
-                          {i.dueDate ? (
-                            <>
-                              {" · "}
-                              <DateText value={i.dueDate} />
-                            </>
-                          ) : null}
-                        </span>
-                      </span>
-                      <MoneyText value={i.open} className="font-medium text-ink-900" />
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            </Card>
-            <Card>
-              <h3 className="font-display text-base text-ink-900">{t("accountant.payroll")}</h3>
-              {a.payroll ? (
-                <Link
-                  href={`/payroll/${a.payroll.id}`}
-                  className="-mx-3 mt-2 flex items-center gap-3 rounded-lg px-3 py-2 hover:bg-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gold-500"
-                >
-                  <span className="min-w-0 flex-1 space-y-1">
-                    <span className="block text-sm font-medium text-ink-900">
-                      {t("accountant.payrollMonth", { month: a.payroll.month })}
-                    </span>
-                    <StatusChip tone="info">
-                      {(await getTranslations("payroll"))(`statuses.${a.payroll.status}`)}
-                    </StatusChip>
-                    {a.payroll.windowEndsAt && a.payroll.status === "DISPUTE_WINDOW" ? (
-                      <span className="block text-xs text-ink-500">
-                        {t("accountant.window", { date: cairoDmy(a.payroll.windowEndsAt) })}
-                      </span>
-                    ) : null}
-                    {a.payroll.payoutDate ? (
-                      <span className="block text-xs text-ink-500">
-                        {t("accountant.payout", { date: dmy(a.payroll.payoutDate) })}
-                      </span>
-                    ) : null}
-                  </span>
-                  <ChevronLeft className="size-4 shrink-0 text-ink-400 ltr:-scale-x-100" aria-hidden />
-                </Link>
-              ) : (
-                <p className="mt-2 text-sm text-ink-500">{t("accountant.noPayroll")}</p>
-              )}
-            </Card>
-          </div>
-        </section>
-      ) : null}
+      {a ? <AccountantSection a={a} showTrend={!o} /> : null}
 
       {!o && !m ? followUps : null}
     </div>

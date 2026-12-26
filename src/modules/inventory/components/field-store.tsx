@@ -1,10 +1,16 @@
 "use client";
+/**
+ * The site store on the phone (engineer, storekeeper). Everything it needs for a site is kept on the phone, so it
+ * opens and records without signal; writes go straight to the server, or wait in the outbox.
+ */
 import {
   AlertTriangle,
   ArrowDownToLine,
+  ArrowLeftRight,
   ArrowUpFromLine,
   Check,
   ClipboardList,
+  CloudOff,
   PackageX,
   Truck,
   Undo2,
@@ -13,29 +19,47 @@ import {
 import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
+import { useConfirm } from "@/components/trust/confirm";
+import { DateText } from "@/components/trust/date-text";
 import { EmptyState } from "@/components/trust/empty-state";
 import { InlineError } from "@/components/trust/inline-error";
 import { QtyText } from "@/components/trust/money-text";
 import { PlanBar } from "@/components/trust/plan-bar";
 import { Button } from "@/components/ui/button";
-import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Card, Skeleton } from "@/components/ui/skeleton";
-import type { ActionResult } from "@/lib/actions/define-action";
-import { useErrorText } from "@/lib/actions/use-action";
-import { normalizeNumberInput } from "@/lib/digits";
-import { formatQty } from "@/lib/money";
+import { TabCount, Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useCachedRead } from "@/field/cache";
 import { api } from "@/field/device";
-import { enqueue } from "@/field/outbox/outbox";
-import type { MaterialOption, StoreRow } from "../repo";
-import { MovementForm, type FormType, type MovementOutcome } from "./movement-form";
+import { watchOutbox } from "@/field/outbox/outbox";
+import { mediaStep } from "@/field/photos";
+import { sendOrQueue, type Sent } from "@/field/send";
+import { useErrorText } from "@/lib/actions/use-action";
+import { normalizeArabic } from "@/lib/arabic";
+import { formatQty } from "@/lib/money";
+import type { MaterialOption, MovementRow, PurchaseRequestRow, StoreRow } from "../repo";
+import { LastMovements, MyRequests } from "./field-records";
+import { ReasonSheet, RequestSheet, TransferSheet } from "./field-sheets";
+import {
+  MovementForm,
+  type FormType,
+  type MovementOutcome,
+  type MovementPayload,
+  type SiteFiles,
+} from "./movement-form";
 
-type Project = { id: string; name: string; code: string };
+type Project = { id: string; name: string; code: string; status: string };
 type Store = {
   rows: StoreRow[];
   incoming: { id: string; material: string; qty: string; unit: string; from: string }[];
+  requests: PurchaseRequestRow[];
+  movements: MovementRow[];
+  materials: MaterialOption[];
+  evidence: { photo: boolean; signature: boolean };
 };
 type Party = { id: string; name: string };
+type Parties = { suppliers: Party[]; contractors: Party[] };
+export type StoreSection = "store" | "requests" | "movements";
 
 const BUTTONS: { type: FormType; key: string; icon: typeof ArrowDownToLine }[] = [
   { type: "RECEIPT", key: "receipt", icon: ArrowDownToLine },
@@ -44,74 +68,83 @@ const BUTTONS: { type: FormType; key: string; icon: typeof ArrowDownToLine }[] =
   { type: "WRITE_OFF", key: "writeOff", icon: PackageX },
 ];
 
-export function FieldStore({ projects }: { projects: Project[] }) {
+export function FieldStore({
+  projects,
+  canTransfer = false,
+  initialProject,
+  initialSection = "store",
+}: {
+  projects: Project[];
+  canTransfer?: boolean;
+  initialProject?: string;
+  initialSection?: StoreSection;
+}) {
   const t = useTranslations("fieldStore");
-  const tf = t;
   const ts = useTranslations("stock");
   const tc = useTranslations("common");
   const errorText = useErrorText();
-  const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
-  const [store, setStore] = useState<Store | null>(null);
-  const [parties, setParties] = useState<{ suppliers: Party[]; contractors: Party[] }>({
-    suppliers: [],
-    contractors: [],
-  });
-  const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState<FormType | null>(null);
+  const [ask, confirmDialog] = useConfirm();
+  const [projectId, setProjectId] = useState(
+    projects.some((p) => p.id === initialProject) ? initialProject! : (projects[0]?.id ?? ""),
+  );
+  const [section, setSection] = useState<StoreSection>(initialSection);
+  const [version, setVersion] = useState(0);
+  const reload = useCallback(() => setVersion((x) => x + 1), []);
+  const [open, setOpen] = useState<{ type: FormType; requestId?: string } | null>(null);
+  const [requesting, setRequesting] = useState<{ editing: PurchaseRequestRow | null } | null>(null);
+  const [transferring, setTransferring] = useState(false);
   const [rejecting, setRejecting] = useState<string | null>(null);
   const [overConfirm, setOverConfirm] = useState<{ id: string; overQty: string } | null>(null);
-  const [requesting, setRequesting] = useState(false);
-  const [tick, setTick] = useState(0);
-  const reload = () => setTick((x) => x + 1);
+  const [handled, setHandled] = useState<string[]>([]);
 
+  const store = useCachedRead<Store>(
+    projectId ? `store:${projectId}` : null,
+    `/api/v1/field/projects/${projectId}/store`,
+    version,
+  );
+  const parties = useCachedRead<Parties>("parties", "/api/v1/field/parties", version);
+  const data = store.data;
+
+  // the page itself must also open without signal; and what left the outbox changes what the store holds
   useEffect(() => {
-    if (!projectId) return;
-    let live = true;
-    void api<Store>(`/api/v1/field/projects/${projectId}/store`).then((r) => {
-      if (!live) return;
-      if (r.ok) {
-        setStore(r.data);
-        setError(null);
-      } else setError(errorText(r));
+    if (navigator.serviceWorker?.controller)
+      void caches
+        .open("field-pages")
+        .then((c) => c.add("/field/store"))
+        .catch(() => undefined);
+    let before = 0;
+    return watchOutbox((items) => {
+      const n = items.filter((i) => i.url.startsWith("/api/v1/field/")).length;
+      if (n < before) reload();
+      before = n;
     });
-    return () => {
-      live = false;
-    };
-  }, [projectId, tick, errorText]);
+  }, [reload]);
 
-  useEffect(() => {
-    void api<{ suppliers: Party[]; contractors: Party[] }>("/api/v1/field/parties").then(
-      (r) => r.ok && setParties(r.data),
-    );
-  }, []);
+  const show = (project: string, next: StoreSection) => {
+    setProjectId(project);
+    setSection(next);
+    window.history.replaceState(null, "", `?project=${project}&tab=${next}`);
+  };
 
+  const materials = data?.materials;
   const search = useCallback(
     async (q: string): Promise<MaterialOption[]> => {
-      const r = await api<MaterialOption[]>(
-        `/api/v1/field/projects/${projectId}/materials${q ? `?q=${encodeURIComponent(q)}` : ""}`,
-      );
-      return r.ok ? r.data : [];
+      const kept = materials ?? [];
+      if (!q) return kept;
+      const r = await api<MaterialOption[]>(`/api/v1/field/projects/${projectId}/materials?q=${encodeURIComponent(q)}`);
+      if (r.ok) return r.data;
+      const key = normalizeArabic(q);
+      return kept.filter((m) => normalizeArabic(m.name).includes(key));
     },
-    [projectId],
+    [projectId, materials],
   );
 
-  const confirm = async (id: string, varianceReason?: string) => {
-    const r = await api<{ status: string }>(`/api/v1/field/stock/transfers/${id}/confirm`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ varianceReason: varianceReason ?? null }),
-    });
-    if (r.ok) {
-      toast.success(r.data.status === "POSTED" ? ts("confirmed") : ts("pendingApproval"));
-      reload();
-      return;
-    }
-    const over = Array.isArray(r.details) ? (r.details as { overQty?: string }[]).find((d) => d.overQty) : undefined;
-    if (over?.overQty && !varianceReason) {
-      setOverConfirm({ id, overQty: over.overQty });
-      return;
-    }
-    toast.error(errorText(r));
+  /** The toast and the refresh after any write; false when the server refused it. */
+  const settle = <T,>(sent: Sent<T>, done: string) => {
+    if (!sent.queued && !sent.result.ok) return false;
+    toast.success(sent.queued ? t("queued") : done);
+    reload();
+    return true;
   };
 
   if (projects.length === 0)
@@ -120,8 +153,65 @@ export function FieldStore({ projects }: { projects: Project[] }) {
         <EmptyState title={t("noProjects")} />
       </Card>
     );
-
   const current = projects.find((p) => p.id === projectId);
+
+  const submitMovement = async (
+    p: MovementPayload,
+    meta: { materialName: string; unitName: string; files: SiteFiles },
+  ) => {
+    const label = `${ts(`types.${p.type}`)} — ${meta.materialName} ${formatQty(p.qty)} ${meta.unitName} — ${current?.name ?? ""}`;
+    const { photo, signature } = meta.files;
+    const sent = await sendOrQueue<MovementOutcome>([
+      ...(photo ? [mediaStep(projectId, photo.blob, `${t("photoOf")} ${label}`, "RECEIPT", photo.id, photo)] : []),
+      ...(signature
+        ? [mediaStep(projectId, signature.blob, `${t("signature")} — ${label}`, "SIGNATURE", signature.id)]
+        : []),
+      { url: "/api/v1/field/stock/movements", body: { ...p }, label },
+    ]);
+    return sent.queued
+      ? { ok: true as const, data: { movementId: p.clientMutationId, status: "QUEUED", overQty: null } }
+      : sent.result;
+  };
+
+  const confirm = async (id: string, varianceReason?: string) => {
+    const sent = await sendOrQueue<{ status: string }>([
+      {
+        url: `/api/v1/field/stock/transfers/${id}/confirm`,
+        body: { varianceReason: varianceReason ?? null },
+        label: `${ts("confirm")} — ${data?.incoming.find((x) => x.id === id)?.material ?? ""}`,
+      },
+    ]);
+    if (!sent.queued && !sent.result.ok) {
+      const r = sent.result;
+      const over = Array.isArray(r.details) ? (r.details as { overQty?: string }[]).find((d) => d.overQty) : undefined;
+      if (over?.overQty && !varianceReason) return setOverConfirm({ id, overQty: over.overQty });
+      return void toast.error(errorText(r));
+    }
+    setHandled((x) => [...x, id]);
+    settle(
+      sent,
+      sent.queued || !sent.result.ok || sent.result.data.status === "POSTED" ? ts("confirmed") : ts("pendingApproval"),
+    );
+  };
+
+  const withdraw = async (r: PurchaseRequestRow) => {
+    const names = r.lines.map((l) => l.material).join("، ");
+    if (!(await ask({ title: t("withdrawTitle"), body: names, action: t("withdraw"), danger: true }))) return;
+    const sent = await sendOrQueue([
+      { url: `/api/v1/field/purchase-requests/${r.id}/cancel`, body: {}, label: `${t("withdraw")} — ${names}` },
+    ]);
+    if (!settle(sent, t("withdrawn")) && !sent.queued && !sent.result.ok) toast.error(errorText(sent.result));
+  };
+
+  // a handed-over site takes nothing new: only what inventory/core still accepts is offered
+  const handedOver = current?.status === "HANDED_OVER";
+  const incoming = data?.incoming.filter((r) => !handled.includes(r.id)) ?? [];
+  const mine = data?.requests.filter((r) => r.mine) ?? [];
+  // whoever moves stock between sites (the storekeeper) follows every request, not only their own
+  const listed = canTransfer ? (data?.requests ?? []) : mine;
+  const waiting = listed.filter((r) => r.status === "PENDING").length;
+  const targets = projects.filter((p) => p.id !== projectId && ["PLANNED", "ACTIVE", "ON_HOLD"].includes(p.status));
+
   return (
     <div className="space-y-4">
       <h1 className="font-display text-xl text-ink-900">{t("title")}</h1>
@@ -132,10 +222,7 @@ export function FieldStore({ projects }: { projects: Project[] }) {
               key={p.id}
               type="button"
               aria-pressed={p.id === projectId}
-              onClick={() => {
-                setStore(null);
-                setProjectId(p.id);
-              }}
+              onClick={() => show(p.id, section)}
               className="min-h-11 shrink-0 rounded-full border border-ink-200 px-4 text-sm text-ink-700 aria-pressed:border-ink-950 aria-pressed:bg-ink-950 aria-pressed:text-cream"
             >
               {p.name}
@@ -146,36 +233,75 @@ export function FieldStore({ projects }: { projects: Project[] }) {
         <p className="text-sm text-ink-500">{current?.name}</p>
       )}
 
+      {store.savedAt ? (
+        <p role="status" className="flex items-center gap-2 rounded-xl bg-ink-100 p-3 text-sm text-ink-700">
+          <CloudOff aria-hidden className="size-4 shrink-0" />
+          <span>
+            {t("savedCopy")} <DateText value={new Date(store.savedAt)} time />
+          </span>
+        </p>
+      ) : null}
+
+      {handedOver ? (
+        <p role="note" className="rounded-xl bg-warning-50 p-3 text-sm text-warning-700">
+          {ts("handedOverHint")}
+        </p>
+      ) : null}
+
       <section aria-label={t("actions")} className="phone-pair gap-3 sm:grid-cols-2">
-        {BUTTONS.map((b) => (
+        {(handedOver ? BUTTONS.filter((b) => b.type === "WRITE_OFF") : BUTTONS).map((b) => (
           <Button
             key={b.type}
             size="lg"
             variant={b.type === "RECEIPT" ? "gold" : "secondary"}
             className="h-20 flex-col gap-1 text-base"
-            onClick={() => setOpen(b.type)}
+            disabled={!data}
+            onClick={() => setOpen({ type: b.type })}
           >
             <b.icon aria-hidden className="size-6" />
             {t(b.key)}
           </Button>
         ))}
-        <Button variant="secondary" className="min-h-12" onClick={() => setOpen("RETURN_TO_SUPPLIER")}>
+        <Button
+          variant="secondary"
+          className="min-h-12"
+          disabled={!data}
+          onClick={() => setOpen({ type: "RETURN_TO_SUPPLIER" })}
+        >
           <Truck aria-hidden className="rtl:-scale-x-100" />
           {t("returnToSupplier")}
         </Button>
-        <Button variant="secondary" className="min-h-12" onClick={() => setRequesting(true)}>
-          <ClipboardList aria-hidden />
-          {t("request")}
-        </Button>
+        {handedOver ? null : (
+          <Button
+            variant="secondary"
+            className="min-h-12"
+            disabled={!data}
+            onClick={() => setRequesting({ editing: null })}
+          >
+            <ClipboardList aria-hidden />
+            {t("request")}
+          </Button>
+        )}
+        {canTransfer ? (
+          <Button variant="secondary" className="min-h-12" disabled={!data} onClick={() => setTransferring(true)}>
+            <ArrowLeftRight aria-hidden />
+            {t("transfer")}
+          </Button>
+        ) : null}
       </section>
 
-      <InlineError error={error} />
+      <InlineError error={store.error ? errorText(store.error) : null} />
+      {store.error || store.savedAt ? (
+        <Button variant="secondary" className="min-h-12 w-full" onClick={store.retry}>
+          {tc("retry")}
+        </Button>
+      ) : null}
 
-      {store?.incoming.length ? (
+      {incoming.length ? (
         <Card>
           <h2 className="mb-2 font-medium text-ink-900">{ts("incoming")}</h2>
           <ul className="space-y-3">
-            {store.incoming.map((r) => (
+            {incoming.map((r) => (
               <li key={r.id} className="rounded-xl bg-gold-50 p-3">
                 <p className="font-medium text-ink-900">
                   {r.material} · <QtyText value={r.qty} unit={r.unit} />
@@ -184,10 +310,12 @@ export function FieldStore({ projects }: { projects: Project[] }) {
                   {ts("from")}: {r.from}
                 </p>
                 <div className="mt-2 flex flex-wrap gap-2">
-                  <Button className="min-h-11 flex-1" onClick={() => confirm(r.id)}>
-                    <Check aria-hidden />
-                    {ts("confirm")}
-                  </Button>
+                  {handedOver ? null : (
+                    <Button className="min-h-11 flex-1" onClick={() => confirm(r.id)}>
+                      <Check aria-hidden />
+                      {ts("confirm")}
+                    </Button>
+                  )}
                   <Button className="min-h-11" variant="secondary" onClick={() => setRejecting(r.id)}>
                     <X aria-hidden />
                     {ts("rejectTransfer")}
@@ -199,101 +327,114 @@ export function FieldStore({ projects }: { projects: Project[] }) {
         </Card>
       ) : null}
 
-      <section aria-labelledby="plan-list">
-        <h2 id="plan-list" className="mb-2 text-sm font-medium text-ink-500">
-          {t("planList")}
-        </h2>
-        {!store ? (
-          <div className="space-y-2">
-            <Skeleton className="h-16 w-full" />
-            <Skeleton className="h-16 w-full" />
-          </div>
-        ) : store.rows.length === 0 ? (
-          <Card>
-            <EmptyState title={ts("empty")} body={ts("emptyBody")} />
-          </Card>
+      <Tabs value={section} onValueChange={(v) => show(projectId, v as StoreSection)}>
+        <TabsList aria-label={t("sections")}>
+          <TabsTrigger value="store">{t("planList")}</TabsTrigger>
+          <TabsTrigger value="requests">
+            {canTransfer ? t("siteRequests") : t("myRequests")}
+            {waiting ? <TabCount n={waiting} /> : null}
+          </TabsTrigger>
+          <TabsTrigger value="movements">{t("lastMovements")}</TabsTrigger>
+        </TabsList>
+        {!data ? (
+          store.error ? null : (
+            <div className="mt-3 space-y-2">
+              <Skeleton className="h-16 w-full" />
+              <Skeleton className="h-16 w-full" />
+            </div>
+          )
         ) : (
-          <ul className="space-y-2">
-            {store.rows.map((r) => (
-              <li key={r.materialId}>
-                <Card className="p-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="font-medium text-ink-900">{r.name}</p>
-                    {r.over ? (
-                      <span className="flex items-center gap-1 text-sm text-danger-600">
-                        <AlertTriangle aria-hidden className="size-3.5" />
-                        {ts("overText", { qty: formatQty(r.variance ?? r.received) })}
-                      </span>
-                    ) : null}
-                  </div>
-                  <PlanBar
-                    percent={r.percent}
-                    label={ts("barLabel", {
-                      name: r.name,
-                      received: formatQty(r.received),
-                      plan: formatQty(r.revised ?? "0"),
-                    })}
-                    className="my-2"
-                  />
-                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-500">
-                    <span>
-                      {ts("onHand")}: <QtyText value={r.onHand} unit={r.unit} className="text-ink-900" />
-                    </span>
-                    {r.remaining ? (
-                      <span>
-                        {ts("remaining")}: <QtyText value={r.remaining} unit={r.unit} />
-                      </span>
-                    ) : null}
-                  </div>
+          <>
+            <TabsContent value="store" className="mt-3">
+              <h2 className="sr-only">{t("planList")}</h2>
+              {data.rows.length === 0 ? (
+                <Card>
+                  <EmptyState title={ts("empty")} body={ts("emptyBody")} />
                 </Card>
-              </li>
-            ))}
-          </ul>
+              ) : (
+                <ul className="space-y-2">
+                  {data.rows.map((r) => (
+                    <li key={r.materialId}>
+                      <Card className="p-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="font-medium text-ink-900">{r.name}</p>
+                          {r.over ? (
+                            <span className="flex items-center gap-1 text-sm text-danger-600">
+                              <AlertTriangle aria-hidden className="size-3.5" />
+                              {ts("overText", { qty: formatQty(r.variance ?? r.received) })}
+                            </span>
+                          ) : null}
+                        </div>
+                        <PlanBar
+                          percent={r.percent}
+                          label={ts("barLabel", {
+                            name: r.name,
+                            received: formatQty(r.received),
+                            plan: formatQty(r.revised ?? "0"),
+                          })}
+                          className="my-2"
+                        />
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-500">
+                          <span>
+                            {ts("onHand")}: <QtyText value={r.onHand} unit={r.unit} className="text-ink-900" />
+                          </span>
+                          {r.remaining ? (
+                            <span>
+                              {ts("remaining")}: <QtyText value={r.remaining} unit={r.unit} />
+                            </span>
+                          ) : null}
+                        </div>
+                      </Card>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </TabsContent>
+            <TabsContent value="requests" className="mt-3">
+              <MyRequests
+                requests={listed}
+                siteWide={canTransfer}
+                handedOver={handedOver}
+                onReceive={(r) => setOpen({ type: "RECEIPT", requestId: r.id })}
+                onEdit={(r) => setRequesting({ editing: r })}
+                onWithdraw={withdraw}
+              />
+            </TabsContent>
+            <TabsContent value="movements" className="mt-3">
+              <LastMovements rows={data.movements} />
+            </TabsContent>
+          </>
         )}
-      </section>
+      </Tabs>
 
       <Sheet open={!!open} onOpenChange={(v) => !v && setOpen(null)}>
         <SheetContent closeLabel={tc("close")}>
           <SheetHeader>
-            <SheetTitle>{open ? ts(`types.${open}`) : ""}</SheetTitle>
+            <SheetTitle>{open ? ts(`types.${open.type}`) : ""}</SheetTitle>
             <SheetDescription>{current?.name}</SheetDescription>
           </SheetHeader>
           <SheetBody>
-            {open ? (
+            {open && data ? (
               <MovementForm
-                key={open}
+                key={open.type}
                 projectId={projectId}
-                types={[open]}
+                types={[open.type]}
                 big
-                searchMaterials={search}
-                suppliers={parties.suppliers}
-                contractors={parties.contractors}
                 offlineOk
-                submit={async (p, meta) => {
-                  const body = { ...p, capturedAt: new Date().toISOString() };
-                  // offline (or the request never reached the server): queue it; the outbox replays it in order
-                  const queue = async () => {
-                    await enqueue({
-                      url: "/api/v1/field/stock/movements",
-                      body,
-                      label: `${ts(`types.${p.type}`)} — ${meta.materialName} ${formatQty(p.qty)} ${meta.unitName} — ${current?.name ?? ""}`,
-                    });
-                    return {
-                      ok: true as const,
-                      data: { movementId: p.clientMutationId, status: "QUEUED", overQty: null },
-                    };
-                  };
-                  if (navigator.onLine === false) return queue();
-                  const r = await api<MovementOutcome & { replay: boolean }>("/api/v1/field/stock/movements", {
-                    method: "POST",
-                    headers: { "content-type": "application/json" },
-                    body: JSON.stringify(body),
-                  });
-                  return !r.ok && r.code === "OFFLINE" ? queue() : r;
+                searchMaterials={search}
+                suppliers={parties.data?.suppliers ?? []}
+                contractors={parties.data?.contractors ?? []}
+                site={{
+                  stamp: current?.code ?? "",
+                  requirePhoto: data.evidence.photo,
+                  requireSignature: data.evidence.signature,
                 }}
+                requests={data.requests}
+                initialRequestId={open.requestId}
+                submit={submitMovement}
                 onDone={(r) => {
                   toast.success(
-                    r.status === "QUEUED" ? tf("queued") : r.status === "POSTED" ? ts("posted") : ts("pendingApproval"),
+                    r.status === "QUEUED" ? t("queued") : r.status === "POSTED" ? ts("posted") : ts("pendingApproval"),
                   );
                   setOpen(null);
                   reload();
@@ -304,8 +445,36 @@ export function FieldStore({ projects }: { projects: Project[] }) {
         </SheetContent>
       </Sheet>
 
+      {requesting && data ? (
+        <RequestSheet
+          projectId={projectId}
+          editing={requesting.editing}
+          materials={data.materials}
+          rows={data.rows}
+          search={search}
+          onClose={() => setRequesting(null)}
+          onDone={(queued) => {
+            toast.success(queued ? t("queued") : ts("requested"));
+            setRequesting(null);
+            reload();
+          }}
+        />
+      ) : null}
+      {transferring && data ? (
+        <TransferSheet
+          projectId={projectId}
+          materials={data.materials}
+          targets={targets}
+          onClose={() => setTransferring(false)}
+          onDone={(queued) => {
+            toast.success(queued ? t("queued") : ts("transferred"));
+            setTransferring(false);
+            reload();
+          }}
+        />
+      ) : null}
       {overConfirm ? (
-        <RejectSheet
+        <ReasonSheet
           title={ts("confirm")}
           label={ts("varianceReason")}
           note={ts("overPlan", { qty: formatQty(overConfirm.overQty) })}
@@ -318,218 +487,30 @@ export function FieldStore({ projects }: { projects: Project[] }) {
           }}
         />
       ) : null}
-      {requesting ? (
-        <RequestSheet
-          projectId={projectId}
-          search={search}
-          onClose={() => setRequesting(false)}
-          onDone={() => {
-            toast.success(ts("requested"));
-            setRequesting(false);
-          }}
-        />
-      ) : null}
       {rejecting ? (
-        <RejectSheet
+        <ReasonSheet
           title={ts("rejectTransfer")}
           label={ts("rejectReason")}
+          note={t("rejectHint")}
           onClose={() => setRejecting(null)}
           onSubmit={async (reason) => {
-            const r = await api(`/api/v1/field/stock/transfers/${rejecting}/reject`, {
-              method: "POST",
-              body: JSON.stringify({ reason }),
-            });
-            if (!r.ok) return errorText(r);
-            toast.success(ts("rejected"));
+            const id = rejecting;
+            const sent = await sendOrQueue([
+              {
+                url: `/api/v1/field/stock/transfers/${id}/reject`,
+                body: { reason },
+                label: `${ts("rejectTransfer")} — ${data?.incoming.find((x) => x.id === id)?.material ?? ""}`,
+              },
+            ]);
+            if (!sent.queued && !sent.result.ok) return errorText(sent.result);
+            setHandled((x) => [...x, id]);
             setRejecting(null);
-            reload();
+            settle(sent, ts("rejected"));
             return null;
           }}
         />
       ) : null}
+      {confirmDialog}
     </div>
-  );
-}
-
-function RejectSheet({
-  title,
-  label,
-  note,
-  onClose,
-  onSubmit,
-}: {
-  title: string;
-  label: string;
-  note?: string;
-  onClose: () => void;
-  onSubmit: (reason: string) => Promise<string | null>;
-}) {
-  const ts = useTranslations("stock");
-  const tc = useTranslations("common");
-  const [reason, setReason] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  return (
-    <Sheet open onOpenChange={(v) => !v && onClose()}>
-      <SheetContent closeLabel={tc("close")}>
-        <SheetHeader>
-          <SheetTitle>{title}</SheetTitle>
-          <SheetDescription>{note ?? ts("transferHint")}</SheetDescription>
-        </SheetHeader>
-        <SheetBody>
-          <form
-            className="space-y-4"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setBusy(true);
-              setError(await onSubmit(reason));
-              setBusy(false);
-            }}
-          >
-            <Field id="rj-reason" label={label}>
-              <Textarea
-                id="rj-reason"
-                rows={3}
-                required
-                minLength={3}
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-              />
-            </Field>
-            <InlineError error={error} />
-            <Button type="submit" size="lg" className="w-full" loading={busy}>
-              {title}
-            </Button>
-          </form>
-        </SheetBody>
-      </SheetContent>
-    </Sheet>
-  );
-}
-
-function RequestSheet({
-  projectId,
-  search,
-  onClose,
-  onDone,
-}: {
-  projectId: string;
-  search: (q: string) => Promise<MaterialOption[]>;
-  onClose: () => void;
-  onDone: () => void;
-}) {
-  const ts = useTranslations("stock");
-  const tf = useTranslations("fieldStore");
-  const tc = useTranslations("common");
-  const errorText = useErrorText();
-  const [list, setList] = useState<MaterialOption[]>([]);
-  const [materialId, setMaterialId] = useState("");
-  const [unitId, setUnitId] = useState("");
-  const [qty, setQty] = useState("");
-  const [reason, setReason] = useState("");
-  const [over, setOver] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [mutationId] = useState(() => crypto.randomUUID());
-  useEffect(() => {
-    let live = true;
-    void search("").then((r) => live && setList(r));
-    return () => {
-      live = false;
-    };
-  }, [search]);
-  const material = list.find((m) => m.id === materialId);
-  return (
-    <Sheet open onOpenChange={(v) => !v && onClose()}>
-      <SheetContent closeLabel={tc("close")}>
-        <SheetHeader>
-          <SheetTitle>{tf("request")}</SheetTitle>
-          <SheetDescription>{ts("overPlanLine")}</SheetDescription>
-        </SheetHeader>
-        <SheetBody>
-          <form
-            className="space-y-4"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setBusy(true);
-              setError(null);
-              const r = await api<{ requestId: string }>("/api/v1/field/purchase-requests", {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({
-                  projectId,
-                  clientMutationId: mutationId,
-                  capturedAt: new Date().toISOString(),
-                  lines: [{ materialId, qty, unitId, reason: reason || null }],
-                }),
-              });
-              setBusy(false);
-              if (r.ok) return onDone();
-              const o = Array.isArray(r.details)
-                ? (r.details as { overQty?: string }[]).find((d) => d.overQty)
-                : undefined;
-              if (o?.overQty) setOver(o.overQty);
-              setError(errorText(r));
-            }}
-          >
-            <Field id="rq-mat" label={ts("material")}>
-              <NativeSelect
-                id="rq-mat"
-                required
-                className="h-12 text-base"
-                value={materialId}
-                onChange={(e) => {
-                  setMaterialId(e.target.value);
-                  setUnitId(list.find((m) => m.id === e.target.value)?.units[0]?.id ?? "");
-                }}
-              >
-                <option value="">{ts("chooseMaterial")}</option>
-                {list.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-              </NativeSelect>
-            </Field>
-            <div className="phone-pair gap-3 sm:grid-cols-2">
-              <Field id="rq-qty" label={ts("qty")}>
-                <Input
-                  id="rq-qty"
-                  required
-                  dir="ltr"
-                  inputMode="decimal"
-                  className="h-12 text-base"
-                  value={qty}
-                  onChange={(e) => setQty(normalizeNumberInput(e.target.value))}
-                />
-              </Field>
-              <Field id="rq-unit" label={ts("unit")}>
-                <NativeSelect
-                  id="rq-unit"
-                  className="h-12 text-base"
-                  value={unitId}
-                  onChange={(e) => setUnitId(e.target.value)}
-                >
-                  {(material?.units ?? []).map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.name}
-                    </option>
-                  ))}
-                </NativeSelect>
-              </Field>
-            </div>
-            {over ? (
-              <Field id="rq-reason" label={ts("lineReason")} hint={ts("overPlan", { qty: formatQty(over) })}>
-                <Textarea id="rq-reason" rows={2} required value={reason} onChange={(e) => setReason(e.target.value)} />
-              </Field>
-            ) : null}
-            <InlineError error={error} />
-            <Button type="submit" size="lg" className="w-full" loading={busy}>
-              {tf("request")}
-            </Button>
-          </form>
-        </SheetBody>
-      </SheetContent>
-    </Sheet>
   );
 }

@@ -5,7 +5,7 @@ import { EXPORT_KINDS, exportRun } from "@/modules/payroll/export";
 
 export const dynamic = "force-dynamic";
 
-/** GET /api/payroll/:runId/export/:kind — bank | cash | journal (xlsx), after the owner's approval. */
+/** GET /api/payroll/:runId/export/:kind — summary | bank | cash | journal (xlsx), after the owner's approval. */
 export const GET = route<{ runId: string; kind: string }>(async (_req, { params }) => {
   const ctx = await requireCtx();
   const p = z.object({ runId: z.string().min(1).max(64), kind: z.enum(EXPORT_KINDS) }).parse(await params);

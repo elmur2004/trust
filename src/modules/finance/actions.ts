@@ -22,6 +22,12 @@ export const issueInvoiceAction = defineAction(
   },
 );
 
+export const reinvoiceQuotationAction = defineAction(z.object({ quotationId: zId }), async (ctx, i) => {
+  const r = await svc.reinvoiceQuotation(ctx, i);
+  refresh(r.invoiceId);
+  return r;
+});
+
 export const updateDraftInvoiceAction = defineAction(
   z.object({ invoiceId: zId, dueDate: zDate.nullable() }),
   async (ctx, i) => {
@@ -46,6 +52,8 @@ const refreshAll = () => {
   revalidatePath("/projects", "layout");
 };
 
+const splitInput = z.array(z.object({ invoiceId: zId, amount: money })).max(50);
+
 export const recordPaymentAction = defineAction(
   z.object({
     clientId: zId,
@@ -54,6 +62,7 @@ export const recordPaymentAction = defineAction(
     reference: z.string().max(120).nullish(),
     receivedAt: zDate,
     receiptAssetId: zId.nullish(),
+    allocations: splitInput.nullish(),
     clientMutationId: z.string().uuid(),
   }),
   async (ctx, i) => {
@@ -71,12 +80,15 @@ export const voidPaymentAction = defineAction(z.object({ paymentId: zId, reason 
   return r;
 });
 
-export const allocateCreditAction = defineAction(z.object({ paymentId: zId }), async (ctx, i) => {
-  const { allocateCredit } = await import("./payments");
-  const r = await allocateCredit(ctx, i);
-  refreshAll();
-  return r;
-});
+export const allocateCreditAction = defineAction(
+  z.object({ paymentId: zId, allocations: splitInput.nullish() }),
+  async (ctx, i) => {
+    const { allocateCredit } = await import("./payments");
+    const r = await allocateCredit(ctx, i);
+    refreshAll();
+    return r;
+  },
+);
 
 export const milestoneInvoiceAction = defineAction(z.object({ milestoneId: zId }), async (ctx, i) => {
   const { createMilestoneInvoice } = await import("./payments");
@@ -114,6 +126,7 @@ export const lockPortalAction = defineAction(
     projectId: zId,
     invoiceId: zId,
     suggestionId: zId.nullish(),
+    reason: reason.nullish(),
     message: z.string().max(500).nullish(),
     postCard: z.boolean(),
   }),
@@ -151,6 +164,62 @@ export const evaluateLocksAction = defineAction(z.object({}), async (ctx) => {
   assertCan(ctx, "portal.lock");
   const { evaluateAll } = await import("./lock");
   const r = await evaluateAll();
+  refreshAll();
+  return r;
+});
+
+// ───────── receipts, requests, the payment plan ─────────
+
+export const searchPaymentClientsAction = defineAction(z.object({ q: z.string().max(80) }), async (ctx, i) => {
+  const { searchPaymentClients } = await import("./repo");
+  return searchPaymentClients(ctx, i.q);
+});
+
+export const clientMoneyAction = defineAction(z.object({ clientId: zId }), async (ctx, i) => {
+  const { clientMoney } = await import("./repo");
+  return clientMoney(ctx, i.clientId);
+});
+
+export const attachReceiptAction = defineAction(z.object({ paymentId: zId, receiptAssetId: zId }), async (ctx, i) => {
+  const { attachPaymentReceipt } = await import("./payments");
+  const r = await attachPaymentReceipt(ctx, i);
+  refreshAll();
+  return r;
+});
+
+export const applyCreditAction = defineAction(z.object({ invoiceId: zId }), async (ctx, i) => {
+  const { applyCreditToInvoice } = await import("./payments");
+  const r = await applyCreditToInvoice(ctx, i);
+  refreshAll();
+  return r;
+});
+
+export const requestPaymentAction = defineAction(z.object({ invoiceId: zId }), async (ctx, i) => {
+  const { requestPayment } = await import("./payments");
+  const r = await requestPayment(ctx, i);
+  refreshAll();
+  return r;
+});
+
+export const saveMilestoneAction = defineAction(
+  z.object({
+    projectId: zId,
+    milestoneId: zId.nullish(),
+    label: z.string().max(120),
+    amount: money,
+    dueDate: zDate.nullish(),
+  }),
+  async (ctx, i) => {
+    const { saveMilestone } = await import("./milestones");
+    const r = await saveMilestone(ctx, i);
+    refreshAll();
+    return r;
+  },
+);
+
+export const deleteMilestoneAction = defineAction(z.object({ milestoneId: zId }), async (ctx, i) => {
+  const { deleteMilestone } = await import("./milestones");
+  const r = await deleteMilestone(ctx, i);
   refreshAll();
   return r;
 });

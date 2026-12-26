@@ -5,7 +5,7 @@ import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { CameraCapture, type CapturedPhoto } from "@/field/camera";
-import { api, collectSamples, ensureDeviceId, postJson, type Sample } from "@/field/device";
+import { api, ensureDeviceId, postJson, startSampling, type Sampler } from "@/field/device";
 
 export type FlowKind = "CHECK_IN" | "CHECK_OUT" | "PING";
 
@@ -24,8 +24,9 @@ const ENDPOINT: Record<FlowKind, (pingId?: string) => string> = {
 };
 
 /**
- * Online-only attempt (no outbox): nonce → 5 GPS samples over ~10 s → selfie (check-in) → site photo → one multipart
- * request. Each server reason code has its Arabic message; the user can start again from scratch.
+ * Online-only attempt (no outbox): nonce → GPS samples → selfie (check-in) → site photo → one multipart request. The
+ * GPS watch stays on while the photos are taken and the newest samples are sent. Each server reason code has its
+ * Arabic message; the user can start again from scratch.
  */
 export function AttendanceFlow({
   kind,
@@ -43,12 +44,13 @@ export function AttendanceFlow({
   const t = useTranslations("field.attendance");
   const [step, setStep] = useState<Step>("locating");
   const [count, setCount] = useState(0);
+  const [total, setTotal] = useState(5);
   const [error, setError] = useState<string | null>(null);
   const [failCode, setFailCode] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const nonce = useRef<string | null>(null);
   const [stamp, setStamp] = useState(projectCode);
-  const samples = useRef<Sample[]>([]);
+  const sampler = useRef<Sampler | null>(null);
   const selfie = useRef<CapturedPhoto | null>(null);
   const needsSelfie = kind === "CHECK_IN";
 
@@ -67,7 +69,7 @@ export function AttendanceFlow({
     let live = true;
     (async () => {
       if (navigator.onLine === false) return fail("OFFLINE");
-      const c = await postJson<{ nonce: string }>("/api/v1/field/attendance/challenge", {
+      const c = await postJson<{ nonce: string; sampleCount: number }>("/api/v1/field/attendance/challenge", {
         projectId,
         kind,
         pingId: pingId ?? null,
@@ -76,8 +78,12 @@ export function AttendanceFlow({
       if (!c.ok) return fail(c.code, c.messageAr);
       nonce.current = c.data.nonce;
       setStamp(`${projectCode} · ${c.data.nonce.slice(0, 8)}`);
+      // the server accepts at most 10 samples
+      const wanted = Math.min(10, Math.max(1, c.data.sampleCount || 5));
+      setTotal(wanted);
+      sampler.current = startSampling(wanted, (n) => live && setCount(n));
       try {
-        samples.current = await collectSamples(5, 10_000, (n) => live && setCount(n));
+        await sampler.current.ready;
       } catch (e) {
         return live && fail((e as Error).message);
       }
@@ -85,19 +91,21 @@ export function AttendanceFlow({
     })();
     return () => {
       live = false;
+      sampler.current?.stop();
     };
   }, [attempt, fail, kind, needsSelfie, pingId, projectId, projectCode]);
 
   const submit = async (site: CapturedPhoto) => {
     setStep("sending");
-    const deviceId = await ensureDeviceId();
+    const [deviceId, samples] = await Promise.all([ensureDeviceId(), sampler.current!.take()]);
+    sampler.current!.stop();
     const form = new FormData();
     form.set(
       "payload",
       JSON.stringify({
         nonce: nonce.current,
         projectId,
-        samples: samples.current,
+        samples,
         deviceId,
         clientMutationId: crypto.randomUUID(),
         capturedAt: new Date().toISOString(),
@@ -128,17 +136,17 @@ export function AttendanceFlow({
           </span>
           <p className="font-medium text-ink-900">{t("locating")}</p>
           <p className="text-sm text-ink-500" aria-live="polite">
-            {t("samples", { n: count, total: 5 })}
+            {t("samples", { n: count, total })}
           </p>
           <div
             className="mx-auto flex max-w-48 gap-1"
             role="progressbar"
             aria-valuemin={0}
-            aria-valuemax={5}
+            aria-valuemax={total}
             aria-valuenow={count}
             aria-label={t("locating")}
           >
-            {[0, 1, 2, 3, 4].map((k) => (
+            {Array.from({ length: total }, (_, k) => (
               <span key={k} className={`h-2 flex-1 rounded-full ${k < count ? "bg-ink-950" : "bg-ink-200"}`} />
             ))}
           </div>

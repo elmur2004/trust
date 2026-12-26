@@ -16,6 +16,7 @@ import { seedEstimates } from "./seed-estimates";
 import { seedFinance } from "./seed-finance";
 import { seedPayroll } from "./seed-payroll";
 import { seedAttendance } from "./seed-attendance";
+import { seedBills } from "./seed-bills";
 import { seedProjects } from "./seed-projects";
 import { seedTasks } from "./seed-tasks";
 
@@ -223,6 +224,8 @@ async function main() {
   console.log(`tasks/reports: ${tasksSeed.seeded ? "seeded" : "already/skip"}`);
   const financeSeed = await seedFinance(db);
   console.log(`custody/finance/chat: ${financeSeed.seeded ? "seeded" : "already/skip"}`);
+  const billsSeed = await seedBills(db);
+  console.log(`supplier bills: ${billsSeed.seeded ? "seeded" : "already/skip"}`);
   const payrollSeed = await seedPayroll(db);
   console.log(`payroll: ${payrollSeed.seeded ? "seeded" : "already/skip"}`);
 

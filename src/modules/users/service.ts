@@ -11,8 +11,16 @@ import { auth } from "@/lib/auth/auth";
 import { assertCan, can, canManageAccount, isRole, type Ctx, type Role } from "@/lib/auth/permissions";
 import { db, type Tx } from "@/lib/db";
 import { Conflict, DomainError, Forbidden, NotFound } from "@/lib/errors";
-import { generateOneTimePassword, hashSecret, insertUser, revokeAllSessions, setCredentialPassword } from "./core";
-import type { ChangePasswordInput, ChangeRoleInput, CreateUserInput, SetActiveInput } from "./schema";
+import { leaveSitesOfOldRole, syncClientMembership } from "@/modules/projects/membership";
+import {
+  generateOneTimePassword,
+  hashSecret,
+  insertUser,
+  revokeAllSessions,
+  setCredentialPassword,
+  syntheticEmail,
+} from "./core";
+import type { ChangePasswordInput, ChangeRoleInput, CreateUserInput, SetActiveInput, UpdateUserInput } from "./schema";
 
 const manageActionFor = (role: Role) => (role === "CLIENT" ? "user.manageClientAccounts" : "user.manageStaff");
 
@@ -44,10 +52,11 @@ async function assertNotLastOwner(tx: Tx, target: { id: string; role: Role }) {
   if (others === 0) throw Conflict("LAST_OWNER", "لازم يفضل أونر واحد على الأقل");
 }
 
-async function assertUniqueIdentity(tx: Tx, username: string, phone: string | null | undefined) {
-  if (await tx.user.findUnique({ where: { username }, select: { id: true } }))
+async function assertUniqueIdentity(tx: Tx, username: string, phone: string | null | undefined, self?: string) {
+  const taken = (u: { id: string } | null) => !!u && u.id !== self;
+  if (taken(await tx.user.findUnique({ where: { username }, select: { id: true } })))
     throw Conflict("USERNAME_TAKEN", "اسم المستخدم ده مستخدم قبل كده");
-  if (phone && (await tx.user.findUnique({ where: { phone }, select: { id: true } })))
+  if (phone && taken(await tx.user.findUnique({ where: { phone }, select: { id: true } })))
     throw Conflict("PHONE_TAKEN", "رقم الموبايل ده مربوط بحساب تاني");
 }
 
@@ -76,7 +85,10 @@ export async function createUser(
       passwordHash,
       mustChangePassword: true,
     });
-    if (input.role === "CLIENT") await tx.client.update({ where: { id: input.clientId! }, data: { portalUserId: id } });
+    if (input.role === "CLIENT") {
+      await tx.client.update({ where: { id: input.clientId! }, data: { portalUserId: id } });
+      await syncClientMembership(tx, input.clientId!);
+    }
     await audit(tx, {
       actorId: ctx.userId,
       action: "user.create",
@@ -94,6 +106,40 @@ export async function createUser(
   return { userId, oneTimePassword };
 }
 
+/** Name, username and phone. The person keeps their sessions: nothing about what they may do changes. */
+export async function updateUser(ctx: Ctx, input: UpdateUserInput): Promise<void> {
+  await db.$transaction(async (tx) => {
+    assertAccountAdmin(ctx);
+    const target = await loadTarget(tx, input.userId);
+    assertManage(ctx, target.id, target.role);
+    const before = await tx.user.findUniqueOrThrow({
+      where: { id: target.id },
+      select: { name: true, username: true, phone: true, email: true },
+    });
+    const after = { name: input.name, username: input.username, phone: input.phone };
+    if (before.name === after.name && before.username === after.username && before.phone === after.phone) return;
+    await assertUniqueIdentity(tx, input.username, input.phone, target.id);
+    // a made-up address follows the username, or a new account with the old name would collide with it
+    const madeUp = before.username && before.email === syntheticEmail(before.username);
+    await tx.user.update({
+      where: { id: target.id },
+      data: {
+        ...after,
+        displayUsername: input.username,
+        ...(madeUp ? { email: syntheticEmail(input.username) } : {}),
+      },
+    });
+    await audit(tx, {
+      actorId: ctx.userId,
+      action: "user.update",
+      entityType: "User",
+      entityId: target.id,
+      before: { name: before.name, username: before.username, phone: before.phone },
+      after,
+    });
+  });
+}
+
 export async function changeRole(ctx: Ctx, input: ChangeRoleInput): Promise<{ revokedSessions: number }> {
   return db.$transaction(async (tx) => {
     assertAccountAdmin(ctx);
@@ -105,6 +151,7 @@ export async function changeRole(ctx: Ctx, input: ChangeRoleInput): Promise<{ re
       throw Conflict("CLIENT_ROLE_FIXED", "حسابات العملاء مينفعش يتغيّر دورها");
     if (input.role !== "OWNER") await assertNotLastOwner(tx, target);
 
+    const leftSites = await leaveSitesOfOldRole(tx, target.id, input.role);
     await tx.user.update({ where: { id: target.id }, data: { role: input.role } });
     const revokedSessions = await revokeAllSessions(tx, target.id);
     await audit(tx, {
@@ -113,7 +160,7 @@ export async function changeRole(ctx: Ctx, input: ChangeRoleInput): Promise<{ re
       entityType: "User",
       entityId: target.id,
       before: { role: target.role },
-      after: { role: input.role, reason: input.reason, revokedSessions },
+      after: { role: input.role, reason: input.reason, revokedSessions, leftSites },
     });
     return { revokedSessions };
   });
@@ -183,6 +230,10 @@ export async function setActive(ctx: Ctx, input: SetActiveInput): Promise<void> 
         where: { userId: target.id, disabledAt: null },
         data: { disabledAt: new Date() },
       });
+    if (input.active && target.role === "CLIENT") {
+      const client = await tx.client.findFirst({ where: { portalUserId: target.id }, select: { id: true } });
+      if (client) await syncClientMembership(tx, client.id);
+    }
     await audit(tx, {
       actorId: ctx.userId,
       action: input.active ? "user.activate" : "user.deactivate",

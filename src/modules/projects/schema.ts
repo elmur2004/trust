@@ -93,6 +93,11 @@ export const memberInput = z.object({
 
 export const removeMemberInput = z.object({ projectId: id, userId: id });
 
+export const cancelProjectInput = z.object({
+  projectId: id,
+  reason: z.string().trim().min(3, { message: "REASON_REQUIRED" }).max(500),
+});
+
 export const linkPlanInput = z.object({ projectId: id, versionId: id });
 
 // ── change orders ──
@@ -179,6 +184,8 @@ export const contractorPaymentInput = z.object({
   method: z.enum(["CASH", "BANK_TRANSFER", "INSTAPAY", "CHEQUE", "ONLINE"]),
   paidAt: ymd,
   note: optText(500),
+  /** Photo or scan of the transfer, InstaPay screen, cheque or cash voucher. Required unless paid in cash. */
+  receiptAssetId: optId,
   /** Phase 9: a retried submit records the payment once. */
   clientMutationId: z.string().uuid().optional().nullable(),
 });

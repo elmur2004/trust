@@ -7,6 +7,9 @@ import { Card } from "@/components/ui/skeleton";
 import { LIST } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import { ownPayslips } from "@/modules/payroll/repo";
+import { titleFrom } from "@/lib/i18n/metadata";
+
+export const generateMetadata = titleFrom("titles", "payslips");
 
 export default async function FieldPayslips() {
   const ctx = await requirePermission("payroll.viewOwnPayslip", LIST);

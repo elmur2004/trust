@@ -1,3 +1,4 @@
+import { ExportButton } from "@/components/shells/export-button";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
@@ -9,6 +10,9 @@ import { can } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import { CustodySheet } from "@/modules/custody/components/staff-custody";
 import { custodyAccountSheet } from "@/modules/custody/repo";
+import { titleFrom } from "@/lib/i18n/metadata";
+
+export const generateMetadata = titleFrom("titles", "custodyAccount");
 
 const SETTLEMENT_COLUMNS = ["opening", "advances", "spends", "returns", "closing"] as const;
 
@@ -21,6 +25,7 @@ export default async function CustodyAccountPage({ params }: { params: Promise<{
     <>
       <PageHeader
         title={s.employee.fullName}
+        actions={<ExportButton kind="custody" params={{ employeeId }} />}
         subtitle={
           <Link href="/custody" className="tap-area hover:underline">
             {t("title")}

@@ -1,3 +1,4 @@
+import { ExportButton } from "@/components/shells/export-button";
 import { getTranslations } from "next-intl/server";
 import { EmptyState } from "@/components/trust/empty-state";
 import { MoneyText } from "@/components/trust/money-text";
@@ -7,7 +8,8 @@ import { RowLink, Table, TBody, Td, Th, THead, Tr } from "@/components/trust/tab
 import { Card } from "@/components/ui/skeleton";
 import { requirePermission } from "@/lib/auth/session";
 import { titleFrom } from "@/lib/i18n/metadata";
-import { allPositions } from "@/modules/finance/position";
+import { PositionTrend } from "@/modules/finance/components/position-trend";
+import { allPositions, positionTrend } from "@/modules/finance/position";
 
 export const generateMetadata = titleFrom("positions", "title");
 
@@ -16,9 +18,13 @@ export default async function PositionsPage() {
   await requirePermission("finance.view");
   const t = await getTranslations("positions");
   const rows = (await allPositions()).sort((a, b) => Number(a.position) - Number(b.position));
+  const trend = await positionTrend();
   return (
     <>
-      <PageHeader title={t("title")} subtitle={t("subtitle")} />
+      <PageHeader title={t("title")} subtitle={t("subtitle")} actions={<ExportButton kind="positions" />} />
+      <Card className="mb-4">
+        <PositionTrend data={trend} />
+      </Card>
       <Card className="overflow-clip p-0 md:p-0">
         {rows.length === 0 ? (
           <EmptyState title={t("empty")} />

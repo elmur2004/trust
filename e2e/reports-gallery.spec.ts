@@ -56,10 +56,10 @@ test.describe("reports and gallery (phase 6)", () => {
     await page.getByRole("button", { name: "اختيار الصورة 2", exact: true }).click();
     await expect(page.getByText("2 مختارة")).toBeVisible();
     await page.getByRole("button", { name: "نشر للعميل" }).click();
-    const dialog = page.getByRole("dialog", { name: "نشر 2 صورة للعميل" });
+    const dialog = page.getByRole("dialog", { name: "نشر صورتين للعميل" });
     await dialog.getByLabel("تعليق (اختياري)").fill("تأسيس الكهربا");
     await dialog.getByRole("button", { name: "نشر للعميل" }).click();
-    await expect(page.getByText("اتنشرت 2 صورة")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText("اتنشرت صورتين")).toBeVisible({ timeout: 20_000 });
     // staff can download a ZIP of the selection
     const zip = await page.request.get(`/api/media/zip?projectId=${pid}&ids=${ids.slice(0, 2).join(",")}`);
     expect(zip.status()).toBe(200);

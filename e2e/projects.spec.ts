@@ -100,6 +100,7 @@ test.describe("projects and site stores", () => {
     await sheet.getByRole("list", { name: "خامات المقايسة" }).getByRole("button").first().click();
     await sheet.getByLabel("الكمية").fill("888888");
     await sheet.getByLabel("المورد").selectOption({ index: 1 });
+    await sheet.getByLabel("مفيش صورة؟ اكتب السبب").fill("الإذن مع المورد");
     await sheet.getByRole("button", { name: "تسجيل حركة" }).click();
     await expect(sheet.getByText(/هتزيد عن المقايسة/)).toBeVisible();
     await sheet.getByLabel("سبب الزيادة عن المقايسة").fill("طلب العميل كمية زيادة");
@@ -112,5 +113,20 @@ test.describe("projects and site stores", () => {
     const before = await cards.count();
     await cards.first().getByRole("button", { name: "موافقة" }).click();
     await expect(cards).toHaveCount(before - 1);
+  });
+
+  test("storekeeper: every list on the stores page, its links stay in the field app, and a transfer form", async ({
+    page,
+  }) => {
+    await login(page, "hassan.store", undefined, /\/field$/);
+    await page.goto("/inventory");
+    const tabs = page.getByRole("navigation", { name: "أقسام المخازن" });
+    for (const name of ["طلبات الشراء", "التحويلات", "الزيادة عن الخطة", "المخازن"]) {
+      await tabs.getByRole("link", { name }).click();
+      await expect(tabs.getByRole("link", { name })).toHaveAttribute("aria-current", "page");
+    }
+    await expect(page.locator('main a[href^="/projects/"]')).toHaveCount(0);
+    await page.getByRole("button", { name: "تحويل خامات" }).click();
+    await expect(page.getByRole("dialog").getByLabel("من موقع")).toBeVisible();
   });
 });

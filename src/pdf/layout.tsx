@@ -47,6 +47,8 @@ export interface Company {
   name: string;
   address: string;
   phone: string;
+  /** الرقم الضريبي, printed when the company entered one. */
+  taxNo?: string;
 }
 
 export function PdfLayout({
@@ -88,6 +90,11 @@ export function PdfLayout({
             <div className="sub" style={{ textAlign: "end" }}>
               <div>{company.address}</div>
               {company.phone ? <div className="num">{company.phone}</div> : null}
+              {company.taxNo ? (
+                <div>
+                  الرقم الضريبي: <span className="num">{company.taxNo}</span>
+                </div>
+              ) : null}
             </div>
           </div>
         </div>

@@ -192,7 +192,7 @@ describe("CRM, quotations and invoices (real Postgres)", () => {
     const b = await q.duplicateQuotation(manager, a.quotationId);
     expect((await db.quotation.findUniqueOrThrow({ where: { id: b.quotationId } })).discount.toFixed(2)).toBe("100.00");
     expect(b.replaces).toBe(a.quotationId);
-    await q.sendQuotation(manager, b.quotationId, { replacesId: a.quotationId });
+    await q.sendQuotation(manager, b.quotationId);
     const old = await db.quotation.findUniqueOrThrow({ where: { id: a.quotationId } });
     expect(old.status).toBe("REJECTED");
     expect(old.replacedById).toBe(b.quotationId);

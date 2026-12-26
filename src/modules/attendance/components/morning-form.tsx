@@ -1,32 +1,38 @@
 "use client";
-import { Camera, Send } from "lucide-react";
+import { Camera, Send, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { useConfirm } from "@/components/trust/confirm";
 import { InlineError } from "@/components/trust/inline-error";
 import { Button } from "@/components/ui/button";
 import { Field, Textarea } from "@/components/ui/input";
 import { Card } from "@/components/ui/skeleton";
 import { CameraCapture, type CapturedPhoto } from "@/field/camera";
-import { api } from "@/field/device";
-import { enqueue } from "@/field/outbox/outbox";
+import { useRefusalText } from "@/field/kept-notice";
+import { keepPages } from "@/field/pages";
+import { mediaStep } from "@/field/photos";
+import { sendWrite, type Step } from "@/field/send";
 
 const STATUSES = ["RUNNING", "MATERIALS_ON_THE_WAY", "NO_WORK_TODAY"] as const;
+/** The most photos one status carries (the server's limit). */
+const MAX_PHOTOS = 6;
 
-/** Morning status (07:00–07:30): outbox-able; photos need a connection in phase 5. */
+type Photo = CapturedPhoto & { id: string };
+
+/** Morning status (07:00–07:30): photos and status go together, and wait in the outbox when there is no signal. */
 export function MorningForm({ projects }: { projects: { id: string; name: string; code: string }[] }) {
   const t = useTranslations("field.morning");
   const te = useTranslations("errors");
+  const refusal = useRefusalText();
   const router = useRouter();
+  useEffect(() => void keepPages(["/field/morning"]), []);
   const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
   const [status, setStatus] = useState<(typeof STATUSES)[number]>("RUNNING");
   const [note, setNote] = useState("");
-  const [photo, setPhoto] = useState<CapturedPhoto | null>(null);
+  const [photos, setPhotos] = useState<Photo[]>([]);
   const [camera, setCamera] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [ask, confirmDialog] = useConfirm();
   const [error, setError] = useState<string | null>(null);
   const project = projects.find((p) => p.id === projectId);
 
@@ -41,55 +47,25 @@ export function MorningForm({ projects }: { projects: { id: string; name: string
     if (status === "NO_WORK_TODAY" && !note.trim()) return setError(te("REASON_REQUIRED"));
     setBusy(true);
     setError(null);
-    const clientMutationId = crypto.randomUUID();
-    const body = {
-      projectId,
-      status,
-      note: note || null,
-      clientMutationId,
-      capturedAt: new Date().toISOString(),
-      mediaIds: [] as string[],
-    };
-    if (navigator.onLine === false) {
-      await enqueue({ url: "/api/v1/field/morning-status", body, label: `${t("title")} — ${project?.name ?? ""}` });
-      toast.success(photo ? t("queuedNoPhoto") : t("queued"));
-      setBusy(false);
-      return router.push("/field");
-    }
-    if (photo) {
-      const form = new FormData();
-      form.set("file", photo.blob, "morning.jpg");
-      form.set("kind", "PHOTO");
-      form.set("projectId", projectId);
-      form.set("clientMutationId", crypto.randomUUID());
-      const m = await api<{ mediaId: string }>("/api/v1/field/media", { method: "POST", body: form });
-      if (m.ok) body.mediaIds = [m.data.mediaId];
-      else if (!(await ask({ title: t("photoFailed"), body: t("photoFailedBody"), action: t("sendWithoutPhoto") }))) {
-        setBusy(false);
-        return;
-      }
-    }
-    const r = await api("/api/v1/field/morning-status", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
+    const label = `${t("title")} — ${project?.name ?? ""}`;
+    const steps: Step[] = [
+      ...photos.map((p) => mediaStep(projectId, p.blob, label, "PHOTO", p.id, p)),
+      {
+        url: "/api/v1/field/morning-status",
+        body: { projectId, status, note: note || null, mediaRefs: photos.map((p) => p.id) },
+        label,
+      },
+    ];
+    const r = await sendWrite(steps);
     setBusy(false);
-    if (!r.ok) {
-      if (r.code === "OFFLINE") {
-        await enqueue({ url: "/api/v1/field/morning-status", body, label: `${t("title")} — ${project?.name ?? ""}` });
-        toast.success(t("queued"));
-        return router.push("/field");
-      }
-      return setError(r.messageAr || te("INTERNAL"));
-    }
-    toast.success(t("sent"));
+    // refused: the form keeps what was typed and shot, and nothing is left in the queue
+    if (r.state === "refused") return setError(refusal(r));
+    toast.success(r.state === "queued" ? t("queued") : t("sent"));
     router.push("/field");
   };
 
   return (
     <Card className="space-y-4">
-      {confirmDialog}
       {projects.length > 1 ? (
         <div role="group" aria-label={t("site")} className="flex flex-wrap gap-2">
           {projects.map((p) => (
@@ -135,35 +111,45 @@ export function MorningForm({ projects }: { projects: { id: string; name: string
           required={status === "NO_WORK_TODAY"}
         />
       </Field>
-      {camera && !photo ? (
+      {photos.length ? (
+        <ul className="grid grid-cols-3 gap-2">
+          {photos.map((p, i) => (
+            <li key={p.id} className="space-y-1">
+              {/* eslint-disable-next-line @next/next/no-img-element -- local blob preview */}
+              <img
+                src={p.url}
+                alt={t("photoN", { n: i + 1 })}
+                className="aspect-square w-full rounded-2xl object-cover"
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                className="min-h-11 w-full"
+                aria-label={t("removePhotoN", { n: i + 1 })}
+                onClick={() => setPhotos((all) => all.filter((x) => x.id !== p.id))}
+              >
+                <Trash2 aria-hidden />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {camera ? (
         <CameraCapture
           facing="environment"
           stamp={project?.code ?? ""}
           label={t("takePhoto")}
-          onCapture={(p) => (setPhoto(p), setCamera(false))}
+          onCapture={(p) => {
+            setPhotos((all) => [...all, { ...p, id: crypto.randomUUID() }]);
+            setCamera(false);
+          }}
         />
-      ) : photo ? (
-        <div className="space-y-2">
-          {/* eslint-disable-next-line @next/next/no-img-element -- local blob preview */}
-          <img src={photo.url} alt={t("photo")} className="w-full rounded-2xl" />
-          <Button
-            type="button"
-            variant="secondary"
-            className="min-h-12 w-full"
-            onClick={() => (setPhoto(null), setCamera(true))}
-          >
-            {t("retake")}
-          </Button>
-          <Button type="button" variant="ghost" className="min-h-12 w-full" onClick={() => setPhoto(null)}>
-            {t("removePhoto")}
-          </Button>
-        </div>
-      ) : (
+      ) : photos.length < MAX_PHOTOS ? (
         <Button type="button" variant="secondary" size="lg" className="h-12 w-full" onClick={() => setCamera(true)}>
           <Camera aria-hidden />
-          {t("addPhoto")}
+          {photos.length ? t("addAnother") : t("addPhoto")}
         </Button>
-      )}
+      ) : null}
       <InlineError error={error} />
       <Button size="lg" className="h-14 w-full text-base" loading={busy} onClick={send}>
         <Send aria-hidden className="rtl:-scale-x-100" />

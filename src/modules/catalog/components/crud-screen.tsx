@@ -45,7 +45,9 @@ export type FormValue = string | number | null | string[];
 export interface CrudRow {
   id: string;
   active: boolean;
-  cells: (string | null)[];
+  cells: React.ReactNode[];
+  /** The row's name in plain text, for the buttons' labels. */
+  name: string;
   form: Record<string, FormValue>;
   indent?: boolean;
 }
@@ -143,7 +145,7 @@ export function CrudScreen({
                       label={i === 0 ? undefined : columns[i]?.label}
                       className={cn(i === 0 && "text-ink-900 max-sm:pe-20!", i === 0 && r.indent && "ps-10")}
                     >
-                      {c === null || c === "" ? (
+                      {c === null || c === undefined || c === "" ? (
                         <span className="text-ink-500">—</span>
                       ) : columns[i]?.ltr ? (
                         <bdi dir="ltr">{c}</bdi>
@@ -163,7 +165,7 @@ export function CrudScreen({
                         <Button
                           variant="ghost"
                           size="icon-sm"
-                          aria-label={`${t("edit")} — ${r.cells[0]}`}
+                          aria-label={`${t("edit")} — ${r.name}`}
                           onClick={() => open({ id: r.id, form: r.form })}
                         >
                           <Pencil aria-hidden />
@@ -171,7 +173,7 @@ export function CrudScreen({
                         <Button
                           variant="ghost"
                           size="icon-sm"
-                          aria-label={`${r.active ? t("archive") : t("restore")} — ${r.cells[0]}`}
+                          aria-label={`${r.active ? t("archive") : t("restore")} — ${r.name}`}
                           disabled={pending}
                           onClick={() =>
                             run(

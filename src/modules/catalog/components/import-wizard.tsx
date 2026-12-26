@@ -167,6 +167,7 @@ export function ImportWizard() {
             <StatusChip tone="success">{t("willCreate", { n: s.create })}</StatusChip>
             <StatusChip tone="info">{t("willUpdate", { n: s.update })}</StatusChip>
             <StatusChip tone="gold">{t("willPrice", { n: s.prices })}</StatusChip>
+            {s.converted ? <StatusChip tone="info">{t("converted", { n: s.converted })}</StatusChip> : null}
             {s.committed ? <StatusChip tone="success">{t("done")}</StatusChip> : null}
           </div>
           {s.createSuppliers.length ? (

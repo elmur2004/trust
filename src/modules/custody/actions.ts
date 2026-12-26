@@ -10,6 +10,7 @@ const refresh = () => revalidatePath("/custody", "layout");
 export const reviewSpendsAction = defineAction(
   z.object({
     txIds: z.array(id).min(1).max(200),
+    seen: z.record(z.string(), z.string().max(40)),
     decision: z.enum(["APPROVE", "REJECT"]),
     reason: z.string().max(500).optional().nullable(),
   }),

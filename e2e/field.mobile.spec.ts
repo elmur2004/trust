@@ -3,6 +3,8 @@ import { login } from "./helpers";
 
 test.describe("field PWA @390px", () => {
   test("engineer signs in by phone, sees only their site, and stays in the field shell", async ({ page }) => {
+    // the phone-setup screen is remembered under the username, whatever they signed in with
+    await page.addInitScript(() => localStorage.setItem("trust.setupSeen.shaimaa", "1"));
     await login(page, "01012345678", undefined, /\/field$/);
     await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
     // the check-in card names the site too once it has loaded, so look at the site's own card
@@ -56,6 +58,17 @@ test.describe("field store @390px (phase 4)", () => {
     await sheet.getByRole("list", { name: "خامات المقايسة" }).getByRole("button").first().click();
     await sheet.getByLabel("الكمية").fill("999999");
     await sheet.getByLabel("المورد").selectOption({ index: 1 });
+    // the delivery needs a photo of the goods or a written reason, and the engineer's signature
+    await sheet.getByLabel("مفيش صورة؟ اكتب السبب").fill("الكاميرا مش شغالة");
+    const pad = sheet.getByRole("img", { name: "توقيعك" });
+    await pad.scrollIntoViewIfNeeded();
+    const box = (await pad.boundingBox())!;
+    await page.mouse.move(box.x + 30, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2, box.y + 30, { steps: 5 });
+    await page.mouse.move(box.x + box.width - 30, box.y + box.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await expect(sheet.getByText("التوقيع اتسجل")).toBeVisible();
     await sheet.getByRole("button", { name: "تسجيل حركة" }).click();
     await expect(sheet.getByText(/هتزيد عن المقايسة/)).toBeVisible();
     await sheet.getByLabel("سبب الزيادة عن المقايسة").fill("تجربة زيادة من الموقع");
@@ -63,6 +76,25 @@ test.describe("field store @390px (phase 4)", () => {
     await expect(page.getByText("اتبعتت للمدير يوافق على الزيادة")).toBeVisible();
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(overflow).toBeLessThanOrEqual(0);
+  });
+
+  test("engineer asks for materials, finds the request under «طلباتي» and withdraws it", async ({ page }) => {
+    await login(page, "shaimaa", undefined, /\/field$/);
+    // the villa has a plan; a site without one lists no material until its name is typed
+    await page.goto(`/field/store?project=${await projectId(page, "PRJ-2026-0001")}&tab=requests`);
+    await page.getByRole("button", { name: "طلب خامات" }).click();
+    const sheet = page.getByRole("dialog", { name: "طلب خامات" });
+    await sheet.getByRole("combobox", { name: "الخامة" }).click();
+    await page.getByRole("listbox").getByRole("option").first().click();
+    await sheet.getByLabel("الكمية").fill("1");
+    const reason = sheet.getByLabel("سبب الزيادة", { exact: true });
+    if (await reason.count()) await reason.fill("تجربة طلب من الموقع");
+    await sheet.getByLabel("ملاحظة").fill("طلب تجربة للسحب");
+    await sheet.getByRole("button", { name: "ابعت الطلب" }).click();
+    const mine = page.getByTestId("my-request").filter({ hasText: "طلب تجربة للسحب" }).first();
+    await mine.getByRole("button", { name: "سحب الطلب" }).click();
+    await page.getByTestId("confirm-dialog").getByRole("button", { name: "سحب الطلب" }).click();
+    await expect(page.getByText("اتسحب الطلب")).toBeVisible();
   });
 });
 

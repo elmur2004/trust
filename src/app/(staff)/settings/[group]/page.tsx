@@ -11,6 +11,13 @@ import { SettingsForm } from "@/modules/settings/components/settings-form";
 import { SETTING_GROUP_KEYS, type SettingGroup } from "@/modules/settings/groups";
 import { settingsGroup } from "@/modules/settings/service";
 
+export async function generateMetadata({ params }: { params: Promise<{ group: string }> }) {
+  const { group } = await params;
+  const t = await getTranslations("settings");
+  const name = group === "notifications" ? "notificationDefaults" : group;
+  return { title: (SETTING_GROUP_KEYS as string[]).includes(group) ? t(`groups.${name}`) : t("title") };
+}
+
 /** /settings/company | estimates | attendance | finance — money keys are editable with settings.money only. */
 export default async function SettingsGroupPage({ params }: { params: Promise<{ group: string }> }) {
   const ctx = await requireCtx();
@@ -25,7 +32,10 @@ export default async function SettingsGroupPage({ params }: { params: Promise<{ 
         <ChevronRight aria-hidden className="size-4 ltr:-scale-x-100" />
         {t("title")}
       </Link>
-      <PageHeader title={t(`groups.${group}`)} subtitle={t(`groupHints.${group}`)} />
+      <PageHeader
+        title={t(`groups.${group === "notifications" ? "notificationDefaults" : group}`)}
+        subtitle={t(`groupHints.${group}`)}
+      />
       <Card>
         <SettingsForm group={group} rows={rows.map((r) => ({ ...r, value: r.value as unknown }))} />
       </Card>

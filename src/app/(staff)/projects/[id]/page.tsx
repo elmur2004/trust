@@ -3,6 +3,9 @@ import { requirePermission } from "@/lib/auth/session";
 import { projectFor } from "@/modules/projects/cached";
 import { ProjectOverview } from "@/modules/projects/components/project-overview";
 import { acceptedVersionOptions, regionOptions } from "@/modules/projects/repo";
+import { titleFrom } from "@/lib/i18n/metadata";
+
+export const generateMetadata = titleFrom("titles", "project");
 
 export default async function ProjectOverviewPage({ params }: { params: Promise<{ id: string }> }) {
   const ctx = await requirePermission("project.view", LIST);

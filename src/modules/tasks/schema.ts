@@ -18,6 +18,13 @@ const mutation = {
   capturedAt: z.iso.datetime({ offset: true }).optional().nullable(),
 };
 
+/** Checklist lines as typed by the manager; empty ones are dropped. */
+const zChecklist = z
+  .array(z.string().trim().max(200))
+  .max(30)
+  .default([])
+  .transform((xs) => xs.filter(Boolean));
+
 export const taskInput = z.object({
   projectId: id,
   assigneeId: id,
@@ -31,6 +38,7 @@ export const taskInput = z.object({
   contractorId: id.optional().nullable(),
   expectedQty: zQty.optional().nullable(),
   requiresPhoto: z.boolean().default(true),
+  checklist: zChecklist,
 });
 export type TaskInput = z.infer<typeof taskInput>;
 
@@ -42,7 +50,10 @@ export const bulkTaskInput = taskInput.omit({ projectId: true, assigneeId: true 
     .max(50),
 });
 
-export const taskUpdateInput = taskInput.omit({ projectId: true }).partial().extend({ taskId: id });
+/** The whole form again (a partial update would silently reset the fields that have defaults). */
+export const taskUpdateInput = taskInput.omit({ projectId: true }).extend({ taskId: id });
+
+export const moveTaskInput = z.object({ taskId: id });
 
 export const cancelTaskInput = z.object({ taskId: id, reason: text(500) });
 
@@ -57,7 +68,10 @@ export const templateInput = z.object({
   requiresPhoto: z.boolean().default(true),
   startsOn: ymd,
   endsOn: ymd.optional().nullable(),
+  checklist: zChecklist,
 });
+
+export const templateUpdateInput = templateInput.omit({ projectId: true }).extend({ templateId: id });
 
 // ───────── field ─────────
 
@@ -66,11 +80,21 @@ export const fieldTaskOp = z.discriminatedUnion("op", [
   z.object({ op: z.literal("reopen"), ...mutation }),
   z.object({ op: z.literal("block"), reason: text(500), ...mutation }),
   z.object({
+    op: z.literal("check"),
+    index: z.number().int().min(0).max(29),
+    /** The line's words: the manager may have edited the list since the phone read it. */
+    text: text(200),
+    done: z.boolean(),
+    ...mutation,
+  }),
+  z.object({
     op: z.literal("complete"),
     doneQty: zQty.optional().nullable(),
     /** Photos already uploaded (their own outbox items, sent first): by id or by their clientMutationId. */
     photoIds: z.array(id).max(20).default([]),
     photoMutationIds: z.array(z.string().uuid()).max(20).default([]),
+    /** The engineer was warned that checklist lines are still open and finishes anyway. */
+    openChecklistOk: z.boolean().default(false),
     ...mutation,
   }),
 ]);

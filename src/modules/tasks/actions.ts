@@ -2,7 +2,15 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { defineAction } from "@/lib/actions/define-action";
-import { cancelTaskInput, taskInput, templateInput } from "./schema";
+import {
+  bulkTaskInput,
+  cancelTaskInput,
+  moveTaskInput,
+  taskInput,
+  taskUpdateInput,
+  templateInput,
+  templateUpdateInput,
+} from "./schema";
 import * as svc from "./service";
 
 const refresh = (projectId?: string) => {
@@ -12,6 +20,33 @@ const refresh = (projectId?: string) => {
 
 export const createTaskAction = defineAction(taskInput, async (ctx, i) => {
   const r = await svc.createTask(ctx, i);
+  refresh(i.projectId);
+  return r;
+});
+
+const projectHint = { projectId: z.string().max(64) };
+
+export const updateTaskAction = defineAction(taskUpdateInput.extend(projectHint), async (ctx, i) => {
+  const r = await svc.updateTask(ctx, i);
+  refresh(i.projectId);
+  return r;
+});
+
+export const moveTaskAction = defineAction(moveTaskInput.extend(projectHint), async (ctx, i) => {
+  const r = await svc.moveToTomorrow(ctx, i);
+  refresh(i.projectId);
+  return r;
+});
+
+export const bulkAssignAction = defineAction(bulkTaskInput, async (ctx, i) => {
+  const r = await svc.bulkAssign(ctx, i);
+  refresh();
+  for (const t of i.targets) revalidatePath(`/projects/${t.projectId}/tasks`);
+  return r;
+});
+
+export const updateTemplateAction = defineAction(templateUpdateInput.extend(projectHint), async (ctx, i) => {
+  const r = await svc.updateTemplate(ctx, i);
   refresh(i.projectId);
   return r;
 });

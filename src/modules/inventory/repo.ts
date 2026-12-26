@@ -7,8 +7,22 @@ import { assertCan, assertCanInProject, can, scopedStoreWhere, type Ctx } from "
 import { db } from "@/lib/db";
 import { Forbidden, NotFound } from "@/lib/errors";
 import { normalizeArabic } from "@/lib/arabic";
-import { belowPercentOf, D, planPercent, planProgress, qtyBalance, ZERO } from "@/lib/money";
+import {
+  addQty,
+  belowPercentOf,
+  clampQtyAtZero,
+  D,
+  fromBaseQty,
+  planPercent,
+  planProgress,
+  qtyBalance,
+  toBaseQty,
+  ZERO,
+  type Decimal,
+} from "@/lib/money";
 import { netReceived } from "./ledger";
+import { ENDED_STATUSES } from "@/modules/projects/status";
+import { billedReceipts } from "./bills/repo";
 
 export interface StoreSummary {
   storeId: string;
@@ -180,7 +194,9 @@ export async function movementHistory(
         reversesMovement: { select: { type: true } },
         counterpartMovement: { select: { store: { select: { project: { select: { code: true } } } } } },
         counterpartOf: { select: { status: true, store: { select: { project: { select: { code: true } } } } } },
-        variance: { select: { overQty: true, reason: true, status: true } },
+        variance: { select: { overQty: true, reason: true, status: true, decisionNote: true } },
+        signatureAssetId: true,
+        media: { select: { id: true }, orderBy: { createdAt: "asc" } },
       },
     }),
     db.stockMovement.count({ where }),
@@ -190,6 +206,10 @@ export async function movementHistory(
     select: { id: true, name: true },
   });
   const nameOf = new Map(users.map((u) => [u.id, u.name]));
+  const bills = await billedReceipts(
+    ctx,
+    rows.map((r) => r.id),
+  );
   const canReverse = can(ctx, "stock.adjust");
   return {
     total,
@@ -210,11 +230,20 @@ export async function movementHistory(
       reversesType: m.reversesMovement?.type ?? null,
       reversed: !!m.reversedBy,
       variance: m.variance
-        ? { overQty: m.variance.overQty.toFixed(3), reason: m.variance.reason, status: m.variance.status }
+        ? {
+            overQty: m.variance.overQty.toFixed(3),
+            reason: m.variance.reason,
+            status: m.variance.status,
+            note: m.variance.decisionNote,
+          }
         : null,
+      photoIds: m.media.map((x) => x.id),
+      signatureId: m.signatureAssetId,
       by: nameOf.get(m.createdById) ?? "",
       occurredAt: m.occurredAt.toISOString(),
       totalCost: money ? (m.totalCost?.toFixed(2) ?? null) : null,
+      /** The supplier bill a receipt is on: its number and what it charges (finance.view only). */
+      bill: bills.get(m.id) ?? null,
       canReverse:
         canReverse &&
         m.status === "POSTED" &&
@@ -256,29 +285,39 @@ export async function incomingTransfers(ctx: Ctx, projectId: string) {
   }));
 }
 
-/** Materials for the movement form: the site's plan first (with remaining), then a catalog search. */
+/**
+ * Materials for the pickers. Without a query: everything in the site's plan and everything its store holds (no cap —
+ * the phone keeps this list for when there is no signal). With one: a search of the whole catalog.
+ */
 export async function materialOptions(ctx: Ctx, projectId: string, q?: string) {
-  await storeFor(ctx, projectId);
+  const store = await storeFor(ctx, projectId);
   const key = q ? normalizeArabic(q) : "";
   const rows = await db.material.findMany({
-    where: {
-      isActive: true,
-      ...(key ? { searchKey: { contains: key } } : { stockPlans: { some: { projectId } } }),
-    },
+    where: key
+      ? { isActive: true, searchKey: { contains: key } }
+      : {
+          OR: [
+            { isActive: true, stockPlans: { some: { projectId } } },
+            { stockBalances: { some: { storeId: store.id, onHand: { gt: 0 } } } },
+          ],
+        },
     orderBy: { nameAr: "asc" },
-    take: 50,
+    take: key ? 50 : undefined,
     select: {
       id: true,
       nameAr: true,
       baseUnit: { select: { id: true, nameAr: true } },
       conversions: { select: { factor: true, fromUnit: { select: { id: true, nameAr: true } }, toUnitId: true } },
       stockPlans: { where: { projectId }, select: { revisedQty: true } },
+      stockBalances: { where: { storeId: store.id }, select: { onHand: true } },
     },
   });
   return rows.map((m) => ({
     id: m.id,
     name: m.nameAr,
     inPlan: m.stockPlans.length > 0,
+    /** In the material's base unit (the first of `units`). */
+    onHand: (m.stockBalances[0]?.onHand ?? ZERO).toFixed(3),
     units: [
       { id: m.baseUnit.id, name: m.baseUnit.nameAr, factor: "1" },
       ...m.conversions
@@ -308,53 +347,121 @@ export async function partyOptions(ctx: Ctx) {
   return { suppliers, contractors };
 }
 
-/** Pending purchase requests and over-plan approvals of a site. */
-export async function purchaseRequests(ctx: Ctx, projectId: string) {
+const CLOSED_REQUESTS = 50;
+
+/**
+ * A site's purchase requests, newest first, with what has arrived against each line (posted receipts that were not
+ * reversed). `complete` is derived — every line received — and never stored. Every waiting request and every approved
+ * one still expecting goods is always here, plus the newest 50 of the finished ones (`ownClosedOnly`: of the
+ * reader's own, for a field list that shows only theirs).
+ */
+export async function purchaseRequests(ctx: Ctx, projectId: string, opts: { ownClosedOnly?: boolean } = {}) {
   await storeFor(ctx, projectId);
-  const rows = await db.purchaseRequest.findMany({
-    where: { projectId },
+  const closed = await db.purchaseRequest.findMany({
+    where: {
+      projectId,
+      status: { in: ["REJECTED", "CANCELLED"] },
+      ...(opts.ownClosedOnly ? { createdById: ctx.userId } : {}),
+    },
     orderBy: { createdAt: "desc" },
-    take: 30,
+    take: CLOSED_REQUESTS,
+    select: { id: true },
+  });
+  const rows = await db.purchaseRequest.findMany({
+    where: { OR: [{ projectId, status: { in: ["PENDING", "APPROVED"] } }, { id: { in: closed.map((r) => r.id) } }] },
+    orderBy: { createdAt: "desc" },
     select: {
       id: true,
       status: true,
       neededBy: true,
       note: true,
       createdAt: true,
+      createdById: true,
       decisionNote: true,
       lines: {
+        orderBy: { id: "asc" },
         select: {
+          materialId: true,
+          unitId: true,
           qty: true,
           overPlan: true,
           reason: true,
           unit: { select: { nameAr: true } },
-          material: { select: { nameAr: true } },
+          material: {
+            select: {
+              nameAr: true,
+              baseUnitId: true,
+              conversions: { select: { fromUnitId: true, toUnitId: true, factor: true } },
+            },
+          },
         },
+      },
+      stockMovements: {
+        where: { type: "RECEIPT", status: "POSTED", reversedBy: null },
+        select: { materialId: true, qtyBase: true },
       },
     },
   });
-  return rows.map((r) => ({
-    id: r.id,
-    status: r.status,
-    neededBy: r.neededBy?.toISOString().slice(0, 10) ?? null,
-    note: r.note,
-    decisionNote: r.decisionNote,
-    createdAt: r.createdAt.toISOString(),
-    lines: r.lines.map((l) => ({
-      material: l.material.nameAr,
-      qty: l.qty.toFixed(3),
-      unit: l.unit.nameAr,
-      overPlan: l.overPlan,
-      reason: l.reason,
-    })),
-  }));
+  const all = rows.map((r) => {
+    const arrived = new Map<string, Decimal>();
+    for (const m of r.stockMovements) arrived.set(m.materialId, addQty(arrived.get(m.materialId) ?? ZERO, m.qtyBase));
+    // two lines of one material share what arrived: the first is filled first, the last takes any surplus
+    const lastLine = new Map(r.lines.map((l, i) => [l.materialId, i]));
+    let complete = true;
+    const lines = r.lines.map((l, i) => {
+      const factor =
+        l.unitId === l.material.baseUnitId
+          ? "1"
+          : (l.material.conversions.find((c) => c.fromUnitId === l.unitId && c.toUnitId === l.material.baseUnitId)
+              ?.factor ?? "1");
+      const asked = toBaseQty(l.qty, factor);
+      const left = arrived.get(l.materialId) ?? ZERO;
+      const got = lastLine.get(l.materialId) === i || left.lt(asked) ? left : asked;
+      arrived.set(l.materialId, qtyBalance([left], [got]));
+      const remaining = clampQtyAtZero(qtyBalance([asked], [got]));
+      if (remaining.gt(0)) complete = false;
+      return {
+        materialId: l.materialId,
+        unitId: l.unitId,
+        material: l.material.nameAr,
+        qty: l.qty.toFixed(3),
+        unit: l.unit.nameAr,
+        received: fromBaseQty(got, factor).toFixed(3),
+        remaining: fromBaseQty(remaining, factor).toFixed(3),
+        overPlan: l.overPlan,
+        reason: l.reason,
+      };
+    });
+    return {
+      id: r.id,
+      status: r.status,
+      /** Sent back by the manager: waiting for the requester to edit and send again. */
+      returned: r.status === "PENDING" && !!r.decisionNote,
+      mine: r.createdById === ctx.userId,
+      complete: r.status === "APPROVED" && complete,
+      neededBy: r.neededBy?.toISOString().slice(0, 10) ?? null,
+      note: r.note,
+      decisionNote: r.decisionNote,
+      createdAt: r.createdAt.toISOString(),
+      lines,
+    };
+  });
+  // newest first: the open ones all stay, the finished ones (received in full, refused, withdrawn) up to 50
+  let finished = 0;
+  return all.filter((r) => {
+    const open = r.status === "PENDING" || (r.status === "APPROVED" && !r.complete);
+    if (open) return true;
+    if (opts.ownClosedOnly && !r.mine) return false;
+    return finished++ < CLOSED_REQUESTS;
+  });
 }
+export type PurchaseRequestRow = Awaited<ReturnType<typeof purchaseRequests>>[number];
 
 /** Cross-site overview for /inventory (inventory.view: O, M, SK). */
 export async function inventoryOverview(ctx: Ctx) {
   assertCan(ctx, "inventory.view");
   const stores = await db.store.findMany({
-    where: { kind: "SITE", project: { status: { not: "CLOSED" } } },
+    where: { kind: "SITE", project: { status: { notIn: [...ENDED_STATUSES] } } },
     orderBy: { name: "asc" },
     select: {
       id: true,

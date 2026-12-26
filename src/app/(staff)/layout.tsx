@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { StaffShell } from "@/components/shells/staff-shell";
 import { SIDEBAR_COOKIE } from "@/components/shells/staff-sidebar";
+import { roleAllows } from "@/lib/auth/permissions";
 import { requireShell } from "@/lib/auth/session";
 import { inboxCounts } from "@/modules/approvals/repo";
 
@@ -13,7 +14,12 @@ export default async function StaffLayout({ children }: { children: React.ReactN
   const collapsed = (await cookies()).get(SIDEBAR_COOKIE)?.value === "collapsed";
   return (
     <StaffShell
-      user={{ name: ctx.name ?? "", role: ctx.role }}
+      user={{
+        name: ctx.name ?? "",
+        role: ctx.role,
+        // the owner has no payslip permission, so no menu item even with an employee file
+        payslipHref: ctx.employeeId && roleAllows(ctx.role, "payroll.viewOwnPayslip") ? "/hr/my-payslip" : null,
+      }}
       sidebarCollapsed={collapsed}
       badges={{ approvals: waiting }}
     >

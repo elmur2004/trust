@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { normalizeNumberInput } from "@/lib/digits";
-import { zBomQty, zFactor, zPct, zRate, zSignedPct } from "@/lib/money";
+import { zBomQty, zFactor, zPct, zQtyPositive, zRate, zSignedPct } from "@/lib/money";
 
 export const zId = z.string().min(1).max(64);
 const zName = z.string().trim().min(1).max(200);
@@ -111,18 +111,30 @@ const zMutationId = z.string().uuid();
 
 export const bulkPriceInput = z.object({
   clientMutationId: zMutationId,
-  materialIds: z.array(zId).min(1).max(2000),
+  materialIds: z.array(zId).min(1).max(10_000),
   pct: zSignedPct,
   effectiveFrom: zDate,
   regionId: zOptId,
   supplierId: zOptId,
+  /** Also raise, by the same percentage, the prices already scheduled for after `effectiveFrom`. */
+  includeLater: z.boolean().optional(),
 });
+export const bulkPricePreviewInput = bulkPriceInput.pick({
+  materialIds: true,
+  effectiveFrom: true,
+  regionId: true,
+  supplierId: true,
+});
+export type BulkPricePreviewInput = z.output<typeof bulkPricePreviewInput>;
+export const rowIdInput = z.object({ id: zId });
 export type BulkPriceInput = z.output<typeof bulkPriceInput>;
 
 // ── items & BOM ──
 export const itemInput = z
   .object({
     id: zId.optional(),
+    /** The revision the form was opened with: an update is refused once a price has moved since. */
+    revision: z.number().int().min(0).optional(),
     code: zCode,
     nameAr: zName,
     nameEn: zOptText(200),
@@ -138,7 +150,8 @@ export const itemInput = z
   .refine((v) => v.pricingMode === "FIXED" || !v.fixedUnitPrice, {
     message: "FIXED_PRICE_ONLY_FIXED",
     path: ["fixedUnitPrice"],
-  });
+  })
+  .refine((v) => !v.id || v.revision !== undefined, { message: "ITEM_STALE", path: ["revision"] });
 export type ItemInput = z.output<typeof itemInput>;
 
 export const componentInput = z.object({
@@ -157,6 +170,36 @@ export const setComponentsInput = z.object({
 });
 export type SetComponentsInput = z.output<typeof setComponentsInput>;
 
+/** "بند بياخد معاه": the whole list of related items of one item; qtyRatio = child qty per 1 parent unit. */
+export const setBundlesInput = z.object({
+  itemId: zId,
+  bundles: z
+    .array(z.object({ childItemId: zId, qtyRatio: zQtyPositive }))
+    .max(30)
+    .refine((bs) => new Set(bs.map((b) => b.childItemId)).size === bs.length, { message: "DUPLICATE_BUNDLE_ITEM" }),
+});
+export type SetBundlesInput = z.output<typeof setBundlesInput>;
+
+/** Bulk +% on FIXED prices: the same filter as the items list, then apply to what the preview showed. */
+export const fixedPreviewInput = z.object({
+  q: z.string().trim().max(100).optional(),
+  categoryId: zId.optional(),
+  supplierId: zId.optional(),
+  pct: zSignedPct,
+});
+export type FixedPreviewInput = z.output<typeof fixedPreviewInput>;
+
+export const bulkFixedInput = z.object({
+  clientMutationId: zMutationId,
+  pct: zSignedPct,
+  /** `from` is the price the preview showed: if it moved meanwhile, nothing is changed. */
+  items: z
+    .array(z.object({ id: zId, from: zRate }))
+    .min(1)
+    .max(10_000),
+});
+export type BulkFixedInput = z.output<typeof bulkFixedInput>;
+
 export const laborRateInput = z.object({
   itemId: zId,
   regionId: zOptId,
@@ -168,11 +211,14 @@ export type LaborRateInput = z.output<typeof laborRateInput>;
 
 export const bulkLaborInput = z.object({
   clientMutationId: zMutationId,
-  itemIds: z.array(zId).min(1).max(2000),
+  itemIds: z.array(zId).min(1).max(10_000),
   pct: zSignedPct,
   effectiveFrom: zDate,
   regionId: zOptId,
+  includeLater: z.boolean().optional(),
 });
+export const bulkLaborPreviewInput = bulkLaborInput.pick({ itemIds: true, effectiveFrom: true, regionId: true });
+export type BulkLaborPreviewInput = z.output<typeof bulkLaborPreviewInput>;
 export type BulkLaborInput = z.output<typeof bulkLaborInput>;
 
 // ── read filters ──
@@ -187,6 +233,9 @@ export const itemFilter = z.object({
   page: z.coerce.number().int().min(1).max(10_000).default(1),
 });
 export type ItemFilter = z.output<typeof itemFilter>;
+
+/** `?page=` of the grids: anything odd is page 1. */
+export const pageNumber = (raw: string | undefined) => itemFilter.shape.page.catch(1).parse(raw);
 
 export const searchInput = z.object({
   q: z.string().trim().max(100),

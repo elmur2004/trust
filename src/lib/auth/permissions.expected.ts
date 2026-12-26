@@ -37,6 +37,7 @@ export const EXPECTED: Record<Action, string> = {
   "quotation.viewOwn": "C",
   "client.view": "O M A", // Clients/pipeline | ✓ | ✓ | view
   "client.manage": "O M",
+  "visit.viewOwn": "E D", // completion: visits assigned to me, on the phone
   "service.manage": "O M", // phase 3: services price list
   "project.view": "O M A E K C",
   "project.manage": "O M", // Project create/assign
@@ -71,6 +72,7 @@ export const EXPECTED: Record<Action, string> = {
   "media.viewApproved": "C",
   "media.upload": "O M A E K", // phase 5: field photos
   "media.download": "O M C", // phase 6
+  "media.clientUpload": "C", // completion: the client attaches a photo or document in their chat
   "finance.view": "O M A", // Payments, invoices, lock | ✓ | view | ✓
   "finance.manage": "O A",
   "invoice.viewOwn": "C", // view own invoices
@@ -81,7 +83,7 @@ export const EXPECTED: Record<Action, string> = {
   "payroll.prepare": "O A", // Payroll prepare | ✓ | – | ✓
   "payroll.reviewManager": "O M", // Payroll approve | final | review
   "payroll.approveOwner": "O",
-  "payroll.viewOwnPayslip": "M A E K D", // every employee sees their own payslip
+  "payroll.viewOwnPayslip": "O M A E K D", // everybody with an employee file sees their own payslip
   "payroll.view": "O M A", // phase 8: runs under review
   "payroll.policy": "O", // phase 8 Q1
   "payroll.dispute": "M A E K D", // own payslip only

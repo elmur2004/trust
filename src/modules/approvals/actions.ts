@@ -13,6 +13,7 @@ const decideInput = z.object({
 export const decideAction = defineAction(decideInput, async (ctx, i) => {
   const r = await decide(ctx, i);
   revalidatePath("/approvals");
+  revalidatePath("/dashboard");
   revalidatePath("/estimates", "layout");
   return r;
 });

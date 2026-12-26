@@ -24,6 +24,7 @@ export default async function RegionsPage() {
       rows={rows.map((r) => ({
         id: r.id,
         active: r.isActive,
+        name: r.nameAr,
         cells: [r.nameAr, r.nameEn],
         form: { nameAr: r.nameAr, nameEn: r.nameEn ?? "" },
       }))}

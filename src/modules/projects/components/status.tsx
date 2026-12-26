@@ -8,6 +8,7 @@ const TONE = {
   ON_HOLD: "warning",
   HANDED_OVER: "gold",
   CLOSED: "neutral",
+  CANCELLED: "neutral",
 } as const;
 
 export function ProjectStatusChip({ status }: { status: keyof typeof TONE }) {

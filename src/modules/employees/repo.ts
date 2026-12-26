@@ -1,9 +1,10 @@
 /** Employee reads (employee.view: owner, manager, accountant). */
 import "server-only";
-import { assertCan, type Ctx } from "@/lib/auth/permissions";
+import { assertCan, can, canManageAccount, type Ctx, type Role } from "@/lib/auth/permissions";
 import { db } from "@/lib/db";
 import { NotFound } from "@/lib/errors";
 import { dateOnly, todayCairo } from "@/lib/time";
+import { isOfficeRole } from "./roles";
 
 export async function listEmployees(ctx: Ctx) {
   assertCan(ctx, "employee.view");
@@ -21,7 +22,7 @@ export async function listEmployees(ctx: Ctx) {
       user: { select: { role: true } },
       schedule: { select: { name: true } },
       salaryHistory: {
-        where: { effectiveFrom: { lte: today } },
+        where: { effectiveFrom: { lte: today }, voidedAt: null },
         orderBy: { effectiveFrom: "desc" },
         take: 1,
         select: { baseSalary: true, allowances: true },
@@ -60,12 +61,35 @@ export async function employeeProfile(ctx: Ctx, employeeId: string) {
       bankAccountNo: true,
       fingerprintId: true,
       userId: true,
-      user: { select: { role: true, username: true } },
+      user: { select: { role: true, username: true, banned: true } },
       salaryHistory: {
         orderBy: { effectiveFrom: "desc" },
-        select: { id: true, baseSalary: true, allowances: true, effectiveFrom: true, note: true },
+        select: {
+          id: true,
+          baseSalary: true,
+          allowances: true,
+          effectiveFrom: true,
+          note: true,
+          voidedAt: true,
+          voidReason: true,
+        },
       },
       custodyAccount: { select: { balance: true } },
+      payslips: {
+        orderBy: [{ run: { periodYear: "desc" } }, { run: { periodMonth: "desc" } }],
+        take: 12,
+        select: {
+          id: true,
+          net: true,
+          runId: true,
+          run: { select: { periodYear: true, periodMonth: true, status: true } },
+        },
+      },
+      overtimeRequests: {
+        orderBy: [{ workDate: "desc" }, { createdAt: "desc" }],
+        take: 10,
+        select: { id: true, workDate: true, minutes: true, status: true, reason: true },
+      },
     },
   });
   if (!e) throw NotFound("الموظف");
@@ -87,13 +111,43 @@ export async function employeeProfile(ctx: Ctx, employeeId: string) {
       userId: e.userId ?? "",
     },
     hireDate: dateOnly(e.hireDate),
-    account: e.user ? { role: e.user.role, username: e.user.username } : null,
+    account: e.user
+      ? {
+          userId: e.userId!,
+          role: e.user.role,
+          username: e.user.username,
+          banned: !!e.user.banned,
+          /** Only the owner changes or clears the link of an office account. */
+          linkLocked: isOfficeRole(e.user.role) && ctx.role !== "OWNER",
+          /** Whoever may switch this account off (the users service decides the same way); never one's own. */
+          canClose:
+            can(ctx, "user.manageStaff") && canManageAccount(ctx.role, e.user.role as Role) && e.userId !== ctx.userId,
+          /** Left (last working day passed) with a sign-in that still works. */
+          offerDeactivate: !e.user.banned && !!e.endDate && dateOnly(e.endDate) < todayCairo(),
+        }
+      : null,
     salaries: e.salaryHistory.map((s) => ({
       id: s.id,
       base: s.baseSalary.toFixed(2),
       allowances: s.allowances.toFixed(2),
       from: dateOnly(s.effectiveFrom),
       note: s.note,
+      voided: s.voidedAt ? { at: s.voidedAt.toISOString(), reason: s.voidReason ?? "" } : null,
+    })),
+    payslips: e.payslips.map((x) => ({
+      id: x.id,
+      runId: x.runId,
+      year: x.run.periodYear,
+      month: x.run.periodMonth,
+      status: x.run.status,
+      net: x.net.toFixed(2),
+    })),
+    overtime: e.overtimeRequests.map((o) => ({
+      id: o.id,
+      workDate: dateOnly(o.workDate),
+      minutes: o.minutes,
+      status: o.status,
+      reason: o.reason,
     })),
     custody: e.custodyAccount?.balance.toFixed(2) ?? null,
     schedules,
@@ -107,8 +161,8 @@ export async function linkableUsers(ctx: Ctx, currentUserId: string | null = nul
   const rows = await db.user.findMany({
     where: {
       role: { not: "CLIENT" },
-      banned: false,
-      OR: [{ employee: null }, ...(currentUserId ? [{ id: currentUserId }] : [])],
+      // the current link stays listed even when that account was closed, so the field still shows it
+      OR: [{ employee: null, banned: false }, ...(currentUserId ? [{ id: currentUserId }] : [])],
     },
     orderBy: { name: "asc" },
     select: { id: true, name: true, username: true, role: true },

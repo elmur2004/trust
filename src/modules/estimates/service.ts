@@ -23,12 +23,15 @@ import {
   type Decimal,
   type DecimalLike,
 } from "@/lib/money";
+import { enqueue, getBoss } from "@/lib/jobs/enqueue";
 import { nextNumber } from "@/lib/sequence";
 import { addDays, asDbDate, dateOnly, todayCairo, workDateOf } from "@/lib/time";
 import { cancelOpen, requestApproval } from "@/modules/approvals/service";
 import { advanceStageInTx, clientEvent } from "@/modules/crm/service";
 import { resolveItemCost } from "@/modules/catalog/resolve";
 import { getSettings } from "@/modules/settings/service";
+import { estimatePdfKey } from "@/pdf/keys";
+import { assertPrepPaid } from "./prep";
 import { contentHashOf, type SnapshotInput } from "./hash";
 import type { AddLineInput, CreateInput, CustomLineInput, DecisionInput, HeaderInput, UpdateLineInput } from "./schema";
 
@@ -236,13 +239,25 @@ async function versionPricing(tx: Tx, versionId: string) {
 
 // ───────────── create / copy / templates ─────────────
 
-/** Copies sections, lines, components and terms. `reprice` re-resolves catalog lines (overrides dropped). */
+/** What a re-priced copy could not take to today's prices, for the screen to say. */
+export interface CopyNotes {
+  /** Lines of an archived item (or one that can't be priced now): old costs kept, hand price dropped. */
+  keptOldPrices: number;
+  /** Lines whose contractor is archived: priced at the general labour rate. */
+  lostContractor: number;
+}
+
+/**
+ * Copies sections, lines, components and terms. `reprice` re-resolves catalog lines: no hand-edited price of a
+ * catalog line survives, also on the lines that can't be re-priced.
+ */
 async function copyContent(
   tx: Tx,
   fromVersionId: string,
   toVersionId: string,
   reprice: { regionId: string; at: string } | null,
-) {
+): Promise<CopyNotes> {
+  const notes: CopyNotes = { keptOldPrices: 0, lostContractor: 0 };
   const sections = await tx.estimateSection.findMany({
     where: { versionId: fromVersionId },
     orderBy: [{ sortOrder: "asc" }, { id: "asc" }],
@@ -259,23 +274,30 @@ async function copyContent(
       },
     });
     for (const l of s.lines) {
+      const fresh = !!reprice && !!l.catalogItemId;
       if (reprice && l.catalogItemId) {
+        const contractor = l.contractorId
+          ? await tx.contractor.findUnique({ where: { id: l.contractorId }, select: { isActive: true } })
+          : null;
+        const lost = !!l.contractorId && !contractor?.isActive;
         try {
           const priced = await priceCatalogLine(
             tx,
             {
               catalogItemId: l.catalogItemId,
               qty: l.qty,
-              contractorId: l.contractorId,
+              contractorId: lost ? null : l.contractorId,
               clientSuppliedMaterials: l.clientSuppliedMaterials,
             },
             reprice,
           );
           await insertLine(tx, toVersionId, ns.id, priced, { clientNote: l.clientNote });
+          if (lost) notes.lostContractor++;
           continue;
         } catch (e) {
-          // archived item/contractor: keep the old snapshot as is (shown with its price-change flag)
+          // archived item: keep the old costs (shown with its price-change flag)
           if (!isDomainError(e)) throw e;
+          notes.keptOldPrices++;
         }
       }
       await tx.estimateLine.create({
@@ -294,9 +316,9 @@ async function copyContent(
           laborUnitCostSnapshot: l.laborUnitCostSnapshot,
           materialUnitCostSnapshot: l.materialUnitCostSnapshot,
           computedUnitPrice: l.computedUnitPrice,
-          overrideUnitPrice: l.overrideUnitPrice,
-          overrideReason: l.overrideReason,
-          overrideById: l.overrideById,
+          overrideUnitPrice: fresh ? null : l.overrideUnitPrice,
+          overrideReason: fresh ? null : l.overrideReason,
+          overrideById: fresh ? null : l.overrideById,
           lineTotal: l.lineTotal,
           clientSuppliedMaterials: l.clientSuppliedMaterials,
           clientNote: l.clientNote,
@@ -329,6 +351,7 @@ async function copyContent(
     await tx.estimatePaymentTerm.createMany({
       data: terms.map((t) => ({ versionId: toVersionId, label: t.label, percent: t.percent, sortOrder: t.sortOrder })),
     });
+  return notes;
 }
 
 export async function createEstimate(ctx: Ctx, input: CreateInput) {
@@ -359,6 +382,11 @@ export async function createEstimate(ctx: Ctx, input: CreateInput) {
         if (!v) throw NotFound(input.from.kind === "template" ? "القالب" : "المقايسة");
         source = { versionId: v.id, supervisionPct: v.supervisionPct, terms: v.terms, notes: v.notes };
       }
+      if (input.clientId) {
+        if (!(await tx.client.findUnique({ where: { id: input.clientId }, select: { id: true } })))
+          throw NotFound("العميل");
+        await assertPrepPaid(tx, ctx, input.clientId);
+      }
       const today = todayCairo();
       const est = await tx.estimate.create({
         data: {
@@ -381,7 +409,8 @@ export async function createEstimate(ctx: Ctx, input: CreateInput) {
           createdById: ctx.userId,
         },
       });
-      if (source) await copyContent(tx, source.versionId, version.id, { regionId: input.regionId, at: today });
+      let notes: CopyNotes = { keptOldPrices: 0, lostContractor: 0 };
+      if (source) notes = await copyContent(tx, source.versionId, version.id, { regionId: input.regionId, at: today });
       else if (s["estimate.defaultPaymentTerms"].length)
         await tx.estimatePaymentTerm.createMany({
           data: s["estimate.defaultPaymentTerms"].map((t, i) => ({
@@ -404,7 +433,7 @@ export async function createEstimate(ctx: Ctx, input: CreateInput) {
       const year = workDateOf(new Date()).slice(0, 4);
       const number = await nextNumber(tx, `ESTIMATE-${year}`, `EST-${year}-`);
       await tx.estimate.update({ where: { id: est.id }, data: { number } });
-      return { estimateId: est.id, versionId: version.id, versionNo: 1, number };
+      return { estimateId: est.id, versionId: version.id, versionNo: 1, number, ...notes };
     },
     { timeout: 30_000 },
   );
@@ -463,11 +492,21 @@ export async function deleteTemplate(ctx: Ctx, templateId: string) {
 
 // ───────────── header ─────────────
 
+const wasSent = async (tx: Tx, estimateId: string) =>
+  (await tx.estimateVersion.count({ where: { estimateId, sentAt: { not: null } } })) > 0;
+
+/** A client is given to an estimate only while no project was made from it. */
+async function assertNoProject(tx: Tx, estimateId: string) {
+  const n = await tx.project.count({ where: { OR: [{ estimateId }, { acceptedVersion: { estimateId } }] } });
+  if (n) throw Conflict("PROJECT_EXISTS", "في مشروع على المقايسة دي");
+}
+
 export async function updateHeader(ctx: Ctx, input: HeaderInput) {
   assertCan(ctx, "estimate.edit");
   return db.$transaction(async (tx) => {
     // lock order Estimate → version (as sendVersion / recordClientDecision) when the estimate row changes too
-    if (input.title !== undefined || input.clientId !== undefined || input.areaM2 !== undefined) {
+    const touchesEstimate = input.title !== undefined || input.clientId !== undefined || input.areaM2 !== undefined;
+    if (touchesEstimate) {
       const head = await tx.estimateVersion.findUnique({
         where: { id: input.versionId },
         select: { estimateId: true },
@@ -476,16 +515,46 @@ export async function updateHeader(ctx: Ctx, input: HeaderInput) {
       await tx.$queryRaw`SELECT "id" FROM "Estimate" WHERE "id" = ${head.estimateId} FOR UPDATE`;
     }
     const v = await draftVersion(tx, input.versionId, input.expectedRevision);
+    const est = await tx.estimate.findUniqueOrThrow({
+      where: { id: v.estimateId },
+      select: { kind: true, title: true, clientId: true, areaM2: true },
+    });
     const before = await tx.estimateVersion.findUniqueOrThrow({
       where: { id: v.id },
-      select: { supervisionPct: true, discountAmount: true, discountReason: true, regionId: true },
+      select: {
+        supervisionPct: true,
+        discountAmount: true,
+        discountReason: true,
+        discountReasonOnPdf: true,
+        regionId: true,
+        validUntil: true,
+      },
     });
+    const clientChanged = input.clientId !== undefined && (input.clientId ?? null) !== est.clientId;
+    // the client lives on the estimate, not on the version: what was sent to one client can't move to another
+    if (clientChanged && est.clientId && (await wasSent(tx, v.estimateId)))
+      throw Conflict("CLIENT_ALREADY_SENT", "المقايسة اتبعتت للعميل ده؛ لو لعميل تاني انسخها لمقايسة جديدة");
+    if (clientChanged && !est.clientId) await assertNoProject(tx, v.estimateId);
+    if (clientChanged && input.clientId) {
+      if (est.kind === "TEMPLATE") throw Validation("القالب مالوش عميل", [{ message: "TEMPLATE_NO_CLIENT" }]);
+      if (!(await tx.client.findUnique({ where: { id: input.clientId }, select: { id: true } })))
+        throw NotFound("العميل");
+      await assertPrepPaid(tx, ctx, input.clientId);
+    }
+    if (
+      input.validUntil &&
+      input.validUntil < todayCairo() &&
+      input.validUntil !== (before.validUntil ? dateOnly(before.validUntil) : null)
+    )
+      throw Validation("تاريخ الصلاحية فات", [{ message: "VALID_UNTIL_PAST" }]);
     const discount = input.discountAmount !== undefined ? D(input.discountAmount) : before.discountAmount;
-    const reason = input.discountReason !== undefined ? input.discountReason : before.discountReason;
+    const reason = input.discountReason !== undefined ? (input.discountReason ?? null) : before.discountReason;
+    const onPdf = discount.gt(0) && (input.discountReasonOnPdf ?? before.discountReasonOnPdf);
     if (discount.gt(0) && !reason) throw Validation("اكتب سبب الخصم", [{ message: "DISCOUNT_REASON_REQUIRED" }]);
     if (input.regionId) {
       const r = await tx.region.findUnique({ where: { id: input.regionId }, select: { isActive: true } });
-      if (!r?.isActive) throw Validation("المنطقة مؤرشفة أو مش موجودة", [{ message: "INACTIVE_REFERENCE" }]);
+      if (!r?.isActive && input.regionId !== before.regionId)
+        throw Validation("المنطقة مؤرشفة أو مش موجودة", [{ message: "INACTIVE_REFERENCE" }]);
     }
     await tx.estimateVersion.update({
       where: { id: v.id },
@@ -494,12 +563,13 @@ export async function updateHeader(ctx: Ctx, input: HeaderInput) {
         ...(input.supervisionPct !== undefined ? { supervisionPct: D(input.supervisionPct) } : {}),
         discountAmount: discount,
         discountReason: discount.gt(0) ? reason : null,
+        discountReasonOnPdf: onPdf,
         ...(input.notes !== undefined ? { notes: input.notes } : {}),
         ...(input.terms !== undefined ? { terms: input.terms } : {}),
         ...(input.validUntil !== undefined ? { validUntil: input.validUntil ? asDbDate(input.validUntil) : null } : {}),
       },
     });
-    if (input.title !== undefined || input.clientId !== undefined || input.areaM2 !== undefined)
+    if (touchesEstimate)
       await tx.estimate.update({
         where: { id: v.estimateId },
         data: {
@@ -509,16 +579,86 @@ export async function updateHeader(ctx: Ctx, input: HeaderInput) {
         },
       });
     await recomputeTotals(tx, v.id);
+    if (clientChanged) {
+      if (input.clientId)
+        await clientEvent(tx, {
+          clientId: input.clientId,
+          type: "estimate",
+          body: input.title ?? est.title,
+          data: { estimateId: v.estimateId },
+          actorId: ctx.userId,
+        });
+      await log(
+        tx,
+        ctx,
+        "estimate.edit",
+        "Estimate",
+        v.estimateId,
+        { clientId: est.clientId },
+        { clientId: input.clientId ?? null },
+      );
+    }
     const moneyChanged =
       (input.supervisionPct !== undefined && !D(input.supervisionPct).eq(before.supervisionPct)) ||
-      !discount.eq(before.discountAmount);
+      !discount.eq(before.discountAmount) ||
+      onPdf !== before.discountReasonOnPdf;
     if (moneyChanged)
       await log(tx, ctx, "estimate.edit", "EstimateVersion", v.id, before, {
         supervisionPct: input.supervisionPct ?? before.supervisionPct,
         discountAmount: discount,
         discountReason: reason,
+        discountReasonOnPdf: onPdf,
       });
     return { versionId: v.id };
+  });
+}
+
+/**
+ * The client of an estimate that is past its draft (sent, accepted …) and has none: set once, and only while no
+ * project was made from it. Drafts change their client through `updateHeader`.
+ */
+export async function setEstimateClient(ctx: Ctx, input: { estimateId: string; clientId: string }) {
+  assertCan(ctx, "estimate.edit");
+  return db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "Estimate" WHERE "id" = ${input.estimateId} FOR UPDATE`;
+    const est = await tx.estimate.findUnique({
+      where: { id: input.estimateId },
+      select: {
+        kind: true,
+        clientId: true,
+        title: true,
+        versions: { select: { id: true, status: true } },
+      },
+    });
+    if (!est) throw NotFound("المقايسة");
+    if (est.kind === "TEMPLATE") throw Validation("القالب مالوش عميل", [{ message: "TEMPLATE_NO_CLIENT" }]);
+    if (est.clientId) throw Conflict("CLIENT_ALREADY_SET", "المقايسة ليها عميل بالفعل");
+    await assertNoProject(tx, input.estimateId);
+    if (!(await tx.client.findUnique({ where: { id: input.clientId }, select: { id: true } })))
+      throw NotFound("العميل");
+    await assertPrepPaid(tx, ctx, input.clientId);
+    await tx.estimate.update({ where: { id: input.estimateId }, data: { clientId: input.clientId } });
+    await clientEvent(tx, {
+      clientId: input.clientId,
+      type: "estimate",
+      body: est.title,
+      data: { estimateId: input.estimateId },
+      actorId: ctx.userId,
+    });
+    // the pipeline catches up with what already happened to this estimate
+    const accepted = est.versions.find((v) => v.status === "ACCEPTED");
+    const sent = accepted ?? est.versions.find((v) => v.status === "SENT");
+    if (sent)
+      await advanceStageInTx(tx, {
+        clientId: input.clientId,
+        to: accepted ? "CONTRACT" : "ESTIMATE",
+        event: accepted ? "estimate.accepted" : "estimate.sent",
+        entityType: "EstimateVersion",
+        entityId: sent.id,
+        actorId: ctx.userId,
+      });
+    await log(tx, ctx, "estimate.edit", "Estimate", input.estimateId, { clientId: null }, { clientId: input.clientId });
+    return { estimateId: input.estimateId };
   });
 }
 
@@ -666,6 +806,11 @@ export async function updateLine(ctx: Ctx, input: UpdateLineInput) {
     if (input.sectionId && input.sectionId !== l.sectionId && (await versionOfSection(tx, input.sectionId)) !== v.id)
       throw Validation("القسم مش في المقايسة دي", [{ message: "VALIDATION" }]);
     const qty = input.qty !== undefined ? D(input.qty) : l.qty;
+    // a line moved to another section goes to its end
+    const moved =
+      input.sectionId && input.sectionId !== l.sectionId
+        ? { sectionId: input.sectionId, sortOrder: await nextLineOrder(tx, input.sectionId) }
+        : {};
     const contractorChanged = input.contractorId !== undefined && (input.contractorId ?? null) !== l.contractorId;
     const supplyChanged =
       input.clientSuppliedMaterials !== undefined && input.clientSuppliedMaterials !== l.clientSuppliedMaterials;
@@ -687,12 +832,12 @@ export async function updateLine(ctx: Ctx, input: UpdateLineInput) {
         where: { id: l.id },
         data: {
           ...priced.line,
-          sectionId: input.sectionId ?? l.sectionId,
+          ...moved,
           components: priced.components.length ? { create: priced.components } : undefined,
         } as Prisma.EstimateLineUncheckedUpdateInput,
       });
     } else {
-      await tx.estimateLine.update({ where: { id: l.id }, data: { qty, sectionId: input.sectionId ?? l.sectionId } });
+      await tx.estimateLine.update({ where: { id: l.id }, data: { qty, ...moved } });
       if (input.qty !== undefined)
         for (const c of l.components)
           await tx.estimateLineComponent.update({
@@ -1149,6 +1294,7 @@ export async function snapshotOf(client: Tx | typeof db, versionId: string): Pro
       supervisionPct: v.supervisionPct,
       discountAmount: v.discountAmount,
       discountReason: v.discountReason,
+      discountReasonOnPdf: v.discountReasonOnPdf,
       taxPct: v.taxPct,
       subtotalMaterials: v.subtotalMaterials,
       subtotalLabor: v.subtotalLabor,
@@ -1177,58 +1323,92 @@ export async function snapshotOf(client: Tx | typeof db, versionId: string): Pro
   };
 }
 
+/** The layouts a client may be given: rendered at send, so the stored file is what was sent. */
+const CLIENT_PDFS = ["client-summary", "client-detailed"] as const;
+
+/** Queues the client PDFs with the download route's singleton key, inside the send transaction. */
+async function queueClientPdfs(tx: Tx, ctx: Ctx, versionId: string) {
+  // the worker installs the queue's tables; before its first start the download route renders on demand
+  const [queue] = await tx.$queryRaw<{ ready: boolean }[]>`SELECT to_regclass('pgboss.job') IS NOT NULL AS "ready"`;
+  if (!queue?.ready) return console.warn("[estimate.send] job queue not installed; PDFs render on first download");
+  await getBoss();
+  for (const variant of CLIENT_PDFS) {
+    const key = await estimatePdfKey(tx, versionId, variant);
+    await enqueue(
+      "pdf.render",
+      { kind: "estimate", id: versionId, variant, requestedById: ctx.userId },
+      { tx, singletonKey: key! },
+    );
+  }
+}
+
 export async function sendVersion(ctx: Ctx, versionId: string) {
   assertCan(ctx, "estimate.send");
-  return db.$transaction(async (tx) => {
-    const head = await tx.estimateVersion.findUnique({ where: { id: versionId }, select: { estimateId: true } });
-    if (!head) throw NotFound("نسخة المقايسة");
-    await tx.$queryRaw`SELECT "id" FROM "Estimate" WHERE "id" = ${head.estimateId} FOR UPDATE`;
-    const v = await lockVersion(tx, versionId);
-    if (v.status !== "APPROVED_INTERNAL")
-      throw Conflict("NOT_APPROVED", "المقايسة لازم تتوافق عليها الأول قبل الإرسال");
-    const siblings = await tx.$queryRaw<{ id: string; status: string }[]>`
+  return db.$transaction(
+    async (tx) => {
+      const head = await tx.estimateVersion.findUnique({ where: { id: versionId }, select: { estimateId: true } });
+      if (!head) throw NotFound("نسخة المقايسة");
+      await tx.$queryRaw`SELECT "id" FROM "Estimate" WHERE "id" = ${head.estimateId} FOR UPDATE`;
+      const v = await lockVersion(tx, versionId);
+      if (v.status !== "APPROVED_INTERNAL")
+        throw Conflict("NOT_APPROVED", "المقايسة لازم تتوافق عليها الأول قبل الإرسال");
+      const siblings = await tx.$queryRaw<{ id: string; status: string }[]>`
       SELECT "id", "status"::text AS "status" FROM "EstimateVersion"
       WHERE "estimateId" = ${v.estimateId} AND "id" <> ${v.id} ORDER BY "id" FOR UPDATE`;
-    if (siblings.some((s) => s.status === "ACCEPTED"))
-      throw Conflict("ESTIMATE_ACCEPTED", "المقايسة دي العميل وافق عليها؛ أي تعديل بيبقى أمر تغيير");
-    const s = await getSettings(tx, ["estimate.validityDays"]);
-    const cur = await tx.estimateVersion.findUniqueOrThrow({ where: { id: v.id }, select: { validUntil: true } });
-    const today = todayCairo();
-    const validUntil =
-      cur.validUntil && dateOnly(cur.validUntil) >= today
-        ? cur.validUntil
-        : asDbDate(addDays(today, s["estimate.validityDays"]));
-    const doc = await documentSnapshot(tx, v.id);
-    const contentHash = contentHashOf({ ...(await snapshotOf(tx, v.id)), document: docForHash(doc) });
-    const sentAt = new Date();
-    // ONE update: status, sentAt, contentHash, validUntil and the document snapshot together (the DB guard requires it)
-    await tx.estimateVersion.update({
-      where: { id: v.id },
-      data: { status: "SENT", sentAt, contentHash, validUntil, ...doc },
-    });
-    const old = siblings.filter((x) => ["SENT", "REJECTED", "EXPIRED"].includes(x.status)).map((x) => x.id);
-    if (old.length) await tx.estimateVersion.updateMany({ where: { id: { in: old } }, data: { status: "SUPERSEDED" } });
-    const est = await tx.estimate.update({
-      where: { id: v.estimateId },
-      data: { currentVersionNo: v.versionNo },
-      select: { clientId: true, title: true },
-    });
-    if (est.clientId)
-      await advanceStageInTx(tx, {
-        clientId: est.clientId,
-        to: "ESTIMATE",
-        event: "estimate.sent",
-        entityType: "EstimateVersion",
-        entityId: v.id,
-        actorId: ctx.userId,
+      if (siblings.some((s) => s.status === "ACCEPTED"))
+        throw Conflict("ESTIMATE_ACCEPTED", "المقايسة دي العميل وافق عليها؛ أي تعديل بيبقى أمر تغيير");
+      const owner = await tx.estimate.findUniqueOrThrow({ where: { id: v.estimateId }, select: { clientId: true } });
+      if (!owner.clientId) throw Validation("اختار العميل قبل الإرسال", [{ message: "CLIENT_REQUIRED" }]);
+      const s = await getSettings(tx, ["estimate.validityDays"]);
+      const cur = await tx.estimateVersion.findUniqueOrThrow({ where: { id: v.id }, select: { validUntil: true } });
+      const today = todayCairo();
+      const validUntil =
+        cur.validUntil && dateOnly(cur.validUntil) >= today
+          ? cur.validUntil
+          : asDbDate(addDays(today, s["estimate.validityDays"]));
+      const doc = await documentSnapshot(tx, v.id);
+      const contentHash = contentHashOf({ ...(await snapshotOf(tx, v.id)), document: docForHash(doc) });
+      const sentAt = new Date();
+      // ONE update: status, sentAt, contentHash, validUntil and the document snapshot together (the DB guard requires it)
+      await tx.estimateVersion.update({
+        where: { id: v.id },
+        data: { status: "SENT", sentAt, contentHash, validUntil, ...doc },
       });
-    await log(tx, ctx, "estimate.send", "EstimateVersion", v.id, null, {
-      contentHash,
-      validUntil: dateOnly(validUntil),
-      superseded: old,
-    });
-    return { status: "SENT" as const, contentHash, sentAt: sentAt.toISOString() };
-  });
+      const old = siblings.filter((x) => ["SENT", "REJECTED", "EXPIRED"].includes(x.status)).map((x) => x.id);
+      if (old.length)
+        await tx.estimateVersion.updateMany({ where: { id: { in: old } }, data: { status: "SUPERSEDED" } });
+      const est = await tx.estimate.update({
+        where: { id: v.estimateId },
+        data: { currentVersionNo: v.versionNo },
+        select: { clientId: true, title: true },
+      });
+      if (est.clientId)
+        await clientEvent(tx, {
+          clientId: est.clientId,
+          type: "estimate_sent",
+          body: est.title,
+          data: { estimateId: v.estimateId, versionId: v.id },
+          actorId: ctx.userId,
+        });
+      if (est.clientId)
+        await advanceStageInTx(tx, {
+          clientId: est.clientId,
+          to: "ESTIMATE",
+          event: "estimate.sent",
+          entityType: "EstimateVersion",
+          entityId: v.id,
+          actorId: ctx.userId,
+        });
+      await log(tx, ctx, "estimate.send", "EstimateVersion", v.id, null, {
+        contentHash,
+        validUntil: dateOnly(validUntil),
+        superseded: old,
+      });
+      await queueClientPdfs(tx, ctx, v.id);
+      return { status: "SENT" as const, contentHash, sentAt: sentAt.toISOString() };
+    },
+    { timeout: 30_000 },
+  );
 }
 
 /** v(N+1) as a DRAFT copy of the latest version (snapshots and overrides kept; the drift banner shows changes). */
@@ -1253,6 +1433,7 @@ export async function createNextVersion(ctx: Ctx, estimateId: string) {
           supervisionPct: true,
           discountAmount: true,
           discountReason: true,
+          discountReasonOnPdf: true,
           taxPct: true,
           notes: true,
           terms: true,
@@ -1272,6 +1453,7 @@ export async function createNextVersion(ctx: Ctx, estimateId: string) {
           supervisionPct: last.supervisionPct,
           discountAmount: last.discountAmount,
           discountReason: last.discountReason,
+          discountReasonOnPdf: last.discountReasonOnPdf,
           taxPct: last.taxPct,
           notes: last.notes,
           terms: last.terms,
@@ -1320,8 +1502,11 @@ export async function recordClientDecision(ctx: Ctx, input: DecisionInput) {
         await tx.estimateVersion.deleteMany({ where: { id: { in: open.map((o) => o.id) }, status: "DRAFT" } });
     }
     if (input.evidenceAssetId) {
-      const a = await tx.mediaAsset.findUnique({ where: { id: input.evidenceAssetId }, select: { id: true } });
-      if (!a) throw NotFound("المرفق");
+      // the signed paper or screenshot was uploaded for this estimate's client
+      const a = await tx.mediaAsset.findUnique({ where: { id: input.evidenceAssetId }, select: { clientId: true } });
+      const owner = await tx.estimate.findUniqueOrThrow({ where: { id: v.estimateId }, select: { clientId: true } });
+      if (!a?.clientId || a.clientId !== owner.clientId)
+        throw Validation("المرفق مش صالح", [{ message: "ATTACHMENT_INVALID" }]);
     }
     const now = new Date();
     await tx.estimateVersion.update({
@@ -1332,6 +1517,7 @@ export async function recordClientDecision(ctx: Ctx, input: DecisionInput) {
               status: "ACCEPTED",
               acceptedAt: now,
               acceptedById: ctx.userId,
+              decisionNote: input.reason ?? null,
               decisionChannel: "STAFF_RECORDED",
               decidedById: ctx.userId,
               decisionEvidenceAssetId: input.evidenceAssetId ?? null,
@@ -1349,6 +1535,14 @@ export async function recordClientDecision(ctx: Ctx, input: DecisionInput) {
       where: { id: v.estimateId },
       select: { clientId: true, title: true },
     });
+    if (est.clientId && input.decision === "ACCEPTED")
+      await clientEvent(tx, {
+        clientId: est.clientId,
+        type: "estimate_accepted",
+        body: est.title,
+        data: { estimateId: head.estimateId, versionId: v.id },
+        actorId: ctx.userId,
+      });
     if (est.clientId) {
       if (input.decision === "ACCEPTED")
         await advanceStageInTx(tx, {
@@ -1364,7 +1558,7 @@ export async function recordClientDecision(ctx: Ctx, input: DecisionInput) {
           clientId: est.clientId,
           type: "estimate_rejected",
           body: input.reason ?? null,
-          data: { versionId: v.id },
+          data: { estimateId: head.estimateId, versionId: v.id },
           actorId: ctx.userId,
         });
     }

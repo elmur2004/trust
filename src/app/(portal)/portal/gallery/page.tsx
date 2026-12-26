@@ -1,6 +1,9 @@
 import { redirect } from "next/navigation";
 import { requirePortalCtx } from "@/lib/auth/session";
 import { listMyProjects } from "@/modules/portal/repo";
+import { titleFrom } from "@/lib/i18n/metadata";
+
+export const generateMetadata = titleFrom("titles", "portalGallery");
 
 /** Phase 6 address: the gallery now lives under each project. */
 export default async function PortalGalleryRedirect() {

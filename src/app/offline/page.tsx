@@ -1,5 +1,8 @@
 import { WifiOff } from "lucide-react";
 import { getTranslations } from "next-intl/server";
+import { titleFrom } from "@/lib/i18n/metadata";
+
+export const generateMetadata = titleFrom("titles", "offline");
 
 export const dynamic = "force-static";
 

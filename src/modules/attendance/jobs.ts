@@ -1,15 +1,16 @@
 /**
  * Worker jobs for attendance (src/lib/jobs/names.ts schedules, Cairo wall clock): auto-close forgotten sessions and
- * finalise the day (absences), the morning reminder and the 7:35 board (silent sites).
+ * finalise the day (absences), the morning reminder and the silent-site board (timed by the morning window).
  */
 import "server-only";
-import { db } from "@/lib/db";
+import { db, type Tx } from "@/lib/db";
 import { sendPush } from "@/lib/push";
 import { addDays, asDbDate, cairoTimeToUtc, workDateOf } from "@/lib/time";
+import { siteEngineersWhere } from "@/modules/employees/present";
 import { notifyRoles } from "@/modules/notifications/service";
 import { getSettings } from "@/modules/settings/service";
 import { deriveDayInTx, lockEmployeeDay, raiseException, raiseForDay } from "./core";
-import { isWorkingDay } from "./rules";
+import { isWorkingDay, morningDue, type ScheduleLike } from "./rules";
 
 const FIELD_ROLES = ["SITE_ENGINEER", "STOREKEEPER"];
 /** Days finalised by each nightly run (the day that ended and the two before it). */
@@ -77,52 +78,117 @@ export async function autoCloseDay(now = new Date()) {
   return { closed, days: employees.length };
 }
 
-async function activeSitesWithoutStatus(workDate: string) {
-  return db.project.findMany({
+async function activeSitesWithoutStatus(tx: Tx, workDate: string) {
+  return tx.project.findMany({
     where: { status: "ACTIVE", morningStatuses: { none: { workDate: asDbDate(workDate) } } },
     select: {
       id: true,
       code: true,
       name: true,
       members: {
-        where: { role: "SITE_ENGINEER" },
-        select: { userId: true, user: { select: { employee: { select: { id: true } } } } },
+        where: siteEngineersWhere(workDate),
+        select: { userId: true, user: { select: { employee: { select: { id: true, schedule: true } } } } },
       },
     },
   });
 }
 
-/** 06:55: remind site engineers to post the morning status. */
-export async function morningReminder(now = new Date()) {
-  const sites = await activeSitesWithoutStatus(workDateOf(now));
-  let sent = 0;
-  for (const s of sites)
-    for (const m of s.members)
-      sent += await sendPush(m.userId, {
-        title: "صباح الخير — ابعت حالة الموقع",
-        body: s.name,
-        url: "/field/morning",
-        tag: `morning:${s.id}`,
-      });
-  return { sites: sites.length, sent };
+/** Who has nothing to report: everyone on a company holiday, else those on leave or a mission that day. */
+async function daysOff(tx: Tx, workDate: string) {
+  const date = asDbDate(workDate);
+  const [holiday, leaves] = [
+    await tx.holiday.findUnique({ where: { date }, select: { id: true } }),
+    await tx.leaveRecord.findMany({ where: { from: { lte: date }, to: { gte: date } }, select: { employeeId: true } }),
+  ];
+  const away = new Set(leaves.map((l) => l.employeeId));
+  return {
+    holiday: !!holiday,
+    expected: (e: { id: string; schedule: ScheduleLike | null }) =>
+      isWorkingDay(workDate, e.schedule, !!holiday, away.has(e.id)),
+  };
 }
 
-/** 07:35: sites that said nothing get a SILENT_SITE exception per engineer; managers get the board. */
+async function dueNow(now: Date) {
+  const s = await getSettings(db, ["attendance.morningWindow"]);
+  return morningDue(now, s["attendance.morningWindow"] as { from: string; to: string });
+}
+
+/**
+ * Both morning jobs run every five minutes. What was already sent for a day is read from the notification rows it left
+ * (`data.workDate`), under a lock per job, so two runs at once, or a restart, send it once.
+ */
+async function lockJob(tx: Tx, job: string) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${job}))`;
+}
+const forDay = (type: string, workDate: string) => ({ type, data: { path: ["workDate"], equals: workDate } });
+
+const REMINDER = "attendance.morning-reminder";
+const BOARD = "attendance.morning-board";
+
+/** Before the window opens: remind the site engineers who are working today to post the morning status. */
+export async function morningReminder(now = new Date()) {
+  const { workDate, reminder } = await dueNow(now);
+  if (!reminder) return { sites: 0, sent: 0 };
+  const { sites, todo } = await db.$transaction(async (tx) => {
+    await lockJob(tx, REMINDER);
+    const off = await daysOff(tx, workDate);
+    if (off.holiday) return { sites: 0, todo: [] };
+    const silent = await activeSitesWithoutStatus(tx, workDate);
+    const told = await tx.notification.findMany({
+      where: forDay(REMINDER, workDate),
+      select: { userId: true, data: true },
+    });
+    const done = new Set(told.map((n) => `${n.userId}|${(n.data as { projectId: string }).projectId}`));
+    const todo = silent.flatMap((s) =>
+      s.members
+        .filter((m) => !m.user.employee || off.expected(m.user.employee))
+        .filter((m) => !done.has(`${m.userId}|${s.id}`))
+        .map((m) => ({ userId: m.userId, projectId: s.id, title: "صباح الخير — ابعت حالة الموقع", body: s.name })),
+    );
+    // the bell row is the record that it was sent; `pushedAt` keeps the push worker from sending it a second time
+    await tx.notification.createMany({
+      data: todo.map(({ projectId, ...n }) => ({
+        ...n,
+        type: REMINDER,
+        url: "/field/morning",
+        data: { workDate, projectId },
+        pushedAt: new Date(),
+      })),
+    });
+    return { sites: silent.length, todo };
+  });
+  let sent = 0;
+  for (const n of todo)
+    sent += await sendPush(n.userId, {
+      title: n.title,
+      body: n.body,
+      url: "/field/morning",
+      tag: `morning:${n.projectId}`,
+    });
+  return { sites, sent };
+}
+
+/** After the window closes: silent sites get a SILENT_SITE exception per engineer; managers get the board. */
 export async function morningBoard(now = new Date()) {
-  const workDate = workDateOf(now);
-  const silent = await activeSitesWithoutStatus(workDate);
-  await db.$transaction(async (tx) => {
+  const { workDate, board } = await dueNow(now);
+  if (!board) return { silent: 0 };
+  return db.$transaction(async (tx) => {
+    await lockJob(tx, BOARD);
+    if (await tx.notification.findFirst({ where: forDay(BOARD, workDate), select: { id: true } })) return { silent: 0 };
+    // nobody is expected to report on a company holiday, or while on leave or a mission
+    const off = await daysOff(tx, workDate);
+    if (off.holiday) return { silent: 0 };
+    // a site whose engineers have all left is still silent for the managers, with nobody to flag
+    const silent = await activeSitesWithoutStatus(tx, workDate);
     for (const s of silent)
       for (const m of s.members) {
-        const empId = m.user.employee?.id;
-        if (!empId) continue;
-        const emp = await tx.employee.findUniqueOrThrow({ where: { id: empId }, select: { schedule: true } });
-        if (!isWorkingDay(workDate, emp.schedule, false, false)) continue;
+        const emp = m.user.employee;
+        if (!emp || !off.expected(emp)) continue;
         await raiseForDay(tx, {
-          employeeId: empId,
+          employeeId: emp.id,
           workDate,
           kind: "SILENT_SITE",
-          dedupeKey: `SILENT_SITE:${s.id}:${workDate}:${empId}`,
+          dedupeKey: `SILENT_SITE:${s.id}:${workDate}:${emp.id}`,
           severity: 1,
           projectId: s.id,
           sourceType: "Project",
@@ -136,10 +202,11 @@ export async function morningBoard(now = new Date()) {
     });
     const count = (k: string) => posted.find((p) => p.status === k)?._count ?? 0;
     await notifyRoles(tx, ["MANAGER", "OWNER"], {
-      type: "attendance.morning-board",
+      type: BOARD,
       title: `حالة المواقع الصبح: ${count("RUNNING")} شغالة · ${count("MATERIALS_ON_THE_WAY") + count("NO_WORK_TODAY")} بسبب · ${silent.length} ساكتة`,
       url: "/attendance",
+      data: { workDate },
     });
+    return { silent: silent.length };
   });
-  return { silent: silent.length };
 }

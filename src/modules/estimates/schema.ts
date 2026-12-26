@@ -37,6 +37,8 @@ export const headerInput = z.object({
   supervisionPct: zPct.optional(),
   discountAmount: zMoney.optional(),
   discountReason: zOptText(500),
+  /** Tick "show the discount reason to the client" (internal by default). */
+  discountReasonOnPdf: z.boolean().optional(),
   notes: zOptText(4000),
   terms: zOptText(8000),
   validUntil: zDate.nullish().or(z.literal("").transform(() => null)),
@@ -100,6 +102,7 @@ export const paymentTermsInput = z.object({
   terms: z.array(z.object({ label: z.string().trim().min(1).max(120), percent: zPct })).max(12),
 });
 
+export const setClientInput = z.object({ estimateId: zId, clientId: zId });
 export const versionIdInput = z.object({ versionId: zId });
 export const estimateIdInput = z.object({ estimateId: zId });
 export const returnInput = z.object({ versionId: zId, reason: zReason });

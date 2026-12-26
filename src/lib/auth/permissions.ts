@@ -72,6 +72,7 @@ export const MATRIX = {
   "quotation.viewOwn": [C],
   "client.view": [O, M, A],
   "client.manage": [O, M],
+  "visit.viewOwn": [SE, DS], // completion: a site visit assigned to me (address, outcome, photos), on the phone
   "service.manage": [O, M], // services price list (phase 3)
   // projects and stock
   "project.view": [O, M, A, SE, SK, C],
@@ -110,6 +111,7 @@ export const MATRIX = {
   "media.publishToClient": [O, M],
   "media.viewApproved": [C],
   "media.upload": [O, M, A, SE, SK], // phase 5: field photos (check-in selfie/site, receipts, reports)
+  "media.clientUpload": [C], // completion: a photo or document the client attaches in their own project's chat
   "media.download": [O, M, C], // phase 6: zip of photos (staff: stored copies; client: watermarked approved)
   // finance
   "finance.view": [O, M, A],
@@ -124,7 +126,7 @@ export const MATRIX = {
   "payroll.prepare": [O, A],
   "payroll.reviewManager": [O, M],
   "payroll.approveOwner": [O],
-  "payroll.viewOwnPayslip": [M, A, SE, SK, DS],
+  "payroll.viewOwnPayslip": [O, M, A, SE, SK, DS],
   "payroll.view": [O, M, A], // phase 8: runs, payslips under review
   "payroll.policy": [O], // phase 8 Q1: the owner writes the policy (each save is a new version)
   "payroll.dispute": [M, A, SE, SK, DS], // phase 8: an employee disputes a line of their own payslip
@@ -173,6 +175,7 @@ export const PROJECT_BOUND: ReadonlySet<Action> = new Set<Action>([
   "custody.spend",
   "chat.internal",
   "chat.client",
+  "media.clientUpload",
   "changeOrder.clientDecide",
 ]);
 
@@ -182,6 +185,7 @@ const OWN_RULES: Partial<Record<Action, (ctx: Ctx, r: Resource) => boolean>> = {
   "custody.spend": (ctx, r) => r.list === true || r.ownerUserId === ctx.userId,
   "payroll.viewOwnPayslip": (ctx, r) => r.list === true || r.ownerUserId === ctx.userId,
   "payroll.dispute": (ctx, r) => r.ownerUserId === ctx.userId,
+  "visit.viewOwn": (ctx, r) => r.list === true || r.ownerUserId === ctx.userId,
 };
 
 /** Pure role membership — what the doc table says, before any resource rule. */
@@ -256,7 +260,6 @@ const MONEY_SETTING_PREFIXES = ["finance.", "payroll.", "services."] as const;
 // keys that change pay or a cash control are money settings too (phase 9 review; owner to confirm)
 const MONEY_SETTING_KEYS = new Set([
   "estimate.defaultSupervisionPct",
-  "attendance.graceLateMin",
   "attendance.travelCountsAsWork",
   "attendance.travelCapMin",
   "custody.requireReceiptPhoto",

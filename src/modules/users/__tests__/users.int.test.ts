@@ -26,6 +26,31 @@ describe("changing a role revokes sessions (acceptance)", () => {
     expect(row.after).toMatchObject({ role: "STOREKEEPER", reason: "نقل للمخازن", revokedSessions: 2 });
   });
 
+  it("a new role leaves the running sites of the old one, never the only engineer of an active site", async () => {
+    const owner = await buildUser(db, { role: "OWNER" });
+    const eng = await buildUser(db, { role: "SITE_ENGINEER" });
+    const other = await buildUser(db, { role: "SITE_ENGINEER" });
+    const member = (userId: string) => ({ userId, role: "SITE_ENGINEER" as const });
+    const running = (await buildProject(db, { members: [member(eng.id)] })).project;
+    const ended = (await buildProject(db, { members: [member(eng.id)] })).project;
+    await db.project.update({ where: { id: ended.id }, data: { status: "CLOSED" } });
+    const sites = async () =>
+      (await db.projectMember.findMany({ where: { userId: eng.id }, select: { projectId: true } })).map(
+        (m) => m.projectId,
+      );
+    const change = () => changeRole(ctxFor(owner), { userId: eng.id, role: "DESIGNER", reason: "اتنقل للتصميم" });
+
+    await expect(change()).rejects.toThrow(/ROLE_LAST_ENGINEER/);
+    expect((await db.user.findUniqueOrThrow({ where: { id: eng.id } })).role).toBe("SITE_ENGINEER");
+    expect((await sites()).sort()).toEqual([ended.id, running.id].sort());
+
+    await db.projectMember.create({ data: { projectId: running.id, ...member(other.id) } });
+    await change();
+    expect(await sites()).toEqual([ended.id]); // who worked on a closed project stays on its team
+    const row = await db.auditLog.findFirstOrThrow({ where: { action: "user.role.change", entityId: eng.id } });
+    expect(row.after).toMatchObject({ role: "DESIGNER", leftSites: [running.id] });
+  });
+
   it("a refused change leaves role and sessions untouched", async () => {
     const mgr = await buildUser(db, { role: "MANAGER" });
     const eng = await buildUser(db, { role: "SITE_ENGINEER" });

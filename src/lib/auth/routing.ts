@@ -20,6 +20,7 @@ export const STAFF_PREFIXES = [
   "/attendance",
   "/tasks",
   "/reports",
+  "/chats",
   "/payroll",
   "/custody",
   "/finance",
@@ -58,8 +59,8 @@ export function homeFor(role: Role): string {
   }
 }
 
-/** Staff paths a field-shell STOREKEEPER may open (store oversight across sites). */
-const STOREKEEPER_STAFF_PATHS = ["/inventory"] as const;
+/** Staff paths a field-shell STOREKEEPER may open: store oversight across sites, and that page's bell settings. */
+const STOREKEEPER_STAFF_PATHS = ["/inventory", "/notifications"] as const;
 
 export function canOpenPath(role: Role, pathname: string): boolean {
   const kind = shellOf(pathname);

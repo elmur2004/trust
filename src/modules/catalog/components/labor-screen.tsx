@@ -1,22 +1,32 @@
 "use client";
-import { Percent } from "lucide-react";
+import { Percent, Users } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { SelectionBar } from "@/components/trust/selection-bar";
 import { EmptyState } from "@/components/trust/empty-state";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
 import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
-import { SearchBox, SelectFilter, FilterBar, ListEmpty } from "@/components/trust/url-filters";
+import { Pager, SearchBox, SelectFilter, FilterBar, ListEmpty, useUrlParams } from "@/components/trust/url-filters";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DateInput } from "@/components/ui/date-input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/input";
-import { Card } from "@/components/ui/skeleton";
+import { Sheet, SheetBody, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Card, Skeleton } from "@/components/ui/skeleton";
 import { useActionRunner } from "@/lib/actions/use-action";
-import { addLaborRateAction, bulkAdjustLaborAction } from "../actions";
+import {
+  addLaborRateAction,
+  bulkAdjustLaborAction,
+  getItemAction,
+  laborItemIdsAction,
+  previewBulkLaborAction,
+} from "../actions";
+import type { ItemDetail } from "../repo";
+import { LaborPanel } from "./labor-panel";
+import { Scheduled, useLaterPrices, type OfferLater } from "./later-prices";
 import { BulkDialog } from "./materials-screen";
 
 type Row = {
@@ -25,6 +35,7 @@ type Row = {
   nameAr: string;
   unitName: string;
   defaults: Record<string, string>;
+  scheduled: Record<string, { rate: string; effectiveFrom: string } | undefined>;
   overrides: number;
 };
 type L = { id: string; nameAr: string };
@@ -32,11 +43,17 @@ const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "Africa/C
 
 export function LaborScreen({
   rows,
+  total,
+  page,
+  pageSize,
   regions,
   categories,
   canEdit,
 }: {
   rows: Row[];
+  total: number;
+  page: number;
+  pageSize: number;
   regions: L[];
   categories: L[];
   canEdit: boolean;
@@ -46,6 +63,18 @@ export function LaborScreen({
   const [cell, setCell] = useState<{ item: Row; regionId: string } | null>(null);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [bulk, setBulk] = useState(false);
+  const [overrides, setOverrides] = useState<Row | null>(null);
+  const { sp } = useUrlParams();
+  const { run, pending } = useActionRunner();
+  const [offerLater, laterDialog] = useLaterPrices("rate");
+  const toggleAll = (on: boolean) => {
+    const n = new Set(sel);
+    for (const r of rows) {
+      if (on) n.add(r.id);
+      else n.delete(r.id);
+    }
+    setSel(n);
+  };
   const cols = [{ id: "", nameAr: t("global") }, ...regions];
 
   return (
@@ -59,6 +88,7 @@ export function LaborScreen({
           options={categories.map((c) => ({ value: c.id, label: c.nameAr }))}
         />
       </FilterBar>
+      <p className="mb-3 text-sm text-ink-500">{t("labor.count", { n: total })}</p>
       <Card className="overflow-clip p-0 md:p-0">
         {rows.length === 0 ? (
           <ListEmpty>
@@ -74,7 +104,7 @@ export function LaborScreen({
                       <Checkbox
                         aria-label={tc("selectAll")}
                         checked={rows.every((r) => sel.has(r.id))}
-                        onChange={(e) => setSel(e.target.checked ? new Set(rows.map((r) => r.id)) : new Set())}
+                        onChange={(e) => toggleAll(e.target.checked)}
                       />
                     </label>
                   </Th>
@@ -115,6 +145,7 @@ export function LaborScreen({
                   </Td>
                   {cols.map((c) => {
                     const v = r.defaults[c.id];
+                    const next = r.scheduled[c.id];
                     return (
                       <Td key={c.id || "g"} numeric>
                         {canEdit ? (
@@ -131,19 +162,52 @@ export function LaborScreen({
                         ) : (
                           <span className="text-ink-500">—</span>
                         )}
+                        {next ? <Scheduled from={next.effectiveFrom} value={next.rate} /> : null}
                       </Td>
                     );
                   })}
-                  <Td numeric className="text-ink-500">
-                    {r.overrides || ""}
+                  <Td numeric>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`${t("labor.openOverrides")} — ${r.nameAr}`}
+                      onClick={() => setOverrides(r)}
+                    >
+                      <Users aria-hidden />
+                      <span className="tabular">{r.overrides}</span>
+                    </Button>
                   </Td>
                 </Tr>
               ))}
             </TBody>
           </Table>
         )}
+        <Pager
+          page={page}
+          total={total}
+          pageSize={pageSize}
+          labels={{ prev: tc("prev"), next: tc("next"), of: tc("pages") }}
+        />
       </Card>
       <SelectionBar count={sel.size} onClear={() => setSel(new Set())}>
+        {sel.size < total ? (
+          <Button
+            variant="secondary"
+            disabled={pending}
+            onClick={() =>
+              run(
+                () =>
+                  laborItemIdsAction({
+                    q: sp.get("q") ?? undefined,
+                    categoryId: sp.get("categoryId") ?? undefined,
+                  }),
+                (ids) => setSel(new Set(ids)),
+              )
+            }
+          >
+            {t("labor.selectMatching", { n: total })}
+          </Button>
+        ) : null}
         <Button variant="gold" onClick={() => setBulk(true)}>
           <Percent aria-hidden />
           {t("labor.bulk")}
@@ -156,6 +220,7 @@ export function LaborScreen({
             item={cell.item}
             regionId={cell.regionId}
             regionName={cols.find((c) => c.id === cell.regionId)!.nameAr}
+            onLater={offerLater}
             onDone={() => setCell(null)}
           />
         ) : null}
@@ -165,7 +230,11 @@ export function LaborScreen({
           <BulkDialog
             count={sel.size}
             title={t("labor.bulkTitle", { n: sel.size })}
+            hint={t("labor.bulkHint")}
             regions={regions}
+            preview={(v) =>
+              previewBulkLaborAction({ itemIds: [...sel], effectiveFrom: v.effectiveFrom, regionId: v.regionId })
+            }
             onSubmit={(v) =>
               bulkAdjustLaborAction({
                 clientMutationId: v.clientMutationId,
@@ -173,6 +242,7 @@ export function LaborScreen({
                 pct: v.pct,
                 effectiveFrom: v.effectiveFrom,
                 regionId: v.regionId,
+                includeLater: v.includeLater,
               })
             }
             onDone={() => {
@@ -182,7 +252,37 @@ export function LaborScreen({
           />
         ) : null}
       </Dialog>
+      <Sheet open={overrides !== null} onOpenChange={(o) => !o && setOverrides(null)}>
+        {overrides ? <OverridesSheet key={overrides.id} item={overrides} regions={regions} canEdit={canEdit} /> : null}
+      </Sheet>
+      {laterDialog}
     </>
+  );
+}
+
+/** Contractor × region rates of one item, with their history and a form to add one. */
+function OverridesSheet({ item, regions, canEdit }: { item: Row; regions: L[]; canEdit: boolean }) {
+  const t = useTranslations("catalog");
+  const tc = useTranslations("common");
+  const [detail, setDetail] = useState<ItemDetail | null>(null);
+  const { run } = useActionRunner();
+  const load = useCallback(() => run(() => getItemAction({ id: item.id }), setDetail), [run, item.id]);
+  useEffect(() => load(), [load]);
+  return (
+    <SheetContent closeLabel={tc("close")} wide>
+      <SheetHeader>
+        <SheetTitle>
+          {t("labor.contractorRates")} — {item.nameAr}
+        </SheetTitle>
+      </SheetHeader>
+      {detail ? (
+        <LaborPanel item={detail} regions={regions} canEdit={canEdit} onSaved={load} contractorOnly />
+      ) : (
+        <SheetBody>
+          <Skeleton className="h-40" />
+        </SheetBody>
+      )}
+    </SheetContent>
   );
 }
 
@@ -190,11 +290,13 @@ function RateDialog({
   item,
   regionId,
   regionName,
+  onLater,
   onDone,
 }: {
   item: Row;
   regionId: string;
   regionName: string;
+  onLater: OfferLater;
   onDone: () => void;
 }) {
   const t = useTranslations("catalog");
@@ -219,9 +321,10 @@ function RateDialog({
                 unitRate: String(f.get("unitRate") ?? ""),
                 effectiveFrom: String(f.get("effectiveFrom") ?? ""),
               }),
-            () => {
+            (r) => {
               toast.success(t("labor.rateAdded"));
               onDone();
+              onLater(r.id, r.unitRate, r.later);
             },
             { inline: true },
           );

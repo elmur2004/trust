@@ -10,7 +10,7 @@ import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTit
 import { Skeleton } from "@/components/ui/skeleton";
 
 type Item = { id: string; title: string; body: string | null; url: string | null; read: boolean; at: string };
-type Status = "loading" | "ok" | "error";
+type Status = "loading" | "ok" | "error" | "locked";
 
 export function NotificationBell({ settingsHref }: { settingsHref: string }) {
   const t = useTranslations("notifications");
@@ -22,7 +22,14 @@ export function NotificationBell({ settingsHref }: { settingsHref: string }) {
   const lastUnread = useRef(0);
   const load = useCallback(async () => {
     try {
-      const r = await fetch("/api/notifications").then((x) => (x.ok ? x.json() : null));
+      const res = await fetch("/api/notifications");
+      // a client whose portal is locked sees only what is due: that is an answer, not a failure
+      if (res.status === 423) {
+        setData({ unread: 0, items: [] });
+        lastUnread.current = 0;
+        return setStatus("locked");
+      }
+      const r = res.ok ? await res.json() : null;
       if (!r?.ok) throw new Error("notifications failed");
       setData(r.data);
       setStatus("ok");
@@ -79,7 +86,9 @@ export function NotificationBell({ settingsHref }: { settingsHref: string }) {
         <SheetContent closeLabel={tc("close")}>
           <SheetHeader>
             <SheetTitle>{t("title")}</SheetTitle>
-            <SheetDescription>{data.unread ? t("unread", { n: data.unread }) : t("allRead")}</SheetDescription>
+            <SheetDescription>
+              {status === "locked" ? t("locked") : data.unread ? t("unread", { n: data.unread }) : t("allRead")}
+            </SheetDescription>
           </SheetHeader>
           <SheetBody className="space-y-3">
             <div className="flex flex-wrap gap-2">

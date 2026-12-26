@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import type { Tx } from "@/lib/db";
 import { asDbDate, cairoTimeToUtc, dateOnly } from "@/lib/time";
 import { hashInputs, type PayslipInputs } from "./compute";
+import { measuredOvertime } from "./measured";
 import { policyRulesSchema, type Policy } from "./policy";
 
 export interface RunRow {
@@ -43,7 +44,7 @@ export async function loadRunInputs(tx: Tx, run: RunRow): Promise<EmployeeInputs
         {
           hireDate: { lte: to },
           AND: [{ OR: [{ endDate: null }, { endDate: { gte: from } }] }],
-          salaryHistory: { some: { effectiveFrom: { lte: to } } },
+          salaryHistory: { some: { effectiveFrom: { lte: to }, voidedAt: null } },
         },
         // owed a correction from an earlier month (e.g. a dispute carried after they left)
         {
@@ -67,7 +68,7 @@ export async function loadRunInputs(tx: Tx, run: RunRow): Promise<EmployeeInputs
       bankAccountNo: true,
       schedule: { select: { startTime: true, endTime: true, weekendDays: true } },
       salaryHistory: {
-        where: { effectiveFrom: { lte: to } },
+        where: { effectiveFrom: { lte: to }, voidedAt: null },
         orderBy: { effectiveFrom: "asc" },
         select: { effectiveFrom: true, baseSalary: true, allowances: true },
       },
@@ -87,6 +88,21 @@ export async function loadRunInputs(tx: Tx, run: RunRow): Promise<EmployeeInputs
   // a forgotten check-out closed by the system, or by a manager afterwards, is never overtime: nobody saw the
   // employee leave at that time
   const forgot = new Set(autoClosed.map((s) => `${s.user.employee?.id}|${dateOnly(s.workDate)}`));
+  const systemClosed = new Set(forgot);
+  // a day the office corrected by hand: its departure is the known one; without a departure it stays unverifiable
+  const corrected = new Map<string, Date>();
+  const live = new Map<string, { outAt: Date | null }>();
+  for (const m of await tx.manualAttendance.findMany({
+    where: { employeeId: { in: ids }, workDate: { gte: from, lte: to }, cancelledAt: null },
+    select: { employeeId: true, workDate: true, outAt: true },
+  })) {
+    const key = `${m.employeeId}|${dateOnly(m.workDate)}`;
+    live.set(key, { outAt: m.outAt });
+    if (m.outAt) {
+      corrected.set(key, m.outAt);
+      forgot.delete(key);
+    } else forgot.add(key);
+  }
   const [holidays, days, exceptions, leaves, reports, overtime, manual, adjustments] = await Promise.all([
     tx.holiday.findMany({ where: { date: { gte: from, lte: to } }, select: { date: true } }),
     tx.attendanceDay.findMany({
@@ -175,10 +191,10 @@ export async function loadRunInputs(tx: Tx, run: RunRow): Promise<EmployeeInputs
         .map((d) => {
           const workDate = dateOnly(d.workDate);
           const end = endFor(workDate);
+          const key = `${e.id}|${workDate}`;
+          const out = corrected.get(key) ?? d.lastOut;
           const after =
-            !forgot.has(`${e.id}|${workDate}`) && end && d.lastOut && d.lastOut > end
-              ? Math.floor((d.lastOut.getTime() - end.getTime()) / 60_000)
-              : 0;
+            !forgot.has(key) && end && out && out > end ? Math.floor((out.getTime() - end.getTime()) / 60_000) : 0;
           return {
             id: d.id,
             workDate,
@@ -213,7 +229,22 @@ export async function loadRunInputs(tx: Tx, run: RunRow): Promise<EmployeeInputs
         })),
       overtime: overtime
         .filter((o) => o.employeeId === e.id)
-        .map((o) => ({ id: o.id, workDate: dateOnly(o.workDate), minutes: o.minutes })),
+        .map((o) => {
+          const workDate = dateOnly(o.workDate);
+          const key = `${e.id}|${workDate}`;
+          const measured = measuredOvertime({
+            workDate,
+            hasUser: !!e.userId,
+            scheduleEnd: sched?.endTime ?? null,
+            manual: live.get(key) ?? null,
+            lastOut: days.find((d) => d.employeeId === e.id && dateOnly(d.workDate) === workDate)?.lastOut ?? null,
+            autoClosed: systemClosed.has(key),
+          });
+          const limit = measured === "unverified" ? 0 : measured;
+          // only when the day now shows less than was approved, so other runs keep their hash
+          const capped = limit !== null && limit < o.minutes ? { measured: limit } : {};
+          return { id: o.id, workDate, minutes: o.minutes, ...capped };
+        }),
       manual: manual
         .filter((m) => m.payslip.employeeId === e.id)
         .map((m) => ({

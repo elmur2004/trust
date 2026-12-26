@@ -71,6 +71,15 @@ curl -fsS https://<domain>/api/health
 previous image still runs on the newer schema. If a migration itself must be undone, write a new migration;
 never use `migrate reset` or `db push`.
 
+An image from before `20261223101000_completion` is the exception once its features were used: it can't read a cancelled
+project or quotation, and it would pay a voided salary row. Check first; if any count is not 0, fix forward instead:
+
+```sql
+SELECT (SELECT count(*) FROM "Project" WHERE "status" = 'CANCELLED') AS projects,
+       (SELECT count(*) FROM "Quotation" WHERE "status" = 'CANCELLED') AS quotations,
+       (SELECT count(*) FROM "SalaryHistory" WHERE "voidedAt" IS NOT NULL) AS salaries;
+```
+
 ## 4. Health and logs
 
 - `/api/health` checks that the DB is reachable and reports the worker heartbeat age (`workerAgeSec` should stay
@@ -168,6 +177,11 @@ at 03:30.
   - everything else: 20 r/s, burst 80.
 - The app adds its own sign-in limit (`AUTH_SIGNIN_MAX`).
 - Security headers (CSP, HSTS, frame deny, permissions policy) are set in `next.config.ts` and nginx.
+- What the server itself calls outside: the browsers' push services, and OpenStreetMap for the address search on the
+  project map. Only the typed address is sent. `GEOCODER_URL=off` switches the search off (pasting a map link or
+  coordinates keeps working), or name your own Nominatim server. Map tiles are loaded by the browser.
+- `src/modules/attendance/egypt-ranges.ts` lists the internet addresses registered to Egypt (the soft "foreign network"
+  flag at check-in). Refresh it about once a year: `node scripts/ops/egypt-ranges.mjs`, then commit.
 - The app role cannot change the schema. Triggers guard the ledgers, frozen payroll months and the append-only
   audit log, so a compromised app process cannot rewrite history.
 

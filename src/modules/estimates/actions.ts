@@ -3,7 +3,8 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { defineAction } from "@/lib/actions/define-action";
 import type { Ctx } from "@/lib/auth/permissions";
-import { clientOptions, getEditor } from "./repo";
+import { estimatePrepStatus } from "./prep";
+import { clientOptions, estimateOptions, getEditor } from "./repo";
 import {
   addLineInput,
   bundleInput,
@@ -22,6 +23,7 @@ import {
   sectionIdInput,
   sectionInput,
   sectionsFromCategoriesInput,
+  setClientInput,
   setQuantitiesInput,
   templateInput,
   updateLineInput,
@@ -53,6 +55,11 @@ export const createEstimateAction = defineAction(createInput, async (ctx, i) => 
 
 export const updateHeaderAction = defineAction(headerInput, async (ctx, i) => {
   await svc.updateHeader(ctx, i);
+  return editorAfter(ctx, i.versionId);
+});
+
+export const setClientAction = defineAction(setClientInput.extend({ versionId: zId }), async (ctx, i) => {
+  await svc.setEstimateClient(ctx, i);
   return editorAfter(ctx, i.versionId);
 });
 
@@ -190,4 +197,12 @@ export const deleteTemplateAction = defineAction(z.object({ templateId: zId }), 
 
 export const clientOptionsAction = defineAction(z.object({ q: z.string().max(100) }), async (ctx, i) =>
   (await clientOptions(ctx, i.q)).map((c) => ({ id: c.id, label: c.name, hint: c.code })),
+);
+
+export const estimateOptionsAction = defineAction(z.object({ q: z.string().max(100) }), async (ctx, i) =>
+  estimateOptions(ctx, i.q),
+);
+
+export const prepStatusAction = defineAction(z.object({ clientId: zId }), async (ctx, i) =>
+  estimatePrepStatus(ctx, i.clientId),
 );

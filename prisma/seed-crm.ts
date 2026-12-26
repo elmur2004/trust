@@ -78,6 +78,8 @@ export async function seedCrm(db: PrismaClient) {
       scheduledAt: new Date(Date.now() + 86400_000).toISOString(),
       engineerId: engineer.id,
       isPaid: true,
+      place: "30.1397, 31.6226",
+      notes: "الدور التالت، كلّم البواب يفتح الشقة",
     });
 
   // QUOTATION: visit done → quotation sent

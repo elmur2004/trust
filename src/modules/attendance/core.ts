@@ -5,7 +5,7 @@
 import "server-only";
 import type { ExceptionKind, Prisma } from "@/generated/prisma/client";
 import type { Tx } from "@/lib/db";
-import { addDays, asDbDate, cairoTimeToUtc, dateOnly } from "@/lib/time";
+import { addDays, asDbDate, cairoTimeToUtc, dateOnly, todayCairo } from "@/lib/time";
 import { getSettings } from "@/modules/settings/service";
 import { deriveDay, punchProblems, type DayResult } from "./rules";
 import { PAYROLL_FROZEN } from "@/modules/payroll/frozen";
@@ -22,14 +22,35 @@ export interface ExceptionInput {
   detail?: Prisma.InputJsonValue;
 }
 
-/** Raises an exception once (same dedupeKey → no-op). Returns true when a new one was created. */
+/** Every row raised for a cause: the first, and the ones raised again after the system had cleared it. */
+const sameCause = (key: string) => ({ OR: [{ dedupeKey: key }, { dedupeKey: { startsWith: `${key}#` } }] });
+
+/**
+ * Raises an exception once (same dedupeKey → no-op). Returns true when a new one was created. A cause that comes back
+ * after it was cleared by the system, or after the leave recorded for an absence was deleted, is raised again as a
+ * new row (decided rows are never reopened). A person's other decisions stand.
+ */
 export async function raiseException(tx: Tx, e: ExceptionInput): Promise<boolean> {
-  if (e.detail !== undefined) {
-    // an OPEN exception keeps its numbers current (e.g. late minutes after a recompute)
-    await tx.attendanceException.updateMany({
-      where: { dedupeKey: e.dedupeKey, status: "OPEN" },
-      data: { detail: e.detail },
-    });
+  const rows = await tx.attendanceException.findMany({
+    where: sameCause(e.dedupeKey),
+    select: { status: true, kind: true, resolutionKind: true },
+  });
+  let dedupeKey = e.dedupeKey;
+  if (rows.length) {
+    if (rows.some((r) => r.status === "OPEN")) {
+      // an OPEN exception keeps its numbers current (e.g. late minutes after a recompute)
+      if (e.detail !== undefined)
+        await tx.attendanceException.updateMany({
+          where: { AND: [sameCause(e.dedupeKey), { status: "OPEN" }] },
+          data: { detail: e.detail },
+        });
+      return false;
+    }
+    const gone = (r: (typeof rows)[number]) =>
+      r.resolutionKind === "AUTO_CLEARED" ||
+      (r.kind === "ABSENCE" && (r.resolutionKind === "LEAVE" || r.resolutionKind === "MISSION"));
+    if (!rows.every(gone)) return false;
+    dedupeKey = `${e.dedupeKey}#${rows.length + 1}`;
   }
   const r = await tx.attendanceException.createMany({
     data: [
@@ -37,7 +58,7 @@ export async function raiseException(tx: Tx, e: ExceptionInput): Promise<boolean
         employeeId: e.employeeId,
         workDate: asDbDate(e.workDate),
         kind: e.kind,
-        dedupeKey: e.dedupeKey,
+        dedupeKey,
         severity: e.severity ?? 1,
         projectId: e.projectId ?? null,
         sourceType: e.sourceType ?? null,
@@ -53,7 +74,7 @@ export async function raiseException(tx: Tx, e: ExceptionInput): Promise<boolean
 /** An OPEN exception whose cause is gone (e.g. a leave record covers the day) closes itself. */
 export async function autoClear(tx: Tx, dedupeKey: string, why: string) {
   await tx.attendanceException.updateMany({
-    where: { dedupeKey, status: "OPEN" },
+    where: { AND: [sameCause(dedupeKey), { status: "OPEN" }] },
     data: { status: "DISMISSED", resolutionKind: "AUTO_CLEARED", resolvedAt: new Date(), resolution: why },
   });
 }
@@ -117,6 +138,10 @@ export async function deriveDayInTx(
     select: { type: true },
   });
   const holiday = await tx.holiday.findUnique({ where: { date }, select: { id: true } });
+  const manual = await tx.manualAttendance.findFirst({
+    where: { employeeId, workDate: date, cancelledAt: null },
+    select: { inAt: true, outAt: true },
+  });
   const s = await getSettings(tx, ["attendance.travelCapMin", "attendance.travelCountsAsWork"]);
   const r = deriveDay({
     workDate,
@@ -125,6 +150,7 @@ export async function deriveDayInTx(
     punches: punches.map((p) => ({ at: p.punchedAt, direction: p.direction })),
     leave: (leave?.type as "ANNUAL" | "SICK" | "MISSION" | "UNPAID" | undefined) ?? null,
     holiday: !!holiday,
+    manual,
     travelCapMin: Number(s["attendance.travelCapMin"]),
     travelCountsAsWork: !!s["attendance.travelCountsAsWork"],
   });
@@ -137,11 +163,16 @@ export async function deriveDayInTx(
   });
   if (frozen) return r;
   // outside the employment period nothing is derived (no absences before hiring or after leaving)
-  if ((date < emp.hireDate || (emp.endDate && date > emp.endDate)) && sessions.length === 0 && punches.length === 0)
+  if (
+    (date < emp.hireDate || (emp.endDate && date > emp.endDate)) &&
+    sessions.length === 0 &&
+    punches.length === 0 &&
+    !manual
+  )
     return r;
-  // a leave/mission record excuses lateness and early leave on a day with presence
+  // a leave/mission record excuses the day's hours (deriveDay) and its missing punches
   const excused = !!leave;
-  if (r.lateMinutes > 0 && !excused)
+  if (r.lateMinutes > 0)
     await raiseException(tx, {
       employeeId,
       workDate,
@@ -150,8 +181,14 @@ export async function deriveDayInTx(
       detail: { lateMinutes: r.lateMinutes },
     });
   else await autoClear(tx, key("LATE_ARRIVAL"), "مفيش تأخير بعد إعادة الحساب");
+  // nobody is expected to report a site on a holiday or while on leave
+  if (holiday || leave)
+    await tx.attendanceException.updateMany({
+      where: { employeeId, workDate: date, kind: "SILENT_SITE", status: "OPEN" },
+      data: { status: "DISMISSED", resolutionKind: "AUTO_CLEARED", resolvedAt: new Date(), resolution: "يوم إجازة" },
+    });
   if (opts.final) {
-    if (r.earlyLeaveMinutes > 0 && !excused)
+    if (r.earlyLeaveMinutes > 0)
       await raiseException(tx, {
         employeeId,
         workDate,
@@ -214,8 +251,61 @@ export async function deriveDayInTx(
   return r;
 }
 
-/** exceptionsCount of the stored day (after a raise or clear outside deriveDay). */
+/**
+ * Re-derives days after a correction (leave, manual day, holiday, schedule, fingerprint link). Approved payroll days
+ * are left alone by deriveDayInTx. A day from today on with nothing to say about it is removed rather than stored as
+ * an absence that has not happened.
+ */
+export async function rederiveInTx(tx: Tx, employeeId: string, dates: string[]) {
+  const today = todayCairo();
+  for (const workDate of [...new Set(dates)].sort()) {
+    await lockEmployeeDay(tx, employeeId, workDate);
+    if (workDate >= today && !(await hasEvidence(tx, employeeId, workDate))) {
+      if (await frozenDays(tx, workDate, workDate)) continue;
+      await tx.attendanceDay.deleteMany({ where: { employeeId, workDate: asDbDate(workDate) } });
+      continue;
+    }
+    await deriveDayInTx(tx, employeeId, workDate, { final: workDate < today });
+  }
+}
+
+async function hasEvidence(tx: Tx, employeeId: string, workDate: string) {
+  const date = asDbDate(workDate);
+  const { from, to } = dayBounds(workDate);
+  const emp = await tx.employee.findUniqueOrThrow({ where: { id: employeeId }, select: { userId: true } });
+  return !!(
+    (await tx.leaveRecord.findFirst({
+      where: { employeeId, from: { lte: date }, to: { gte: date } },
+      select: { id: true },
+    })) ||
+    (await tx.manualAttendance.findFirst({
+      where: { employeeId, workDate: date, cancelledAt: null },
+      select: { id: true },
+    })) ||
+    (await tx.fingerprintRow.findFirst({
+      where: { employeeId, punchedAt: { gte: from, lt: to } },
+      select: { id: true },
+    })) ||
+    (emp.userId &&
+      (await tx.attendanceSession.findFirst({ where: { userId: emp.userId, workDate: date }, select: { id: true } })))
+  );
+}
+
+/** Whether any day of the range belongs to a payroll run already approved or locked. */
+export async function frozenDays(tx: Tx, from: string, to: string) {
+  return !!(await tx.payrollRun.findFirst({
+    where: {
+      status: { in: [...PAYROLL_FROZEN] },
+      periodFrom: { lte: asDbDate(to) },
+      periodTo: { gte: asDbDate(from) },
+    },
+    select: { id: true },
+  }));
+}
+
+/** exceptionsCount of the stored day (after a raise or clear outside deriveDay); an approved payroll day keeps its own. */
 export async function refreshDayCount(tx: Tx, employeeId: string, workDate: string) {
+  if (await frozenDays(tx, workDate, workDate)) return;
   const n = await tx.attendanceException.count({
     where: { employeeId, workDate: asDbDate(workDate), status: { in: ["OPEN", "CONFIRMED"] } },
   });

@@ -12,7 +12,7 @@ import { backupVerify } from "./handlers/backup";
 import { estimatesExpire } from "./handlers/estimates-expire";
 import { heartbeat } from "./handlers/heartbeat";
 import { notificationsPrune, notificationsPush } from "./handlers/notifications";
-import { payrollLockWindow, payrollReminders } from "./handlers/payroll";
+import { employeesDeactivateLeft, payrollLockWindow, payrollReminders } from "./handlers/payroll";
 import { pdfRender } from "./handlers/pdf-render";
 import { quotationsExpire } from "./handlers/quotations-expire";
 import {
@@ -41,6 +41,7 @@ export const HANDLERS: { [N in JobName]?: Handler<N> } = {
   "finance.lock-suggestions": financeLockSuggestions,
   "payroll.lock-window": payrollLockWindow,
   "payroll.reminders": payrollReminders,
+  "employees.deactivate-left": employeesDeactivateLeft,
   "notifications.push": notificationsPush,
   "notifications.prune": notificationsPrune,
   "backup.verify": backupVerify,

@@ -13,7 +13,8 @@ export type Reason =
   // flags (never block)
   | "JITTER_SUSPECT"
   | "SPEED_SUSPECT"
-  | "NEW_DEVICE";
+  | "NEW_DEVICE"
+  | "FOREIGN_IP";
 
 export const REJECTIONS: ReadonlySet<Reason> = new Set<Reason>(["NO_FRESH_SAMPLE", "POOR_ACCURACY", "OUTSIDE_FENCE"]);
 
@@ -144,6 +145,8 @@ export interface DayInput {
   punches: (Date | { at: Date; direction?: string | null })[];
   leave: "ANNUAL" | "SICK" | "MISSION" | "UNPAID" | null;
   holiday: boolean;
+  /** The office's correction of the day: its arrival (and departure, when given) win over sessions and punches. */
+  manual?: { inAt: Date; outAt: Date | null } | null;
   /** Travel between sites: capped, and counted as work when the setting says so (phase 5 Q12). */
   travelCapMin?: number;
   travelCountsAsWork?: boolean;
@@ -187,14 +190,21 @@ export function deriveDay(i: DayInput): DayResult {
   const punches = marked.map((p) => p.at);
   // the only punch of the day says OUT: when the employee arrived is not known
   const onlyOut = marked.length === 1 && marked[0]!.direction === "OUT";
-  const source: DayResult["source"] = sessions.length ? "FIELD" : punches.length ? "FINGERPRINT" : "MANUAL";
+  const source: DayResult["source"] = i.manual
+    ? "MANUAL"
+    : sessions.length
+      ? "FIELD"
+      : punches.length
+        ? "FINGERPRINT"
+        : "MANUAL";
   const weekend = (i.schedule?.weekendDays ?? DEFAULT_WEEKEND).includes(weekdayOf(i.workDate));
 
-  if (!sessions.length && !punches.length) {
+  if (!i.manual && !sessions.length && !punches.length) {
+    // a mission can be on a day off; a leave only uses up working days (as payroll counts it)
     if (i.leave === "MISSION") return { status: "MISSION", ...empty, source };
-    if (i.leave) return { status: "LEAVE", ...empty, source };
     if (i.holiday) return { status: "HOLIDAY", ...empty, source };
     if (weekend) return { status: "WEEKEND", ...empty, source };
+    if (i.leave) return { status: "LEAVE", ...empty, source };
     return { status: "ABSENT", ...empty, source };
   }
 
@@ -224,16 +234,27 @@ export function deriveDay(i: DayInput): DayResult {
       const lastPunch = punches.at(-1)!;
       if (lastOut && lastPunch > lastOut) lastOut = lastPunch;
     }
-  } else {
+  } else if (punches.length) {
     firstIn = onlyOut ? null : punches[0]!;
     lastOut = onlyOut ? punches[0]! : punches.length > 1 ? punches.at(-1)! : null;
     if (!firstIn || !lastOut) incomplete = true;
     else worked = minutes(firstIn, lastOut);
+  } else {
+    firstIn = null;
+    lastOut = null;
+  }
+  if (i.manual) {
+    firstIn = i.manual.inAt;
+    // without a recorded departure, one the phone or the device saw after the arrival still counts
+    lastOut = i.manual.outAt ?? (lastOut && lastOut > firstIn ? lastOut : null);
+    incomplete = !lastOut;
+    worked = lastOut ? minutes(firstIn, lastOut) : 0;
   }
 
   let late = 0;
   let early = 0;
-  if (i.schedule && !weekend && !i.holiday) {
+  // a leave or mission excuses the hours: whoever still shows up that day is neither late nor early
+  if (i.schedule && !weekend && !i.holiday && !i.leave) {
     const start = cairoTimeToUtc(i.workDate, i.schedule.startTime);
     const end = cairoTimeToUtc(i.workDate, i.schedule.endTime);
     const lateBy = firstIn ? minutes(start, firstIn) : 0;
@@ -316,3 +337,57 @@ export const DEFAULT_WEEKEND = [5];
 /** Working day for the schedule (not weekend, not a holiday, no leave). */
 export const isWorkingDay = (workDate: string, schedule: ScheduleLike | null, holiday: boolean, onLeave: boolean) =>
   !holiday && !onLeave && !(schedule?.weekendDays ?? DEFAULT_WEEKEND).includes(weekdayOf(workDate));
+
+// ───────────────────────── office ─────────────────────────
+
+/** Exception kinds HR may resolve as leave or mission (every late, early, absent or fingerprint problem). */
+export const LEAVE_RESOLVABLE: ReadonlySet<string> = new Set([
+  "ABSENCE",
+  "MISSING_IN",
+  "MISSING_OUT",
+  "OUT_WITHOUT_IN",
+  "LATE_ARRIVAL",
+  "EARLY_LEAVE",
+]);
+
+export const LEAVE_TYPES = ["ANNUAL", "SICK", "MISSION", "UNPAID"] as const;
+export type LeaveType = (typeof LEAVE_TYPES)[number];
+
+/** One person's month from the stored days (the evidence base HR reads; payroll computes from the rows itself). */
+export function monthTotals(days: ({ status: string; lateMinutes: number; travelMinutes: number } | null)[]) {
+  const t = { worked: 0, onTime: 0, late: 0, lateMinutes: 0, absent: 0, leave: 0, mission: 0, travelMinutes: 0 };
+  for (const d of days) {
+    if (!d) continue;
+    if (d.status === "PRESENT" || d.status === "LATE" || d.status === "INCOMPLETE") t.worked += 1;
+    if (d.status === "PRESENT") t.onTime += 1;
+    if (d.status === "LATE" || d.lateMinutes > 0) t.late += 1;
+    if (d.status === "ABSENT") t.absent += 1;
+    if (d.status === "LEAVE") t.leave += 1;
+    if (d.status === "MISSION") t.mission += 1;
+    t.lateMinutes += d.lateMinutes;
+    t.travelMinutes += d.travelMinutes;
+  }
+  return t;
+}
+
+/** The reminder goes out this long before the morning window opens, the board this long after it closes. */
+const MORNING_MARGIN_MIN = 5;
+/** The jobs run every five minutes: the last run of a day still has to be able to post its board. */
+const LAST_RUN_MIN = 23 * 60 + 55;
+
+const shifted = (hhmm: string, by: number) => {
+  const [h, m] = hhmm.split(":").map(Number) as [number, number];
+  const t = Math.min(LAST_RUN_MIN, Math.max(0, h * 60 + m + by));
+  return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`;
+};
+
+/**
+ * What the morning jobs owe at `now`, from the window in Settings. The reminder is due until the board is; the board
+ * stays due for the rest of the day, so a worker that was down still posts it. Once a day is the caller's to ensure.
+ */
+export function morningDue(now: Date, window: { from: string; to: string }) {
+  const workDate = workDateOf(now);
+  const remindAt = cairoTimeToUtc(workDate, shifted(window.from, -MORNING_MARGIN_MIN));
+  const boardAt = cairoTimeToUtc(workDate, shifted(window.to, MORNING_MARGIN_MIN));
+  return { workDate, reminder: now >= remindAt && now < boardAt, board: now >= boardAt };
+}

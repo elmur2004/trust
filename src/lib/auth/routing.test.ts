@@ -34,6 +34,7 @@ describe("homeFor / canOpenPath", () => {
     ["SITE_ENGINEER", "/field/store", true],
     ["STOREKEEPER", "/inventory", true],
     ["STOREKEEPER", "/inventory/transfers", true],
+    ["STOREKEEPER", "/notifications", true],
     ["STOREKEEPER", "/dashboard", false],
     ["STOREKEEPER", "/field", true],
     ["DESIGNER", "/field/more", true],

@@ -64,7 +64,11 @@ export const getCtx = cache(async (): Promise<SessionCtx | null> => {
     ? await db.projectMember.findMany({
         where: {
           userId: s.user.id,
-          ...(role === "CLIENT" ? { project: { clientId: client?.id ?? "__no_client__" } } : {}),
+          // a cancelled project was made by mistake: it leaves the engineer's phone and the client's portal
+          project: {
+            status: { not: "CANCELLED" },
+            ...(role === "CLIENT" ? { clientId: client?.id ?? "__no_client__" } : {}),
+          },
         },
         select: { projectId: true },
       })

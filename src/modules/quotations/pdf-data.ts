@@ -2,12 +2,22 @@
 import type { db as Db } from "@/lib/db";
 import { dateOnly, todayCairo, workDateOf } from "@/lib/time";
 import type { DocumentPdfData } from "@/pdf/templates/document";
-import { getSettings } from "@/modules/settings/service";
+import { companyInfo } from "@/pdf/company";
+import { displayStatus, type DisplayStatus } from "./status";
 
-async function company(client: typeof Db) {
-  const s = await getSettings(client, ["company.name", "company.address", "company.phone"]);
-  return { name: s["company.name"], address: s["company.address"], phone: s["company.phone"] };
-}
+/** Printed in words and colour on the quotation (the PDF is always Arabic). */
+const PDF_STATUS: Record<DisplayStatus, { label: string; color: string }> = {
+  DRAFT: { label: "مسودة", color: "#6E675E" },
+  SENT: { label: "ساري", color: "#8A6D3B" },
+  ACCEPTED: { label: "تمت الموافقة", color: "#2E7D4F" },
+  REJECTED: { label: "مرفوض", color: "#C0392B" },
+  EXPIRED: { label: "انتهت صلاحيته", color: "#6E675E" },
+  INVOICED: { label: "صدرت فاتورة", color: "#2B6CB0" },
+  PARTIAL: { label: "مدفوع جزء", color: "#9A6400" },
+  PAID: { label: "مدفوع", color: "#2E7D4F" },
+  CANCELLED: { label: "ملغي", color: "#6E675E" },
+};
+const PDF_UNIT = { FIXED: "ثابت", PER_M2: "م²", PER_VISIT: "زيارة" } as const;
 
 export async function buildQuotationPdfData(client: typeof Db, id: string): Promise<DocumentPdfData> {
   const q = await client.quotation.findUniqueOrThrow({
@@ -15,13 +25,17 @@ export async function buildQuotationPdfData(client: typeof Db, id: string): Prom
     include: {
       client: { select: { name: true, phone: true, address: true } },
       lines: { orderBy: [{ sortOrder: "asc" }, { id: "asc" }] },
+      invoices: { select: { status: true } },
     },
   });
   const sent = !!q.sentAt;
+  const status = displayStatus(q.status, q.invoices);
   return {
     kind: "quotation",
     draft: !sent,
-    company: await company(client),
+    watermark: status === "CANCELLED" ? PDF_STATUS.CANCELLED.label : null,
+    status: PDF_STATUS[status],
+    company: await companyInfo(client),
     number: q.number,
     date: q.sentAt ? workDateOf(q.sentAt) : todayCairo(),
     validUntil: q.validUntil ? dateOnly(q.validUntil) : null,
@@ -30,13 +44,13 @@ export async function buildQuotationPdfData(client: typeof Db, id: string): Prom
       : { name: q.client.name, phone: q.client.phone, address: q.client.address },
     lines: q.lines.map((l) => ({
       description: l.description,
+      unit: PDF_UNIT[l.basisSnapshot],
       qty: l.qty.toString(),
       unitPrice: l.unitPrice.toFixed(4),
       lineTotal: l.lineTotal.toFixed(2),
     })),
     subtotal: q.subtotal.toFixed(2),
     discount: q.discount.toFixed(2),
-    discountReason: q.discountReason,
     total: q.total.toFixed(2),
     terms: q.terms,
   };
@@ -51,7 +65,7 @@ export async function buildInvoicePdfData(client: typeof Db, id: string): Promis
   return {
     kind: "invoice",
     draft: !issued,
-    company: await company(client),
+    company: await companyInfo(client),
     number: i.number,
     date: i.issueDate ? dateOnly(i.issueDate) : todayCairo(),
     dueDate: i.dueDate ? dateOnly(i.dueDate) : null,

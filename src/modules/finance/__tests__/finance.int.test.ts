@@ -27,6 +27,7 @@ import {
   voidPayment,
 } from "../payments";
 import { projectPosition } from "../position";
+import { receiptFor } from "./receipt";
 
 const status = async (p: Promise<unknown>) => {
   try {
@@ -134,10 +135,12 @@ describe("client finance, portal lock, portal (real Postgres)", () => {
     const inv = await db.invoice.findMany({ where: { projectId, status: "ISSUED" }, orderBy: { dueDate: "asc" } });
     const [old, newer] = inv;
     const cmid = randomUUID();
+    const receipt = await receiptFor(acc);
     const r1 = await recordPayment(acc, {
       clientId,
       amount: "4000.00",
       method: "INSTAPAY",
+      receiptAssetId: receipt,
       reference: "IP-1",
       receivedAt: today,
       clientMutationId: cmid,
@@ -148,6 +151,7 @@ describe("client finance, portal lock, portal (real Postgres)", () => {
           clientId,
           amount: "4000.00",
           method: "INSTAPAY",
+          receiptAssetId: receipt,
           receivedAt: today,
           clientMutationId: cmid,
         })
@@ -215,12 +219,15 @@ describe("client finance, portal lock, portal (real Postgres)", () => {
     });
     expect((await status(lockPortal(manager, { projectId, invoiceId: overdue.invoiceId! }))).status).toBe(403);
     await lockPortal(acc, {
+      reason: "متأخر",
       projectId,
       invoiceId: overdue.invoiceId!,
       suggestionId: overdue.id,
       message: "برجاء سداد الدفعة",
     });
-    expect((await status(lockPortal(acc, { projectId, invoiceId: overdue.invoiceId! }))).code).toBe("ALREADY_LOCKED");
+    expect((await status(lockPortal(acc, { projectId, invoiceId: overdue.invoiceId!, reason: "متأخر" }))).code).toBe(
+      "ALREADY_LOCKED",
+    );
 
     // the client sees only the lock card; every portal read answers 423 with the invoice payload
     const card = await portalLockState(client, projectId);
@@ -263,7 +270,7 @@ describe("client finance, portal lock, portal (real Postgres)", () => {
       await createManualInvoice(acc, { projectId, lines: [{ description: "رخام", qty: "2", unitPrice: "900" }] })
     ).invoiceId;
     await issue(fresh, addDays(today, 7));
-    await lockPortal(acc, { projectId, invoiceId: fresh, postCard: false });
+    await lockPortal(acc, { projectId, invoiceId: fresh, reason: "متأخر", postCard: false });
     expect((await status(unlockPortal(acc, { projectId, reason: "x" }))).status).toBe(422);
     await unlockPortal(acc, { projectId, reason: "اتفاق مع المالك" });
     expect(await portalLockState(client, projectId)).toBeNull();
@@ -288,7 +295,7 @@ describe("client finance, portal lock, portal (real Postgres)", () => {
     await issue(inv, addDays(today, -10));
     const active = await db.portalLock.findFirst({ where: { projectId, releasedAt: null } });
     if (active) await unlockPortal(acc, { projectId, reason: "بداية الاختبار" });
-    await lockPortal(acc, { projectId, invoiceId: inv, message: null, postCard: false });
+    await lockPortal(acc, { projectId, invoiceId: inv, reason: "متأخر", message: null, postCard: false });
     // the accountant opens it by hand; a full payment afterwards still succeeds (the release is skipped)
     await unlockPortal(acc, { projectId, reason: "وعد بالسداد" });
     const cmid = randomUUID();
@@ -320,7 +327,9 @@ describe("client finance, portal lock, portal (real Postgres)", () => {
     ).toBe("DUPLICATE_MUTATION");
     expect((await status(pay("0"))).status).toBe(422);
     // a paid invoice cannot be shown on a lock: refused by the service, and by the DB when bypassed
-    expect((await status(lockPortal(acc, { projectId, invoiceId: inv, postCard: false }))).status).toBe(422);
+    expect(
+      (await status(lockPortal(acc, { projectId, invoiceId: inv, reason: "متأخر", postCard: false }))).status,
+    ).toBe(422);
     await expect(
       db.portalLock.create({ data: { projectId, rule: "MANUAL", invoiceId: inv, lockedById: acc.userId } }),
     ).rejects.toThrow(/open invoice/);

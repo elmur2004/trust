@@ -56,13 +56,14 @@ export default async function MonthReportPage({ searchParams }: { searchParams: 
                 <Th numeric rowSpan={2}>
                   {t("absent")}
                 </Th>
-                <Th colSpan={4}>{t("reports")}</Th>
+                <Th colSpan={5}>{t("reports")}</Th>
                 <Th colSpan={3}>{t("pings")}</Th>
                 <Th numeric rowSpan={2}>
                   {t("confirmed")}
                 </Th>
               </tr>
               <tr>
+                <Th numeric>{t("handedIn")}</Th>
                 <Th numeric>{t("accepted")}</Th>
                 <Th numeric>{t("rejected")}</Th>
                 <Th numeric>{t("missing")}</Th>
@@ -82,6 +83,7 @@ export default async function MonthReportPage({ searchParams }: { searchParams: 
                   <Td numeric>{x.onTime}</Td>
                   <Td numeric>{x.late}</Td>
                   <Td numeric>{x.absent}</Td>
+                  <Td numeric>{x.reports.handedIn}</Td>
                   <Td numeric>{x.reports.accepted}</Td>
                   <Td numeric>{x.reports.rejected}</Td>
                   <Td numeric>{x.reports.missing}</Td>
@@ -96,6 +98,14 @@ export default async function MonthReportPage({ searchParams }: { searchParams: 
           </Table>
         )}
       </Card>
+      <dl className="mt-3 space-y-1 text-sm text-ink-500">
+        {(["handedIn", "accepted", "rejected", "missing", "waiting"] as const).map((k) => (
+          <div key={k} className="flex gap-1">
+            <dt className="font-medium text-ink-700">{t(k)}:</dt>
+            <dd>{t(`legend.${k}`)}</dd>
+          </div>
+        ))}
+      </dl>
     </>
   );
 }

@@ -4,6 +4,7 @@ import { assertCan, type Ctx } from "@/lib/auth/permissions";
 import { db } from "@/lib/db";
 import { NotFound } from "@/lib/errors";
 import { round2, sum } from "@/lib/money";
+import { spendSeen } from "./seen";
 
 const txSelect = {
   id: true,
@@ -28,25 +29,38 @@ export async function myCustody(ctx: Ctx) {
   const acc = emp
     ? await db.custodyAccount.findUnique({ where: { employeeId: emp.id }, select: { id: true, balance: true } })
     : null;
-  const txs = acc
-    ? await db.custodyTransaction.findMany({
-        where: { accountId: acc.id },
-        orderBy: { occurredAt: "desc" },
-        take: 40,
-        select: txSelect,
-      })
-    : [];
+  const { pending, history } = await accountTxs(acc?.id, 40);
   const projects = await db.project.findMany({
-    where: { status: { in: ["ACTIVE", "ON_HOLD"] }, members: { some: { userId: ctx.userId } } },
+    // a handed-over site still takes the last small jobs until it is closed (recordSpend)
+    where: { status: { in: ["ACTIVE", "ON_HOLD", "HANDED_OVER"] }, members: { some: { userId: ctx.userId } } },
     select: { id: true, name: true, code: true },
     orderBy: { code: "asc" },
   });
   return {
     balance: acc?.balance.toFixed(2) ?? "0.00",
-    pending: txs.filter((t) => t.status === "PENDING").map(dto),
-    history: txs.filter((t) => t.status !== "PENDING").map(dto),
+    pending,
+    history,
     projects,
   };
+}
+
+/** Every pending spend, however old; the limit is for the decided history only. */
+async function accountTxs(accountId: string | undefined, historyLimit: number) {
+  if (!accountId) return { pending: [], history: [] };
+  const [pending, history] = await Promise.all([
+    db.custodyTransaction.findMany({
+      where: { accountId, status: "PENDING" },
+      orderBy: { occurredAt: "desc" },
+      select: txSelect,
+    }),
+    db.custodyTransaction.findMany({
+      where: { accountId, status: { not: "PENDING" } },
+      orderBy: { occurredAt: "desc" },
+      take: historyLimit,
+      select: txSelect,
+    }),
+  ]);
+  return { pending: pending.map(dto), history: history.map(dto) };
 }
 
 const dto = (t: {
@@ -77,6 +91,8 @@ const dto = (t: {
   photoId: t.invoiceAssetId,
   settled: !!t.settlementId,
   project: t.project,
+  /** Sent back with a review, so that a spend edited meanwhile is not decided on the old figures. */
+  seen: spendSeen({ ...t, projectId: t.project?.id ?? null }),
 });
 export type CustodyTxDTO = ReturnType<typeof dto>;
 
@@ -125,14 +141,7 @@ export async function custodyAccountSheet(ctx: Ctx, employeeId: string) {
   const emp = await db.employee.findUnique({ where: { id: employeeId }, select: { id: true, fullName: true } });
   if (!emp) throw NotFound("الموظف");
   const acc = await db.custodyAccount.findUnique({ where: { employeeId }, select: { id: true, balance: true } });
-  const txs = acc
-    ? await db.custodyTransaction.findMany({
-        where: { accountId: acc.id },
-        orderBy: { occurredAt: "desc" },
-        take: 200,
-        select: txSelect,
-      })
-    : [];
+  const { pending, history } = await accountTxs(acc?.id, 200);
   const settlements = acc
     ? await db.custodySettlement.findMany({
         where: { accountId: acc.id },
@@ -152,8 +161,8 @@ export async function custodyAccountSheet(ctx: Ctx, employeeId: string) {
   return {
     employee: emp,
     balance: acc?.balance.toFixed(2) ?? "0.00",
-    pending: txs.filter((t) => t.status === "PENDING").map(dto),
-    history: txs.filter((t) => t.status !== "PENDING").map(dto),
+    pending,
+    history,
     settlements: settlements.map((s) => ({
       id: s.id,
       at: s.createdAt.toISOString(),

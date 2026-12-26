@@ -51,6 +51,7 @@ export const FIELDS: Record<ImportKind, FieldDef[]> = {
     { key: "material", required: true, aliases: ["material", "الخامه", "خامه", "كود الخامه"] },
     { key: "qtyPerUnit", required: true, aliases: ["qty", "quantity", "الكميه", "كميه", "الكميه للوحده"] },
     { key: "wastePct", required: false, aliases: ["waste", "الهالك", "هالك"] },
+    { key: "optional", required: false, aliases: ["optional", "اختياري"] },
   ],
 };
 
@@ -133,6 +134,13 @@ export interface ParsedRow {
   v: Record<string, string | null>;
 }
 
+/** The words the pricing-mode cell accepts: the app's own labels in both languages and the export's words. */
+const MODE_WORDS = {
+  FIXED: ["سعر مقطوع", "مقطوع", "مقطوعيه", "fixed price", "fixed"],
+  BOM_PLUS_LABOR: ["خامات + مصنعيه", "خامات ومصنعيه", "materials + labour", "materials + labor", "bom"],
+};
+const squeezed = (s: string) => s.replace(/\s*\+\s*/g, "+");
+
 const numberFields: Record<string, { schema: { safeParse(v: string): { success: boolean; data?: string } } }> = {
   wastePct: { schema: zPct },
   price: { schema: zRate },
@@ -188,8 +196,25 @@ export function mapRows(kind: ImportKind, sheet: Sheet, mapping: Mapping): { row
         continue;
       }
       if (f.key === "mode") {
-        const m = normalizeArabic(raw);
-        out.v[f.key] = ["fixed", "مقطوع", "مقطوعيه", "سعر مقطوع"].includes(m) ? "FIXED" : "BOM_PLUS_LABOR";
+        const m = squeezed(normalizeArabic(raw));
+        const mode = (["FIXED", "BOM_PLUS_LABOR"] as const).find((k) => MODE_WORDS[k].some((w) => squeezed(w) === m));
+        if (!mode) {
+          errors.push({ row: rowNo, column: f.key, code: "IMPORT_BAD_VALUE" });
+          bad = true;
+          continue;
+        }
+        out.v[f.key] = mode;
+        continue;
+      }
+      if (f.key === "optional") {
+        const o = normalizeArabic(normalizeNumberInput(raw));
+        const yes = ["نعم", "ايوه", "اختياري", "yes", "true", "1"].includes(o);
+        if (!yes && !["لا", "no", "false", "0"].includes(o)) {
+          errors.push({ row: rowNo, column: f.key, code: "IMPORT_BAD_VALUE" });
+          bad = true;
+          continue;
+        }
+        out.v[f.key] = yes ? "1" : "0";
         continue;
       }
       out.v[f.key] = raw;

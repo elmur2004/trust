@@ -53,6 +53,8 @@ Every request knows who the user is, their role, and which projects they belong 
 | Dispute a payslip line (phase 8, own payslip, dispute window)       | –         | own              | own            | own              | own         | –                 |
 | Employee files, salary history, bank details (phase 8)              | ✓         | view             | ✓              | –                | –           | –                 |
 | Overtime — record / approve (phase 8)                               | ✓ / ✓     | ✓ / ✓            | ✓ / –          | –                | –           | –                 |
+| My site visits — address, outcome, photos (completion)              | –         | –                | –              | own (+ designer) | –           | –                 |
+| Attach a photo or document in the client chat (completion)          | ✓         | ✓                | ✓              | own sites        | –           | own project       |
 | Settings & policy                                                   | ✓         | ✓ (except money) | money settings | –                | –           | –                 |
 | Audit log                                                           | ✓         | ✓                | –              | –                | –           | –                 |
 | Dashboards — owner board / manager board / accounts board (phase 9) | ✓ / ✓ / ✓ | – / ✓ / –        | – / – / ✓      | –                | –           | –                 |
@@ -69,4 +71,7 @@ Every request knows who the user is, their role, and which projects they belong 
 
 - An engineer requesting another project's store via URL gets 403.
 - A client cannot see internal chat, internal photos, costs or margins in any API response (test the serializers, not just the UI).
-- Changing a role revokes existing sessions.
+- Changing a role revokes existing sessions, and the person leaves the running sites they were on in the old role (engineer, storekeeper). It is refused while they are the only engineer of an active site.
+
+The language chosen on any device is saved on the account and applied at the next sign-in. Editing a user's name,
+username or phone keeps their sessions.

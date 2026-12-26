@@ -5,16 +5,19 @@ import { PdfLayout, type Company } from "../layout";
 export interface DocumentPdfData {
   kind: "quotation" | "invoice";
   draft: boolean;
+  /** Replaces the draft watermark (a discarded quotation). */
+  watermark?: string | null;
+  /** Quotations: where it stands, in words and colour. */
+  status?: { label: string; color: string };
   company: Company;
   number: string | null;
   date: string;
   validUntil?: string | null;
   dueDate?: string | null;
   client: { name: string; phone: string | null; address: string | null } | null;
-  lines: { description: string; qty: string; unitPrice: string; lineTotal: string }[];
+  lines: { description: string; qty: string; unit?: string; unitPrice: string; lineTotal: string }[];
   subtotal: string;
   discount: string;
-  discountReason?: string | null;
   total: string;
   terms?: string | null;
 }
@@ -24,7 +27,11 @@ const n = (x: string) => <span className="num">{x}</span>;
 
 export function DocumentPdf({ d }: { d: DocumentPdfData }) {
   return (
-    <PdfLayout title={`${TITLE[d.kind]} ${d.number ?? ""}`} company={d.company} draft={d.draft ? "مسودة" : null}>
+    <PdfLayout
+      title={`${TITLE[d.kind]} ${d.number ?? ""}`}
+      company={d.company}
+      draft={d.watermark ?? (d.draft ? "مسودة" : null)}
+    >
       <h1 style={{ fontSize: "16pt", marginTop: 4 }}>{TITLE[d.kind]}</h1>
       <dl className="meta">
         <div>
@@ -39,6 +46,12 @@ export function DocumentPdf({ d }: { d: DocumentPdfData }) {
           <dt>العميل:</dt>
           <dd>{d.client?.name ?? "—"}</dd>
         </div>
+        {d.status ? (
+          <div>
+            <dt>الحالة:</dt>
+            <dd style={{ color: d.status.color }}>{d.status.label}</dd>
+          </div>
+        ) : null}
         {d.client?.phone ? (
           <div>
             <dt>الموبايل:</dt>
@@ -79,7 +92,10 @@ export function DocumentPdf({ d }: { d: DocumentPdfData }) {
             <tr key={i}>
               <td className="num">{i + 1}</td>
               <td>{l.description}</td>
-              <td className="n">{n(formatQty(l.qty))}</td>
+              <td className="n">
+                {n(formatQty(l.qty))}
+                {l.unit ? ` ${l.unit}` : ""}
+              </td>
               <td className="n">{n(formatRate(l.unitPrice))}</td>
               <td className="n">{n(formatEGP(l.lineTotal, { withCurrency: false }))}</td>
             </tr>
@@ -93,7 +109,7 @@ export function DocumentPdf({ d }: { d: DocumentPdfData }) {
         </div>
         {d.discount !== "0.00" ? (
           <div>
-            <span className="muted">خصم{d.discountReason ? ` — ${d.discountReason}` : ""}</span>
+            <span className="muted">خصم</span>
             {n(`−${formatEGP(d.discount)}`)}
           </div>
         ) : null}

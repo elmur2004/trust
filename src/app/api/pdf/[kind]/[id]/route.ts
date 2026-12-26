@@ -7,6 +7,7 @@ import { route } from "@/lib/http/route";
 import { enqueue } from "@/lib/jobs/enqueue";
 import { storage } from "@/lib/storage";
 import { PDF_VARIANTS } from "@/modules/estimates/schema";
+import { assertPortalPdf } from "@/modules/portal/pdf-access";
 import { PDF_KINDS, pdfKeyFor, type PdfKind } from "@/pdf/keys";
 
 export const dynamic = "force-dynamic";
@@ -15,10 +16,11 @@ const params = z.object({ kind: z.enum(PDF_KINDS), id: z.string().regex(/^[a-z0-
 const query = z.object({ variant: z.enum(PDF_VARIANTS).optional() });
 
 /**
- * Permission per kind (and per variant for estimates), checked on every download. A client may download their own
- * issued invoices (phase 7 — also while the portal is locked: it is what they have to pay).
+ * Permission per kind (and per variant for estimates), checked on every download. A client gets only their own sent
+ * documents and issued invoices, under the portal lock (portal/pdf-access.ts).
  */
 async function authorize(ctx: Ctx, kind: PdfKind, id: string, variant: string | undefined) {
+  if (ctx.role === "CLIENT" && kind !== "payslip") return assertPortalPdf(ctx, kind, id, variant);
   if (kind === "estimate") {
     assertCan(ctx, "estimate.view");
     if (variant === "internal-costing") assertCan(ctx, "estimate.viewInternalCosts");
@@ -32,11 +34,6 @@ async function authorize(ctx: Ctx, kind: PdfKind, id: string, variant: string | 
       select: { employee: { select: { userId: true } }, run: { select: { status: true } } },
     });
     if (!p || p.employee.userId !== ctx.userId || !["DISPUTE_WINDOW", "LOCKED", "PAID"].includes(p.run.status))
-      throw NotFound("المستند");
-  } else if (ctx.role === "CLIENT") {
-    assertCan(ctx, "invoice.viewOwn", { list: true });
-    const inv = await db.invoice.findUnique({ where: { id }, select: { clientId: true, status: true } });
-    if (!inv || inv.clientId !== ctx.clientId || inv.status === "DRAFT" || inv.status === "VOID")
       throw NotFound("المستند");
   } else assertCan(ctx, "finance.view");
 }

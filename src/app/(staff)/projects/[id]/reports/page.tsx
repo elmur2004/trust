@@ -8,6 +8,9 @@ import { db } from "@/lib/db";
 import { addDays, asDbDate, dateOnly, todayCairo } from "@/lib/time";
 import { FlagChips, ReportStatus } from "@/modules/reports/components/review";
 import { projectFor } from "@/modules/projects/cached";
+import { titleFrom } from "@/lib/i18n/metadata";
+
+export const generateMetadata = titleFrom("titles", "projectReports");
 
 /** The site's reports of the last two weeks (every status). */
 export default async function ProjectReportsPage({ params }: { params: Promise<{ id: string }> }) {
@@ -19,7 +22,11 @@ export default async function ProjectReportsPage({ params }: { params: Promise<{
     where: {
       projectId: p.id,
       project: scopedProjectWhere(ctx),
-      workDate: { gte: asDbDate(addDays(todayCairo(), -13)) },
+      // the last two weeks, and anything older that still waits for a decision
+      OR: [
+        { workDate: { gte: asDbDate(addDays(todayCairo(), -13)) } },
+        { status: { in: ["SUBMITTED", "INCOMPLETE"] } },
+      ],
       ...(ctx.role === "SITE_ENGINEER" ? { authorId: ctx.userId } : {}),
     },
     select: { id: true, workDate: true, status: true, flags: true, author: { select: { name: true } } },

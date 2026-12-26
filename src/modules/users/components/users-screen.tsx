@@ -1,14 +1,15 @@
 "use client";
-import { Check, Copy, KeyRound, LogOut, MoreHorizontal, Power, ShieldCheck, UserPlus } from "lucide-react";
+import { Check, Copy, KeyRound, LogOut, MoreHorizontal, Pencil, Power, ShieldCheck, UserPlus } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { useState, useTransition } from "react";
+import { useCallback, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
-import { FilterBar } from "@/components/trust/url-filters";
+import { FilterBar, ListEmpty, SearchBox } from "@/components/trust/url-filters";
 import { DateText } from "@/components/trust/date-text";
 import { EmptyState } from "@/components/trust/empty-state";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Button } from "@/components/ui/button";
+import { Combobox, type ComboOption } from "@/components/ui/combobox";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import {
   DropdownMenu,
@@ -26,12 +27,15 @@ import {
   createUserAction,
   resetPasswordAction,
   revokeSessionsAction,
+  searchClientsAction,
   setActiveAction,
+  updateUserAction,
 } from "../actions";
 import type { UserRow } from "../dto";
 
 type Dlg =
   | { kind: "create" }
+  | { kind: "edit"; user: UserRow }
   | { kind: "role"; user: UserRow }
   | { kind: "deactivate"; user: UserRow }
   | { kind: "activate"; user: UserRow }
@@ -42,13 +46,11 @@ type Failure = Extract<ActionResult<unknown>, { ok: false }>;
 
 export function UsersScreen({
   users,
-  clients,
   meId,
   manageableRoles,
   canRevoke,
 }: {
   users: UserRow[];
-  clients: { id: string; name: string; code: string }[];
   meId: string;
   manageableRoles: Role[];
   canRevoke: boolean;
@@ -86,6 +88,7 @@ export function UsersScreen({
   return (
     <>
       <FilterBar
+        search={<SearchBox placeholder={t("search")} />}
         action={
           <Button onClick={() => setDlg({ kind: "create" })}>
             <UserPlus aria-hidden />
@@ -96,7 +99,9 @@ export function UsersScreen({
 
       <Card className="overflow-clip p-0 md:p-0">
         {users.length === 0 ? (
-          <EmptyState title={t("empty")} />
+          <ListEmpty>
+            <EmptyState title={t("empty")} />
+          </ListEmpty>
         ) : (
           <Table stack caption={t("title")}>
             <THead>
@@ -153,6 +158,10 @@ export function UsersScreen({
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
+                          <DropdownMenuItem onSelect={() => setDlg({ kind: "edit", user: u })}>
+                            <Pencil aria-hidden />
+                            {t("edit")}
+                          </DropdownMenuItem>
                           {u.role !== "CLIENT" ? (
                             <DropdownMenuItem onSelect={() => setDlg({ kind: "role", user: u })}>
                               <ShieldCheck aria-hidden />
@@ -213,7 +222,6 @@ export function UsersScreen({
         {dlg?.kind === "create" ? (
           <CreateUserDialog
             roles={manageableRoles}
-            clients={clients}
             pending={pending}
             error={dlgError}
             onSubmit={(input) =>
@@ -222,6 +230,22 @@ export function UsersScreen({
                 (d) => {
                   toast.success(t("created"));
                   setDlg({ kind: "otp", user: { name: input.name }, password: d.oneTimePassword });
+                },
+              )
+            }
+          />
+        ) : null}
+        {dlg?.kind === "edit" ? (
+          <EditUserDialog
+            user={dlg.user}
+            pending={pending}
+            error={dlgError}
+            onSubmit={(input) =>
+              run(
+                () => updateUserAction({ userId: dlg.user.id, ...input }),
+                () => {
+                  toast.success(t("updated"));
+                  setDlg(null);
                 },
               )
             }
@@ -275,15 +299,93 @@ function InlineError({ error }: { error: string | null }) {
   ) : null;
 }
 
+/** Name, username and phone, filled for an edit; the same fields create a new account. */
+function IdentityFields({ user }: { user?: UserRow }) {
+  const t = useTranslations("users");
+  return (
+    <>
+      <Field id="name" label={t("name")}>
+        <Input id="name" name="name" required minLength={2} maxLength={80} defaultValue={user?.name} />
+      </Field>
+      <Field id="username" label={t("username")} hint={t("usernameHint")}>
+        <Input
+          id="username"
+          name="username"
+          required
+          dir="ltr"
+          className="text-start"
+          autoCapitalize="none"
+          spellCheck={false}
+          aria-describedby="username-hint"
+          defaultValue={user?.username ?? ""}
+        />
+      </Field>
+      <Field id="phone" label={t("phone")} hint={t("phoneHint")}>
+        <Input
+          id="phone"
+          name="phone"
+          inputMode="tel"
+          dir="ltr"
+          className="text-start"
+          aria-describedby="phone-hint"
+          defaultValue={user?.phone ?? ""}
+        />
+      </Field>
+    </>
+  );
+}
+
+const identityOf = (f: FormData) => ({
+  name: String(f.get("name") ?? ""),
+  username: String(f.get("username") ?? ""),
+  phone: String(f.get("phone") ?? ""),
+});
+
+function EditUserDialog({
+  user,
+  pending,
+  error,
+  onSubmit,
+}: {
+  user: UserRow;
+  pending: boolean;
+  error: string | null;
+  onSubmit: (input: { name: string; username: string; phone: string }) => void;
+}) {
+  const t = useTranslations("users");
+  const tRoot = useTranslations();
+  return (
+    <DialogContent closeLabel={tRoot("common.close")}>
+      <DialogTitle>
+        {t("edit")} — {user.name}
+      </DialogTitle>
+      <DialogDescription>{t("editHint")}</DialogDescription>
+      <form
+        className="mt-6 space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSubmit(identityOf(new FormData(e.currentTarget)));
+        }}
+      >
+        <IdentityFields user={user} />
+        <InlineError error={error} />
+        <div className="flex justify-end gap-2 pt-2">
+          <Button type="submit" loading={pending}>
+            {t("save")}
+          </Button>
+        </div>
+      </form>
+    </DialogContent>
+  );
+}
+
 function CreateUserDialog({
   roles,
-  clients,
   pending,
   error,
   onSubmit,
 }: {
   roles: Role[];
-  clients: { id: string; name: string; code: string }[];
   pending: boolean;
   error: string | null;
   onSubmit: (input: { name: string; username: string; phone: string; role: Role; clientId?: string }) => void;
@@ -291,6 +393,11 @@ function CreateUserDialog({
   const t = useTranslations("users");
   const tRoot = useTranslations();
   const [role, setRole] = useState<Role>(roles.find((r) => r === "SITE_ENGINEER") ?? roles[0]!);
+  const [client, setClient] = useState<ComboOption | null>(null);
+  const searchClients = useCallback(async (q: string) => {
+    const r = await searchClientsAction({ q });
+    return r.ok ? r.data : [];
+  }, []);
   return (
     <DialogContent closeLabel={tRoot("common.close")}>
       <DialogTitle>{t("create")}</DialogTitle>
@@ -300,40 +407,10 @@ function CreateUserDialog({
         onSubmit={(e) => {
           e.preventDefault();
           const f = new FormData(e.currentTarget);
-          onSubmit({
-            name: String(f.get("name") ?? ""),
-            username: String(f.get("username") ?? ""),
-            phone: String(f.get("phone") ?? ""),
-            role,
-            clientId: role === "CLIENT" ? String(f.get("clientId") ?? "") || undefined : undefined,
-          });
+          onSubmit({ ...identityOf(f), role, clientId: role === "CLIENT" ? client?.id : undefined });
         }}
       >
-        <Field id="name" label={t("name")}>
-          <Input id="name" name="name" required minLength={2} maxLength={80} />
-        </Field>
-        <Field id="username" label={t("username")} hint={t("usernameHint")}>
-          <Input
-            id="username"
-            name="username"
-            required
-            dir="ltr"
-            className="text-start"
-            autoCapitalize="none"
-            spellCheck={false}
-            aria-describedby="username-hint"
-          />
-        </Field>
-        <Field id="phone" label={t("phone")} hint={t("phoneHint")}>
-          <Input
-            id="phone"
-            name="phone"
-            inputMode="tel"
-            dir="ltr"
-            className="text-start"
-            aria-describedby="phone-hint"
-          />
-        </Field>
+        <IdentityFields />
         <Field id="role" label={t("role")}>
           <NativeSelect id="role" name="role" value={role} onChange={(e) => setRole(e.target.value as Role)}>
             {roles.map((r) => (
@@ -345,13 +422,16 @@ function CreateUserDialog({
         </Field>
         {role === "CLIENT" ? (
           <Field id="clientId" label={tRoot("roles.CLIENT")}>
-            <NativeSelect id="clientId" name="clientId" required>
-              {clients.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} — {c.code}
-                </option>
-              ))}
-            </NativeSelect>
+            <Combobox
+              id="clientId"
+              value={client}
+              onChange={setClient}
+              search={searchClients}
+              placeholder={t("clientSearch")}
+              emptyText={tRoot("common.noResults")}
+              loadingText={tRoot("common.searching")}
+              clearLabel={tRoot("common.clear")}
+            />
           </Field>
         ) : null}
         <InlineError error={error} />

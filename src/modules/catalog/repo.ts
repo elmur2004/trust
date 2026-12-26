@@ -3,23 +3,23 @@
  * ever feeds a portal DTO. Costs come from resolve.ts in batches (no N+1).
  */
 import "server-only";
-import { normalizeArabic } from "@/lib/arabic";
 import { assertCan, type Ctx } from "@/lib/auth/permissions";
 import { db } from "@/lib/db";
 import type { Prisma } from "@/generated/prisma/client";
+import { D } from "@/lib/money";
 import { dateOnly, todayCairo } from "@/lib/time";
 import { costKey, resolveItemCosts } from "./resolve";
 import type { ItemFilter } from "./schema";
+import { itemSearchWhere, itemWhere, searchWhere, subtreeIds } from "./filters";
+import { pickLaborRate, pickMaterialPrice, type PriceRow } from "./pricing";
 import { costDto, type CostDto } from "./dto";
 
 const viewer = (ctx: Ctx) => assertCan(ctx, "catalog.view");
 export const PAGE_SIZE = 50;
 
-/** Every word must appear in the normalised search key (pg_trgm GIN index serves each `contains`). */
-export const searchWhere = (q: string | undefined) => {
-  const words = q ? normalizeArabic(q).split(" ").filter(Boolean).slice(0, 8) : [];
-  return words.length ? { AND: words.map((w) => ({ searchKey: { contains: w } })) } : {};
-};
+/** Rows per page of the materials and labour grids. */
+export const GRID_PAGE_SIZE = 100;
+export { searchWhere };
 
 // ───────────── lookups ─────────────
 
@@ -107,25 +107,40 @@ export type CategoryNode = {
   itemCount: number;
 };
 
-export async function listCategories(ctx: Ctx, opts: { includeArchived?: boolean } = {}): Promise<CategoryNode[]> {
+/**
+ * `itemCount` matches the list filtered by that category: a section includes its subsections, and archived items are
+ * counted only when the list shows them.
+ */
+export async function listCategories(
+  ctx: Ctx,
+  opts: { includeArchived?: boolean; includeArchivedItems?: boolean } = {},
+): Promise<CategoryNode[]> {
   viewer(ctx);
-  const rows = await db.itemCategory.findMany({
-    where: opts.includeArchived ? {} : { isActive: true },
-    orderBy: [{ sortOrder: "asc" }, { nameAr: "asc" }],
-    select: {
-      id: true,
-      nameAr: true,
-      nameEn: true,
-      parentId: true,
-      sortOrder: true,
-      isActive: true,
-      _count: { select: { items: true } },
-    },
-  });
-  return rows.map(({ _count, ...r }) => ({ ...r, itemCount: _count.items }));
+  const [rows, counts] = await Promise.all([
+    db.itemCategory.findMany({
+      orderBy: [{ sortOrder: "asc" }, { nameAr: "asc" }],
+      select: { id: true, nameAr: true, nameEn: true, parentId: true, sortOrder: true, isActive: true },
+    }),
+    db.catalogItem.groupBy({
+      by: ["categoryId"],
+      where: opts.includeArchivedItems ? {} : { isActive: true },
+      _count: { _all: true },
+    }),
+  ]);
+  const own = new Map(counts.map((c) => [c.categoryId, c._count._all]));
+  const total = (id: string) =>
+    (own.get(id) ?? 0) + rows.filter((r) => r.parentId === id).reduce((n, r) => n + (own.get(r.id) ?? 0), 0);
+  return rows.filter((r) => opts.includeArchived || r.isActive).map((r) => ({ ...r, itemCount: total(r.id) }));
 }
 
 // ───────────── materials ─────────────
+
+export interface CurrentPrice {
+  price: string;
+  supplierName: string | null;
+  effectiveFrom: string;
+  inherited: boolean;
+}
 
 export interface MaterialRow {
   id: string;
@@ -137,56 +152,104 @@ export interface MaterialRow {
   defaultWastePct: string;
   isActive: boolean;
   conversions: { fromUnitId: string; factor: string }[];
-  /** Current price per region id ("" = global), base unit. */
-  current: Record<string, { price: string; supplierName: string | null; effectiveFrom: string } | undefined>;
-  /** Last 12 global-or-any price points (oldest → newest) for the sparkline. */
-  history: { date: string; price: string; regionId: string | null }[];
+  /**
+   * The price costing uses in each region ("" = global) today, for an item with no supplier: the region's price, else
+   * the general one (`inherited`). Base unit.
+   */
+  current: Record<string, CurrentPrice | undefined>;
+  /** Per region: the first later date on which that price changes, and to what. */
+  scheduled: Record<string, { price: string; effectiveFrom: string } | undefined>;
+  /** Last 12 prices up to today of one (region, supplier) series, oldest first, for the sparkline. */
+  history: { date: string; price: string }[];
   usedIn: number;
+}
+
+const materialWhere = (opts: { q?: string; includeArchived?: boolean }) => ({
+  ...(opts.includeArchived ? {} : { isActive: true }),
+  ...searchWhere(opts.q),
+});
+
+/** Every id the materials filter finds: "select all" reaches past the page on screen. */
+export async function materialIds(ctx: Ctx, opts: { q?: string; includeArchived?: boolean }) {
+  viewer(ctx);
+  const rows = await db.material.findMany({ where: materialWhere(opts), select: { id: true } });
+  return rows.map((r) => r.id);
 }
 
 export async function listMaterials(
   ctx: Ctx,
-  opts: { q?: string; includeArchived?: boolean } = {},
-): Promise<MaterialRow[]> {
+  opts: { q?: string; includeArchived?: boolean; page?: number; pageSize?: number } = {},
+): Promise<{ rows: MaterialRow[]; total: number; page: number; pageSize: number }> {
   viewer(ctx);
   const today = todayCairo();
-  const mats = await db.material.findMany({
-    where: { ...(opts.includeArchived ? {} : { isActive: true }), ...searchWhere(opts.q) },
-    orderBy: { nameAr: "asc" },
-    take: 1000,
-    select: {
-      id: true,
-      code: true,
-      nameAr: true,
-      nameEn: true,
-      purchaseUnitId: true,
-      defaultWastePct: true,
-      isActive: true,
-      baseUnit: { select: { id: true, code: true, nameAr: true } },
-      conversions: { select: { fromUnitId: true, factor: true } },
-      prices: {
-        orderBy: [{ effectiveFrom: "asc" }, { createdAt: "asc" }, { id: "asc" }],
-        select: {
-          regionId: true,
-          unitPrice: true,
-          effectiveFrom: true,
-          effectiveTo: true,
-          supplier: { select: { name: true } },
+  const page = opts.page ?? 1;
+  const pageSize = opts.pageSize ?? GRID_PAGE_SIZE;
+  const where = materialWhere(opts);
+  const [total, mats, regions] = await Promise.all([
+    db.material.count({ where }),
+    db.material.findMany({
+      where,
+      orderBy: [{ nameAr: "asc" }, { id: "asc" }],
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+      select: {
+        id: true,
+        code: true,
+        nameAr: true,
+        nameEn: true,
+        purchaseUnitId: true,
+        defaultWastePct: true,
+        isActive: true,
+        baseUnit: { select: { id: true, code: true, nameAr: true } },
+        conversions: { select: { fromUnitId: true, factor: true } },
+        prices: {
+          orderBy: [{ effectiveFrom: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+          select: {
+            id: true,
+            materialId: true,
+            regionId: true,
+            supplierId: true,
+            unitPrice: true,
+            effectiveFrom: true,
+            effectiveTo: true,
+            createdAt: true,
+            supplier: { select: { name: true } },
+          },
         },
+        _count: { select: { components: true } },
       },
-      _count: { select: { components: true } },
-    },
-  });
-  return mats.map((m) => {
+    }),
+    db.region.findMany({ where: { isActive: true }, select: { id: true } }),
+  ]);
+  const rows = mats.map((m) => {
+    const prices: (PriceRow & { supplierName: string | null })[] = m.prices.map((p) => ({
+      ...p,
+      effectiveFrom: dateOnly(p.effectiveFrom),
+      effectiveTo: p.effectiveTo ? dateOnly(p.effectiveTo) : null,
+      supplierName: p.supplier?.name ?? null,
+    }));
+    const byId = new Map(prices.map((p) => [p.id, p]));
     const current: MaterialRow["current"] = {};
-    for (const p of m.prices) {
-      const from = dateOnly(p.effectiveFrom);
-      if (from > today || (p.effectiveTo && dateOnly(p.effectiveTo) < today)) continue;
-      // ascending order → the last eligible row per region wins (newest effectiveFrom, createdAt, id)
-      current[p.regionId ?? ""] = {
-        price: p.unitPrice.toString(),
-        supplierName: p.supplier?.name ?? null,
-        effectiveFrom: from,
+    const scheduled: MaterialRow["scheduled"] = {};
+    const laterDates = [...new Set(prices.map((p) => p.effectiveFrom).filter((d) => d > today))].sort();
+    let trend: PriceRow | undefined;
+    for (const regionId of [null, ...regions.map((r) => r.id)]) {
+      const hit = pickMaterialPrice(prices, { regionId, supplierId: null, at: today });
+      for (const at of laterDates) {
+        const next = pickMaterialPrice(prices, { regionId, supplierId: null, at });
+        if (next && (!hit || !D(next.row.unitPrice).eq(D(hit.row.unitPrice)))) {
+          scheduled[regionId ?? ""] = { price: next.row.unitPrice.toString(), effectiveFrom: at };
+          break;
+        }
+      }
+      if (!hit) continue;
+      trend ??= hit.row;
+      const row = byId.get(hit.row.id)!;
+      current[regionId ?? ""] = {
+        price: row.unitPrice.toString(),
+        supplierName: row.supplierName,
+        effectiveFrom: row.effectiveFrom,
+        inherited: regionId !== null && row.regionId === null,
       };
     }
     return {
@@ -200,20 +263,25 @@ export async function listMaterials(
       isActive: m.isActive,
       conversions: m.conversions.map((c) => ({ fromUnitId: c.fromUnitId, factor: c.factor.toString() })),
       current,
-      history: m.prices
+      scheduled,
+      history: prices
+        .filter(
+          (p) =>
+            trend && p.regionId === trend.regionId && p.supplierId === trend.supplierId && p.effectiveFrom <= today,
+        )
         .slice(-12)
-        .map((p) => ({ date: dateOnly(p.effectiveFrom), price: p.unitPrice.toString(), regionId: p.regionId })),
+        .map((p) => ({ date: p.effectiveFrom, price: p.unitPrice.toString() })),
       usedIn: m._count.components,
     };
   });
+  return { rows, total, page, pageSize };
 }
 
 export async function materialPriceHistory(ctx: Ctx, materialId: string) {
   viewer(ctx);
   const rows = await db.materialPrice.findMany({
     where: { materialId },
-    orderBy: [{ effectiveFrom: "desc" }, { createdAt: "desc" }],
-    take: 200,
+    orderBy: [{ effectiveFrom: "desc" }, { createdAt: "desc" }, { id: "desc" }],
     select: {
       id: true,
       unitPrice: true,
@@ -268,16 +336,6 @@ export interface ItemRow {
   cost: CostDto | null;
 }
 
-function itemWhere(f: ItemFilter, categoryIds?: string[]): Prisma.CatalogItemWhereInput {
-  return {
-    isActive: f.archived ? false : true,
-    ...searchWhere(f.q),
-    ...(categoryIds ? { categoryId: { in: categoryIds } } : {}),
-    ...(f.supplierId ? { supplierId: f.supplierId } : {}),
-    ...(f.mode ? { pricingMode: f.mode } : {}),
-  };
-}
-
 const itemSelect = {
   id: true,
   code: true,
@@ -292,6 +350,9 @@ const itemSelect = {
   _count: { select: { components: true } },
 } satisfies Prisma.CatalogItemSelect;
 
+/** Names repeat: the id keeps pages from repeating or skipping a row. */
+const byName: Prisma.CatalogItemOrderByWithRelationInput[] = [{ nameAr: "asc" }, { id: "asc" }];
+
 /** One page of items with their current cost for the chosen region ("missing" filters over the whole set). */
 export async function listItems(
   ctx: Ctx,
@@ -302,8 +363,7 @@ export async function listItems(
   const at = todayCairo();
   let categoryIds: string[] | undefined;
   if (f.categoryId) {
-    const kids = await db.itemCategory.findMany({ where: { parentId: f.categoryId }, select: { id: true } });
-    categoryIds = [f.categoryId, ...kids.map((k) => k.id)];
+    categoryIds = await subtreeIds(db, f.categoryId);
   }
   const where = itemWhere(f, categoryIds);
   const toRow = (i: Prisma.CatalogItemGetPayload<{ select: typeof itemSelect }>, cost: CostDto | null): ItemRow => ({
@@ -322,7 +382,7 @@ export async function listItems(
   });
 
   if (f.missing) {
-    const all = await db.catalogItem.findMany({ where, orderBy: { nameAr: "asc" }, select: itemSelect, take: 5000 });
+    const all = await db.catalogItem.findMany({ where, orderBy: byName, select: itemSelect });
     const costs = await resolveItemCosts(
       db,
       all.map((i) => ({ itemId: i.id })),
@@ -341,7 +401,7 @@ export async function listItems(
     db.catalogItem.count({ where }),
     db.catalogItem.findMany({
       where,
-      orderBy: { nameAr: "asc" },
+      orderBy: byName,
       skip: (f.page - 1) * PAGE_SIZE,
       take: PAGE_SIZE,
       select: itemSelect,
@@ -378,6 +438,14 @@ export async function getItem(
       fixedUnitPrice: true,
       revision: true,
       isActive: true,
+      bundleFrom: {
+        orderBy: { child: { nameAr: "asc" } },
+        select: {
+          childItemId: true,
+          qtyRatio: true,
+          child: { select: { nameAr: true, code: true, isActive: true, unit: { select: { nameAr: true } } } },
+        },
+      },
       components: {
         orderBy: [{ sortOrder: "asc" }, { id: "asc" }],
         select: {
@@ -396,8 +464,7 @@ export async function getItem(
         },
       },
       laborRates: {
-        orderBy: [{ effectiveFrom: "desc" }, { createdAt: "desc" }],
-        take: 100,
+        orderBy: [{ effectiveFrom: "desc" }, { createdAt: "desc" }, { id: "desc" }],
         select: {
           id: true,
           regionId: true,
@@ -432,6 +499,14 @@ export async function getItem(
     fixedUnitPrice: item.fixedUnitPrice?.toString() ?? null,
     revision: item.revision,
     isActive: item.isActive,
+    bundles: item.bundleFrom.map((b) => ({
+      childItemId: b.childItemId,
+      childName: b.child.nameAr,
+      childCode: b.child.code,
+      unitName: b.child.unit.nameAr,
+      qtyRatio: b.qtyRatio.toString(),
+      childActive: b.child.isActive,
+    })),
     components: item.components.map((c) => ({
       materialId: c.materialId,
       materialName: c.material.nameAr,
@@ -456,7 +531,7 @@ export async function getItem(
 }
 export type ItemDetail = NonNullable<Awaited<ReturnType<typeof getItem>>>;
 
-/** Combobox search for the estimate builder and the BOM editor (name / code; Arabic spelling variants). */
+/** Combobox search for the estimate builder and the related-items editor (name, code or supplier). */
 export async function searchItems(
   ctx: Ctx,
   opts: { q: string; categoryId?: string; supplierId?: string; limit?: number },
@@ -465,7 +540,7 @@ export async function searchItems(
   return db.catalogItem.findMany({
     where: {
       isActive: true,
-      ...searchWhere(opts.q),
+      ...itemSearchWhere(opts.q),
       ...(opts.categoryId ? { categoryId: opts.categoryId } : {}),
       ...(opts.supplierId ? { supplierId: opts.supplierId } : {}),
     },
@@ -483,9 +558,13 @@ export async function searchItems(
   });
 }
 
-/** Contractors for a line: those serving the region first, then those with a rate for the item. */
+/**
+ * Contractors to offer for an item in a region: those with their own current rate first (with the rate costing would
+ * use), then the others; inside each group the ones serving the region come first. Never filters anyone out.
+ */
 export async function contractorsFor(ctx: Ctx, opts: { itemId: string; regionId: string | null }) {
   viewer(ctx);
+  const at = todayCairo();
   const rows = await db.contractor.findMany({
     where: { isActive: true },
     orderBy: { name: "asc" },
@@ -494,57 +573,153 @@ export async function contractorsFor(ctx: Ctx, opts: { itemId: string; regionId:
       name: true,
       trades: true,
       regions: { select: { regionId: true } },
-      laborRates: { where: { itemId: opts.itemId }, select: { id: true }, take: 1 },
+      laborRates: { where: { itemId: opts.itemId } },
     },
   });
   return rows
-    .map((c) => ({
-      id: c.id,
-      name: c.name,
-      trades: c.trades,
-      servesRegion: !!opts.regionId && c.regions.some((r) => r.regionId === opts.regionId),
-      hasRate: c.laborRates.length > 0,
-    }))
+    .map((c) => {
+      const hit = pickLaborRate(
+        c.laborRates.map((r) => ({
+          ...r,
+          effectiveFrom: dateOnly(r.effectiveFrom),
+          effectiveTo: r.effectiveTo ? dateOnly(r.effectiveTo) : null,
+        })),
+        { regionId: opts.regionId, contractorId: c.id, at },
+      );
+      // tiers 1–2 are the contractor's own rate; 3–4 are the general rates everybody falls back to
+      const own = hit && hit.row.contractorId === c.id ? hit.row.unitRate.toString() : null;
+      return {
+        id: c.id,
+        name: c.name,
+        trades: c.trades,
+        servesRegion: !!opts.regionId && c.regions.some((r) => r.regionId === opts.regionId),
+        hasRate: own !== null,
+        rate: own,
+      };
+    })
     .sort((a, b) => Number(b.hasRate) - Number(a.hasRate) || Number(b.servesRegion) - Number(a.servesRegion));
+}
+
+/** One contractor's special rates: per item × region the current rate and every dated row behind it. */
+export async function contractorRates(ctx: Ctx, contractorId: string) {
+  viewer(ctx);
+  const today = todayCairo();
+  const rows = await db.laborRate.findMany({
+    where: { contractorId },
+    orderBy: [{ effectiveFrom: "desc" }, { createdAt: "desc" }, { id: "desc" }],
+    select: {
+      itemId: true,
+      regionId: true,
+      unitRate: true,
+      effectiveFrom: true,
+      effectiveTo: true,
+      region: { select: { nameAr: true } },
+      item: { select: { nameAr: true, isActive: true, unit: { select: { nameAr: true } } } },
+    },
+  });
+  const series = new Map<string, typeof rows>();
+  for (const r of rows) {
+    const k = `${r.itemId}|${r.regionId ?? ""}`;
+    series.set(k, [...(series.get(k) ?? []), r]);
+  }
+  return [...series.values()]
+    .map((list) => {
+      const first = list[0]!;
+      const current = list.find(
+        (r) => dateOnly(r.effectiveFrom) <= today && (!r.effectiveTo || dateOnly(r.effectiveTo) >= today),
+      );
+      const next = [...list]
+        .reverse()
+        .map((r) => dateOnly(r.effectiveFrom))
+        .filter((d) => d > today)
+        // the list is newest first, so the first row of a date is the one that wins on it
+        .map((d) => list.find((r) => dateOnly(r.effectiveFrom) === d)!)
+        .find((r) => !current || !r.unitRate.eq(current.unitRate));
+      return {
+        next: next ? { rate: next.unitRate.toString(), effectiveFrom: dateOnly(next.effectiveFrom) } : null,
+        itemId: first.itemId,
+        itemName: first.item.nameAr,
+        itemActive: first.item.isActive,
+        unitName: first.item.unit.nameAr,
+        regionId: first.regionId,
+        regionName: first.region?.nameAr ?? null,
+        rate: current?.unitRate.toString() ?? null,
+        history: list.map((r) => ({ rate: r.unitRate.toString(), effectiveFrom: dateOnly(r.effectiveFrom) })),
+      };
+    })
+    .sort((a, b) => a.itemName.localeCompare(b.itemName, "ar"));
 }
 
 // ───────────── labour matrix ─────────────
 
-export async function laborMatrix(ctx: Ctx, opts: { q?: string; categoryId?: string }) {
+async function laborWhere(opts: { q?: string; categoryId?: string }): Promise<Prisma.CatalogItemWhereInput> {
+  const categoryIds = opts.categoryId ? await subtreeIds(db, opts.categoryId) : undefined;
+  return itemWhere({ q: opts.q, mode: "BOM_PLUS_LABOR" }, categoryIds);
+}
+
+export async function laborItemIds(ctx: Ctx, opts: { q?: string; categoryId?: string }) {
+  viewer(ctx);
+  const rows = await db.catalogItem.findMany({ where: await laborWhere(opts), select: { id: true } });
+  return rows.map((r) => r.id);
+}
+
+export async function laborMatrix(
+  ctx: Ctx,
+  opts: { q?: string; categoryId?: string; page?: number; pageSize?: number },
+) {
   viewer(ctx);
   const today = todayCairo();
-  const items = await db.catalogItem.findMany({
-    where: {
-      isActive: true,
-      pricingMode: "BOM_PLUS_LABOR",
-      ...searchWhere(opts.q),
-      ...(opts.categoryId ? { categoryId: opts.categoryId } : {}),
-    },
-    orderBy: { nameAr: "asc" },
-    take: 300,
-    select: {
-      id: true,
-      code: true,
-      nameAr: true,
-      unit: { select: { nameAr: true } },
-      laborRates: {
-        orderBy: [{ effectiveFrom: "asc" }, { createdAt: "asc" }, { id: "asc" }],
-        select: { regionId: true, contractorId: true, unitRate: true, effectiveFrom: true, effectiveTo: true },
+  const page = opts.page ?? 1;
+  const pageSize = opts.pageSize ?? GRID_PAGE_SIZE;
+  const where = await laborWhere(opts);
+  const [total, items] = await Promise.all([
+    db.catalogItem.count({ where }),
+    db.catalogItem.findMany({
+      where,
+      orderBy: [{ nameAr: "asc" }, { id: "asc" }],
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+      select: {
+        id: true,
+        code: true,
+        nameAr: true,
+        unit: { select: { nameAr: true } },
+        laborRates: {
+          orderBy: [{ effectiveFrom: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+          select: { regionId: true, contractorId: true, unitRate: true, effectiveFrom: true, effectiveTo: true },
+        },
       },
-    },
-  });
-  return items.map((i) => {
+    }),
+  ]);
+  const rows = items.map((i) => {
     const defaults: Record<string, string> = {};
-    let overrides = 0;
+    const overrides = new Set<string>();
+    // rows are oldest first: the last one of a later date is the one that wins on it
+    const later = new Map<string, Map<string, string>>();
     for (const r of i.laborRates) {
       const from = dateOnly(r.effectiveFrom);
-      if (from > today || (r.effectiveTo && dateOnly(r.effectiveTo) < today)) continue;
-      if (r.contractorId) {
-        overrides++;
-        continue;
+      if (from > today && !r.contractorId) {
+        const k = r.regionId ?? "";
+        later.set(k, (later.get(k) ?? new Map()).set(from, r.unitRate.toString()));
       }
-      defaults[r.regionId ?? ""] = r.unitRate.toString();
+      if (from > today || (r.effectiveTo && dateOnly(r.effectiveTo) < today)) continue;
+      if (r.contractorId) overrides.add(`${r.contractorId}|${r.regionId ?? ""}`);
+      else defaults[r.regionId ?? ""] = r.unitRate.toString();
     }
-    return { id: i.id, code: i.code, nameAr: i.nameAr, unitName: i.unit.nameAr, defaults, overrides };
+    const scheduled: Record<string, { rate: string; effectiveFrom: string } | undefined> = {};
+    for (const [regionId, dates] of later) {
+      const hit = [...dates].find(([, rate]) => !defaults[regionId] || !D(rate).eq(defaults[regionId]!));
+      if (hit) scheduled[regionId] = { effectiveFrom: hit[0], rate: hit[1] };
+    }
+    return {
+      id: i.id,
+      code: i.code,
+      nameAr: i.nameAr,
+      unitName: i.unit.nameAr,
+      defaults,
+      scheduled,
+      overrides: overrides.size,
+    };
   });
+  return { rows, total, page, pageSize };
 }

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { z } from "zod";
+import { DateText } from "@/components/trust/date-text";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/skeleton";
 import { LIST } from "@/lib/auth/permissions";
@@ -8,7 +9,11 @@ import { requirePermission } from "@/lib/auth/session";
 import { db } from "@/lib/db";
 import { asDbDate, dmy, todayCairo } from "@/lib/time";
 import { FieldReport } from "@/modules/reports/components/field-report";
-import { ownMissing } from "@/modules/reports/repo";
+import { ReportStatus } from "@/modules/reports/components/review";
+import { ownMissing, ownRecent } from "@/modules/reports/repo";
+import { titleFrom } from "@/lib/i18n/metadata";
+
+export const generateMetadata = titleFrom("titles", "dailyReport");
 
 const q = z.object({ projectId: z.string().min(1).max(64).optional(), workDate: z.iso.date().optional() });
 
@@ -25,7 +30,7 @@ export default async function FieldReportPage({ searchParams }: { searchParams: 
         select: { projectId: true },
       });
   const projectId = p.projectId ?? last?.projectId ?? null;
-  const missing = await ownMissing(ctx);
+  const [missing, recent] = await Promise.all([ownMissing(ctx), ownRecent(ctx)]);
   return (
     <div className="space-y-4">
       <h1 className="font-display text-xl text-ink-900">{t("title")}</h1>
@@ -45,7 +50,12 @@ export default async function FieldReportPage({ searchParams }: { searchParams: 
         </Card>
       ) : null}
       {projectId ? (
-        <FieldReport projectId={projectId} workDate={p.workDate} />
+        <FieldReport
+          key={`${projectId}.${p.workDate ?? ""}`}
+          userId={ctx.userId}
+          projectId={projectId}
+          workDate={p.workDate}
+        />
       ) : (
         <Card className="space-y-3">
           <p className="text-ink-700">{t("noSession")}</p>
@@ -54,6 +64,27 @@ export default async function FieldReportPage({ searchParams }: { searchParams: 
           </Button>
         </Card>
       )}
+      {recent.length ? (
+        <Card className="space-y-2">
+          <h2 className="font-display text-lg text-ink-900">{t("recent")}</h2>
+          <ul className="divide-y divide-ink-100">
+            {recent.map((r) => (
+              <li key={r.id}>
+                <Link
+                  href={`/field/report?projectId=${r.projectId}&workDate=${r.workDate}`}
+                  className="flex min-h-12 flex-wrap items-center justify-between gap-2 py-2"
+                >
+                  <span className="min-w-0 flex-1 text-sm text-ink-900">
+                    <DateText value={r.workDate} /> · {r.projectName}
+                  </span>
+                  <ReportStatus status={r.status} />
+                  {r.reviewComment ? <span className="w-full text-sm text-danger-600">{r.reviewComment}</span> : null}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      ) : null}
     </div>
   );
 }

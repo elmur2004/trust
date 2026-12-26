@@ -50,3 +50,7 @@ export const savePolicyAction = defineAction(any, async (ctx, i) => {
 });
 export const requestOvertimeAction = wrap(ot.requestOvertime);
 export const decideOvertimeAction = wrap(ot.decideOvertime);
+export const cancelOvertimeAction = wrap(ot.cancelOvertime);
+export const deleteRunAction = wrap(svc.deleteRun);
+/** The office's own-payslip screen: the same service the field outbox posts to. */
+export const openDisputeAction = wrap((ctx, i) => svc.openDispute(ctx, i));

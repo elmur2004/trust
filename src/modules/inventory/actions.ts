@@ -7,6 +7,7 @@ import {
   movementInput,
   purchaseRequestInput,
   rejectTransferInput,
+  resubmitRequestInput,
   reverseInput,
   transferInput,
   confirmTransferInput,
@@ -58,6 +59,18 @@ export const rejectTransferAction = defineAction(
 
 export const createPurchaseRequestAction = defineAction(purchaseRequestInput, async (ctx, i) => {
   const r = await svc.createPurchaseRequest(ctx, i);
+  refresh(i.projectId);
+  return r;
+});
+
+export const cancelPurchaseRequestAction = defineAction(z.object({ requestId: id, projectId: id }), async (ctx, i) => {
+  const r = await svc.cancelPurchaseRequest(ctx, i.requestId);
+  refresh(i.projectId);
+  return r;
+});
+
+export const resubmitPurchaseRequestAction = defineAction(resubmitRequestInput, async (ctx, i) => {
+  const r = await svc.resubmitPurchaseRequest(ctx, i);
   refresh(i.projectId);
   return r;
 });

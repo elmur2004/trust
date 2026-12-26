@@ -4,7 +4,7 @@
  *   settlement, then two spends waiting for review; an advance and an approved spend for م. يوسف on the flat;
  * - finance: the villa's first milestone invoiced and paid in full, the second invoiced, overdue and partly paid
  *   (an OPEN overdue suggestion); a manual invoice on the Zagazig flat, overdue, with the portal locked from its
- *   suggestion (the flat's negative-position suggestion stays OPEN);
+ *   suggestion (the flat's negative-position suggestion stays OPEN); the transfer and InstaPay payments carry receipts;
  * - chat: a few internal and client messages on both projects (cards come from the services).
  * Idempotent: skipped when any client payment exists.
  */
@@ -18,7 +18,7 @@ import * as custody from "../src/modules/custody/service";
 import { evaluateProject, lockPortal } from "../src/modules/finance/lock";
 import { createManualInvoice, createMilestoneInvoice, recordPayment } from "../src/modules/finance/payments";
 import { issueInvoice } from "../src/modules/finance/service";
-import { uploadImage } from "../src/modules/media/service";
+import { uploadFile, uploadImage } from "../src/modules/media/service";
 
 const receipt = (k: number) =>
   sharp({ create: { width: 480, height: 640, channels: 3, background: { r: 246, g: 242, b: 232 } } })
@@ -100,6 +100,16 @@ export async function seedFinance(db: PrismaClient) {
   await custody.reviewSpends(acc, { txIds: [f1], decision: "APPROVE" });
 
   // ───────── client finance ─────────
+  const transferReceipt = async (k: number) =>
+    (
+      await uploadFile(acc, {
+        data: await receipt(k),
+        mime: "image/jpeg",
+        fileName: `receipt-${k}.jpg`,
+        kind: "RECEIPT",
+        clientMutationId: randomUUID(),
+      })
+    ).mediaId;
   const yearStart = `${today.slice(0, 4)}-01-01`;
   const day = (n: number) => {
     const d = addDays(today, -n);
@@ -119,6 +129,7 @@ export async function seedFinance(db: PrismaClient) {
       amount: m1.amount.toFixed(2),
       method: "BANK_TRANSFER",
       reference: "TRX-88213",
+      receiptAssetId: await transferReceipt(4),
       receivedAt: day(45),
       clientMutationId: randomUUID(),
     });
@@ -129,6 +140,7 @@ export async function seedFinance(db: PrismaClient) {
       amount: "60000",
       method: "INSTAPAY",
       reference: "IP-55120",
+      receiptAssetId: await transferReceipt(5),
       receivedAt: day(10),
       clientMutationId: randomUUID(),
     });
@@ -149,6 +161,7 @@ export async function seedFinance(db: PrismaClient) {
     projectId: flat.id,
     invoiceId: flatInv.invoiceId,
     suggestionId: sug?.id ?? null,
+    reason: "فاتورة الدفعة المقدمة متأخرة",
     message: "برجاء سداد الدفعة المقدمة عشان نكمل أعمال التأسيس",
     postCard: true,
   });

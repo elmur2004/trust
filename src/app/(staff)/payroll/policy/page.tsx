@@ -7,6 +7,9 @@ import { cairoDmy } from "@/lib/time";
 import { PolicyEditor } from "@/modules/payroll/components/policy-editor";
 import { DEFAULT_POLICY_RULES } from "@/modules/payroll/policy";
 import { policyVersions } from "@/modules/payroll/repo";
+import { titleFrom } from "@/lib/i18n/metadata";
+
+export const generateMetadata = titleFrom("titles", "payrollPolicy");
 
 export default async function PolicyPage() {
   const ctx = await requirePermission("payroll.view");

@@ -343,7 +343,7 @@ describe("attendance (real Postgres)", () => {
     });
     expect(a.morningStatusId).toBe(b.morningStatusId);
     expect((await status(svc.postMorningStatus(accountant, { projectId, status: "RUNNING" }))).status).toBe(403);
-    const r = await morningBoard();
+    const r = await morningBoard(cairoTimeToUtc(todayCairo(), "07:35"));
     expect(r.silent).toBeGreaterThanOrEqual(1); // project2 said nothing
     expect(
       await db.attendanceException.count({ where: { employeeId, kind: "SILENT_SITE", projectId: project2 } }),

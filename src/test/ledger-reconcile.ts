@@ -396,6 +396,65 @@ export async function reconcileLedgers(url: string): Promise<string[]> {
       `select m.id from "StockMovement" m join "ProjectCostEntry" e on e."sourceId"=m.id and e.source='STOCK' where m.status<>'POSTED'`,
     );
     check("no cost entry for a movement that is not posted", pend, (m) => m.id);
+    // ── supplier bills
+    const bl = await q(
+      `select l.*, i.total, i."voidedAt" bvoid, m."storeId", m."materialId", coalesce(m."totalCost",0) mcost, s."projectId" from "PurchaseInvoiceLine" l join "PurchaseInvoice" i on i.id=l."invoiceId" join "StockMovement" m on m.id=l."movementId" join "Store" s on s.id=m."storeId"`,
+    );
+    check(
+      "bill line: adjustment = amount − what the receipt cost after returns; void with its bill",
+      bl,
+      (l) =>
+        (ne(D(l.amount).minus(D(l.mcost)).plus(D(l.returnedCost)), l.adjustment) ||
+          ne(l.costBefore, l.mcost) ||
+          !!l.voidedAt !== !!l.bvoid) &&
+        `${l.id}: ${l.amount} − ${l.costBefore} (receipt ${l.mcost}, back ${l.returnedCost}) stored ${l.adjustment}`,
+    );
+    const byBill = sumBy(bl, "invoiceId", "amount");
+    check(
+      "bill: its lines never exceed its total",
+      bl,
+      (l) =>
+        D(byBill.get(l.invoiceId) ?? 0).gt(D(l.total)) && `${l.invoiceId}: ${byBill.get(l.invoiceId)} > ${l.total}`,
+    );
+    const be = await q(
+      `select l.id, l.adjustment, l."voidedAt", s."projectId", (select coalesce(sum(e.amount),0) from "ProjectCostEntry" e where e.source='PURCHASE_INVOICE' and e."sourceId"=l.id) total, (select count(*) from "ProjectCostEntry" e where e.source='PURCHASE_INVOICE' and e."sourceId"=l.id and e."projectId"<>s."projectId") elsewhere from "PurchaseInvoiceLine" l join "StockMovement" m on m.id=l."movementId" join "Store" s on s.id=m."storeId"`,
+    );
+    check(
+      "bill line: its site's cost carries the adjustment, nothing once void",
+      be,
+      (l) =>
+        (ne(l.total, l.voidedAt ? 0 : l.adjustment) || Number(l.elsewhere) > 0) &&
+        `${l.id}: adjustment ${l.adjustment} void ${!!l.voidedAt}, cost ${l.total}`,
+    );
+    // A reversal may be clamped (never below zero, zero when empty), so the exact sum holds where there is none.
+    const signs: Record<string, number> = {
+      RECEIPT: 1,
+      TRANSFER_IN: 1,
+      RETURN_FROM_WORKER: 1,
+      ADJUST_IN: 1,
+      ISSUE: -1,
+      RETURN_TO_SUPPLIER: -1,
+      TRANSFER_OUT: -1,
+      WRITE_OFF: -1,
+      ADJUST_OUT: -1,
+    };
+    const worth = new Map<string, Decimal>();
+    const add = (k: string, v: Decimal) => worth.set(k, (worth.get(k) ?? D(0)).plus(v));
+    const reversed = new Set<string>();
+    for (const m of mv) {
+      if (m.status !== "POSTED") continue;
+      if (m.type === "REVERSAL") reversed.add(m.storeId + "|" + m.materialId);
+      else add(m.storeId + "|" + m.materialId, D(m.totalCost).times(signs[m.type as string]!));
+    }
+    for (const l of bl) add(l.storeId + "|" + l.materialId, D(l.stockValueDelta).plus(D(l.voidValueDelta)));
+    check(
+      "stock value = Σ movements + Σ bill lines + Σ voids",
+      bal.filter((b) => !reversed.has(b.storeId + "|" + b.materialId)),
+      (b) => {
+        const e = worth.get(b.storeId + "|" + b.materialId) ?? D(0);
+        return ne(b.value, e) && `${b.storeId}/${b.materialId}: stored ${b.value}, expected ${e}`;
+      },
+    );
     // ── custody
     const tx = await q(`select * from "CustodyTransaction"`),
       acc = await q(`select * from "CustodyAccount"`);
@@ -444,7 +503,7 @@ export async function reconcileLedgers(url: string): Promise<string[]> {
       (p) => ne(p.s, p.voidedAt ? 0 : p.amount) && `${p.id}: ${p.amount} void ${!!p.voidedAt}, cost ${p.s}`,
     );
     const orphan = await q(
-      `select e.id, e.source from "ProjectCostEntry" e where (e.source='CUSTODY' and not exists (select 1 from "CustodyTransaction" t where t.id=e."sourceId")) or (e.source='LABOR' and not exists (select 1 from "ContractorPayment" t where t.id=e."sourceId"))`,
+      `select e.id, e.source from "ProjectCostEntry" e where (e.source='CUSTODY' and not exists (select 1 from "CustodyTransaction" t where t.id=e."sourceId")) or (e.source='LABOR' and not exists (select 1 from "ContractorPayment" t where t.id=e."sourceId")) or (e.source='PURCHASE_INVOICE' and not exists (select 1 from "PurchaseInvoiceLine" t where t.id=e."sourceId"))`,
     );
     check("cost entry points at a real source row", orphan, (e) => `${e.source} ${e.id}`);
   } finally {

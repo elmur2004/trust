@@ -1,4 +1,4 @@
-import { Images, Receipt } from "lucide-react";
+import { ChevronLeft, Images, Receipt } from "lucide-react";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { DateText } from "@/components/trust/date-text";
@@ -7,11 +7,15 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/skeleton";
 import { requirePortalCtx } from "@/lib/auth/session";
 import { dmy } from "@/lib/time";
+import { ClientDocuments } from "@/modules/portal/components/client-documents";
 import { portalHome } from "@/modules/portal/repo";
+import { titleFrom } from "@/lib/i18n/metadata";
+
+export const generateMetadata = titleFrom("titles", "portalProject");
 
 /**
  * Portal home, in the order a client asks: how far along is my place, does anyone need an answer from me, what do I
- * pay next, and what happened this week (client wording only).
+ * pay next, what happened this week (client wording only), and then the client's own documents.
  */
 export default async function PortalProjectHome({ params }: { params: Promise<{ projectId: string }> }) {
   const ctx = await requirePortalCtx();
@@ -21,11 +25,37 @@ export default async function PortalProjectHome({ params }: { params: Promise<{ 
   const tf = await getTranslations("portalGallery");
   const ts = await getTranslations("projectStatus");
   const base = `/portal/${projectId}`;
+  const a = h.awaiting;
+  const waiting = [
+    h.waitingChangeOrders && {
+      href: `${base}/estimate`,
+      text: t("changeOrdersWaiting", { n: h.waitingChangeOrders }),
+    },
+    a.estimates && { href: `${base}/estimate#sent`, text: t("waitingEstimate", { n: a.estimates }) },
+    a.invoices && { href: `${base}/invoices`, text: t("waitingInvoices", { n: a.invoices }) },
+    a.unread && { href: `${base}/chat`, text: t("waitingUnread", { n: a.unread }) },
+  ].filter((w) => !!w);
   return (
     <div className="space-y-4 md:space-y-6">
       <section className="rounded-card p-6 text-ink-950 bg-gold-gradient md:p-8">
         <p className="text-sm">{ts(h.project.status)}</p>
         <h1 className="mt-1 font-display text-2xl text-balance">{h.project.name}</h1>
+        {h.stage?.current || h.stage?.next ? (
+          <dl className="mt-3 flex flex-wrap gap-x-6 gap-y-1 text-sm">
+            {h.stage.current ? (
+              <div className="flex gap-1">
+                <dt>{t("stageCurrent")}:</dt>
+                <dd className="font-medium">{h.stage.current}</dd>
+              </div>
+            ) : null}
+            {h.stage.next ? (
+              <div className="flex gap-1">
+                <dt>{t("stageNext")}:</dt>
+                <dd className="font-medium">{h.stage.next}</dd>
+              </div>
+            ) : null}
+          </dl>
+        ) : null}
         {h.progress !== null ? (
           <div className="mt-6">
             <div className="flex items-baseline justify-between gap-3">
@@ -57,12 +87,22 @@ export default async function PortalProjectHome({ params }: { params: Promise<{ 
         )}
       </section>
 
-      {h.waitingChangeOrders ? (
-        <Card className="flex flex-wrap items-center justify-between gap-3 ring-1 ring-gold-400" role="status">
-          <p className="min-w-0 text-ink-900">{t("changeOrdersWaiting", { n: h.waitingChangeOrders })}</p>
-          <Button asChild>
-            <Link href={`${base}/estimate`}>{t("reviewChangeOrders")}</Link>
-          </Button>
+      {waiting.length ? (
+        <Card className="space-y-1 ring-1 ring-gold-400">
+          <h2 className="font-display text-lg text-ink-900">{t("waitingTitle")}</h2>
+          <ul className="divide-y divide-ink-100">
+            {waiting.map((w) => (
+              <li key={w.href}>
+                <Link
+                  href={w.href}
+                  className="flex min-h-11 items-center justify-between gap-3 py-2 text-ink-900 hover:underline focus-visible:outline-2 focus-visible:outline-gold-500"
+                >
+                  <span className="min-w-0">{w.text}</span>
+                  <ChevronLeft className="size-4 shrink-0 ltr:rotate-180" aria-hidden />
+                </Link>
+              </li>
+            ))}
+          </ul>
         </Card>
       ) : null}
 
@@ -95,6 +135,9 @@ export default async function PortalProjectHome({ params }: { params: Promise<{ 
                 <span className="min-w-0 text-ink-900">{h.nextMilestone.label}</span>
                 <MoneyText value={h.nextMilestone.amount} className="font-medium text-ink-900" />
               </div>
+              {h.nextMilestone.dueDate ? (
+                <p className="text-xs text-ink-500">{t("dueOn", { date: dmy(h.nextMilestone.dueDate) })}</p>
+              ) : null}
             </div>
           ) : null}
           <Button variant="secondary" className="mt-4 w-full" asChild>
@@ -164,6 +207,7 @@ export default async function PortalProjectHome({ params }: { params: Promise<{ 
           ) : null}
         </div>
       </div>
+      <ClientDocuments ctx={ctx} />
     </div>
   );
 }

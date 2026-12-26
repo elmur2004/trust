@@ -1,8 +1,9 @@
 "use client";
 import "leaflet/dist/leaflet.css";
 import L from "leaflet";
-import { useMemo } from "react";
-import { Circle, MapContainer, Marker, TileLayer, useMapEvents } from "react-leaflet";
+import { useEffect, useMemo } from "react";
+import { Circle, MapContainer, Marker, TileLayer, useMap, useMapEvents } from "react-leaflet";
+import { needsRecenter } from "../geofence";
 
 /** OSM map with a draggable pin and the geofence circle. Coordinates are decimal-degree strings (7 dp). */
 const pin = L.divIcon({
@@ -17,6 +18,16 @@ const fmt = (n: number) => n.toFixed(7);
 
 function Clicks({ onPick }: { onPick: (lat: string, lng: string) => void }) {
   useMapEvents({ click: (e) => onPick(fmt(e.latlng.lat), fmt(e.latlng.lng)) });
+  return null;
+}
+
+/** The map keeps its first centre by itself: follow a pin set by search, location or typing. */
+function Follow({ lat, lng }: { lat: number; lng: number }) {
+  const map = useMap();
+  useEffect(() => {
+    if (needsRecenter(map.getBounds().contains([lat, lng]), map.getZoom()))
+      map.setView([lat, lng], Math.max(map.getZoom(), 17));
+  }, [map, lat, lng]);
   return null;
 }
 
@@ -57,6 +68,7 @@ export default function GeofenceMap({
         />
         {has ? (
           <>
+            <Follow lat={center[0]} lng={center[1]} />
             <Marker
               position={center}
               icon={pin}

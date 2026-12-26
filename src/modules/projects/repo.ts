@@ -5,7 +5,7 @@ import { db } from "@/lib/db";
 import { Forbidden, NotFound } from "@/lib/errors";
 import { dateOnly } from "@/lib/time";
 import { toProjectListItem, type ProjectListItem } from "./dto";
-import { activationBlockers, nextStatuses, type ProjectStatus } from "./status";
+import { activationBlockers, canMove, nextStatuses, type ProjectStatus } from "./status";
 
 const listSelect = {
   id: true,
@@ -28,7 +28,8 @@ export async function listProjects(
   const rows = await db.project.findMany({
     where: {
       ...scopedProjectWhere(ctx),
-      ...(f.status ? { status: f.status } : {}),
+      // cancelled projects were made by mistake: listed only when asked for
+      status: f.status ?? { not: "CANCELLED" as const },
       ...(q
         ? {
             OR: [
@@ -62,6 +63,15 @@ export async function assertProjectAccess(ctx: Ctx, projectId: string): Promise<
 export async function countActiveProjects(ctx: Ctx): Promise<number> {
   assertCan(ctx, "project.view", LIST);
   return db.project.count({ where: { status: "ACTIVE", ...scopedProjectWhere(ctx) } });
+}
+
+/** Why it was cancelled: kept in the audit log. */
+async function cancelReasonOf(projectId: string) {
+  const log = await db.auditLog.findFirst({
+    where: { entityType: "Project", entityId: projectId, action: "project.cancel" },
+    select: { after: true },
+  });
+  return (log?.after as { reason?: string } | null)?.reason ?? null;
 }
 
 /** Staff project header + overview (portal has its own DTOs). */
@@ -108,7 +118,9 @@ export async function getProject(ctx: Ctx, projectId: string) {
     code: p.code,
     name: p.name,
     status: p.status as ProjectStatus,
-    nextStatuses: nextStatuses(p.status as ProjectStatus),
+    nextStatuses: nextStatuses(p.status as ProjectStatus).filter((s) => s !== "CANCELLED"),
+    canCancel: canMove(p.status as ProjectStatus, "CANCELLED"),
+    cancelReason: p.status === "CANCELLED" ? await cancelReasonOf(projectId) : null,
     activationBlockers: p.status === "PLANNED" ? activationBlockers({ lat: p.lat, lng: p.lng, siteEngineers }) : [],
     address: p.address,
     lat: p.lat?.toFixed(7) ?? null,
@@ -156,7 +168,11 @@ export type ProjectDto = Awaited<ReturnType<typeof getProject>>;
 export async function acceptedVersionOptions(ctx: Ctx) {
   assertCan(ctx, "project.manage");
   const rows = await db.estimateVersion.findMany({
-    where: { status: "ACCEPTED", projects: { none: {} }, estimate: { clientId: { not: null } } },
+    where: {
+      status: "ACCEPTED",
+      projects: { none: { status: { not: "CANCELLED" } } },
+      estimate: { clientId: { not: null } },
+    },
     orderBy: { acceptedAt: "desc" },
     take: 100,
     select: {
@@ -178,7 +194,7 @@ export async function acceptedVersionOptions(ctx: Ctx) {
 export async function projectOfVersion(ctx: Ctx, versionId: string): Promise<{ id: string; code: string } | null> {
   if (!can(ctx, "project.view", LIST)) return null;
   return db.project.findFirst({
-    where: { acceptedVersionId: versionId, ...scopedProjectWhere(ctx) },
+    where: { acceptedVersionId: versionId, status: { not: "CANCELLED" }, ...scopedProjectWhere(ctx) },
     select: { id: true, code: true },
   });
 }

@@ -67,6 +67,40 @@ export interface FlagInput {
   attendanceFlagged: boolean;
 }
 
+export type ChecklistItem = { text: string; done: boolean };
+
+/** A task's or template's JSON checklist as typed rows (anything malformed reads as no line). */
+export function readChecklist(json: unknown): ChecklistItem[] {
+  if (!Array.isArray(json)) return [];
+  return json.flatMap((x) => {
+    const i = x as { text?: unknown; done?: unknown } | null;
+    return i && typeof i.text === "string" ? [{ text: i.text, done: i.done === true }] : [];
+  });
+}
+
+/** The manager's new lines over the old ones: a line with the same words keeps its tick. */
+export function mergeChecklist(old: readonly ChecklistItem[], texts: readonly string[]): ChecklistItem[] {
+  const left = [...old];
+  return texts.map((text) => {
+    const k = left.findIndex((x) => x.text === text);
+    return { text, done: k >= 0 ? left.splice(k, 1)[0]!.done : false };
+  });
+}
+
+/** The first day from `from` on which a template produces a task, or null (ended, or nothing within a year). */
+export function nextOccurrence(
+  t: { recurrence: string; startsOn: string; endsOn: string | null },
+  from: string,
+): string | null {
+  const d = new Date(`${from > t.startsOn ? from : t.startsOn}T00:00:00.000Z`);
+  for (let k = 0; k < 370; k++, d.setUTCDate(d.getUTCDate() + 1)) {
+    const ymd = d.toISOString().slice(0, 10);
+    if (t.endsOn && ymd > t.endsOn) return null;
+    if (occursOn(t, ymd)) return ymd;
+  }
+  return null;
+}
+
 const SLACK_MS = 30 * 60_000;
 
 /** Why a report needs a look before the nightly bulk-accept (phase 6 Q7). Ordered, unique. */
@@ -104,3 +138,6 @@ export function reportFlags(i: FlagInput): ReportFlag[] {
   if (i.tasks.some((t) => t.addedBySelf)) out.add("SELF_ADDED_TASK");
   return REPORT_FLAGS.filter((f) => out.has(f));
 }
+
+/** Only a running or planned site takes new or changed tasks; cancelling and stopping a template stay open. */
+export const takesTasks = (projectStatus: string) => projectStatus === "ACTIVE" || projectStatus === "PLANNED";

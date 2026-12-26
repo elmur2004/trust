@@ -72,3 +72,20 @@ describe("catalog import — parse", () => {
     expect(rows.map((r) => r.v.mode)).toEqual(["FIXED", null]);
   });
 });
+
+describe("pricing mode cell", () => {
+  const modes = async (words: string[]) => {
+    const sheet = await readSheet(
+      await workbook([["البند", "القسم", "الوحدة", "طريقة التسعير"], ...words.map((w) => ["ب", "ق", "م²", w])]),
+    );
+    return mapRows("items", sheet, autoMap("items", sheet.headers));
+  };
+
+  it("accepts the app's labels in both languages and refuses other words", async () => {
+    const ok = await modes(["سعر مقطوع", "Fixed price", "مقطوع", "fixed"]);
+    expect(ok.rows.map((r) => r.v.mode)).toEqual(["FIXED", "FIXED", "FIXED", "FIXED"]);
+    const bom = await modes(["خامات + مصنعية", "Materials + labour", "materials+labor"]);
+    expect(bom.rows.map((r) => r.v.mode)).toEqual(["BOM_PLUS_LABOR", "BOM_PLUS_LABOR", "BOM_PLUS_LABOR"]);
+    expect((await modes(["سعر ثابت"])).errors).toEqual([{ row: 2, column: "mode", code: "IMPORT_BAD_VALUE" }]);
+  });
+});

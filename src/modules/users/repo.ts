@@ -1,15 +1,19 @@
 import "server-only";
+import { idsMatching } from "@/lib/arabic-search";
 import { assertCan, can, isRole, type Ctx } from "@/lib/auth/permissions";
 import { db } from "@/lib/db";
 import { Forbidden } from "@/lib/errors";
 import { toUserRow, type UserRow } from "./dto";
 
 /** Users list for the settings screen. ACCOUNTANT only sees client accounts (they only manage those). */
-export async function listUsers(ctx: Ctx): Promise<UserRow[]> {
+export async function listUsers(ctx: Ctx, f: { q?: string } = {}): Promise<UserRow[]> {
   if (!can(ctx, "user.manageStaff") && !can(ctx, "user.manageClientAccounts")) throw Forbidden();
   const onlyClients = !can(ctx, "user.manageStaff");
   const rows = await db.user.findMany({
-    where: onlyClients ? { role: "CLIENT" } : {},
+    where: {
+      ...(onlyClients ? { role: "CLIENT" } : {}),
+      ...(f.q?.trim() ? { id: { in: await idsMatching("user", f.q) } } : {}),
+    },
     orderBy: [{ banned: "asc" }, { createdAt: "asc" }],
     select: {
       id: true,
@@ -26,14 +30,17 @@ export async function listUsers(ctx: Ctx): Promise<UserRow[]> {
   return rows.filter((r) => isRole(r.role)).map(toUserRow);
 }
 
-/** Clients that do not have a portal account yet (for the "new client account" form). */
-export async function listLinkableClients(ctx: Ctx): Promise<{ id: string; name: string; code: string }[]> {
+/** Clients that do not have a portal account yet, by name (any spelling), code or phone. */
+export async function searchLinkableClients(
+  ctx: Ctx,
+  q: string,
+): Promise<{ id: string; name: string; code: string }[]> {
   assertCan(ctx, "user.manageClientAccounts");
   return db.client.findMany({
-    where: { portalUserId: null },
+    where: { portalUserId: null, ...(q.trim() ? { id: { in: await idsMatching("Client", q) } } : {}) },
     orderBy: { name: "asc" },
     select: { id: true, name: true, code: true },
-    take: 200,
+    take: 20,
   });
 }
 

@@ -1,38 +1,38 @@
 /** CRM reads (staff only: client.view [O, M, A]). */
 import "server-only";
 import type { ClientStage, Prisma } from "@/generated/prisma/client";
-import { normalizeArabic } from "@/lib/arabic";
-import { assertCan, type Ctx } from "@/lib/auth/permissions";
+import { idsMatching } from "@/lib/arabic-search";
+import { assertCan, can, type Ctx } from "@/lib/auth/permissions";
 import { toLatinDigits } from "@/lib/digits";
 import { db } from "@/lib/db";
-import { BUSINESS_TZ, dateOnly } from "@/lib/time";
+import { D, round2, sum } from "@/lib/money";
+import { addDays, BUSINESS_TZ, cairoTimeToUtc, dateOnly, todayCairo, workDateOf } from "@/lib/time";
+import { prepStatusIn } from "@/modules/estimates/prep";
+import { displayStatus } from "@/modules/quotations/status";
+import { listPayments } from "@/modules/finance/repo";
 import type { ClientFilter } from "./schema";
-import { PIPELINE, STAGES, type Stage } from "./stage";
+import { PIPELINE, projectStageOf, STAGES, type Stage } from "./stage";
+import { visitNotes } from "./visit-text";
 
 const viewer = (ctx: Ctx) => assertCan(ctx, "client.view");
 export const PAGE_SIZE = 40;
 
-function clientWhere(
+async function clientWhere(
   f: Pick<ClientFilter, "q" | "stage" | "ownerUserId" | "source" | "overdue">,
-): Prisma.ClientWhereInput {
-  const words = f.q ? normalizeArabic(f.q).split(" ").filter(Boolean) : [];
+): Promise<Prisma.ClientWhereInput> {
+  // every word must be in the name, the code or a phone, however the Arabic letters or digits are typed
+  const words = f.q?.split(/\s+/).filter(Boolean).slice(0, 8) ?? [];
+  const search = await Promise.all(
+    words.map(async (w) => ({
+      OR: [{ id: { in: await idsMatching("Client", w) } }, { phone2: { contains: toLatinDigits(w) } }],
+    })),
+  );
   return {
     ...(f.stage ? { stage: f.stage } : {}),
     ...(f.ownerUserId ? { ownerUserId: f.ownerUserId } : {}),
     ...(f.source ? { source: f.source } : {}),
     ...(f.overdue ? { nextActionAt: { lt: new Date() } } : {}),
-    ...(words.length
-      ? {
-          AND: words.map((w) => ({
-            OR: [
-              { name: { contains: w } },
-              { code: { contains: w.toUpperCase() } },
-              { phone: { contains: toLatinDigits(w) } },
-              { phone2: { contains: toLatinDigits(w) } },
-            ],
-          })),
-        }
-      : {}),
+    ...(search.length ? { AND: search } : {}),
   };
 }
 
@@ -47,6 +47,8 @@ const cardSelect = {
   nextActionAt: true,
   updatedAt: true,
   lostReasonCode: true,
+  lostReason: true,
+  projects: { select: { status: true } },
   owner: { select: { id: true, name: true } },
   region: { select: { nameAr: true } },
 } satisfies Prisma.ClientSelect;
@@ -63,9 +65,49 @@ export type ClientCard = {
   overdue: boolean;
   updatedAt: string;
   lostReasonCode: string | null;
+  lostReason: string | null;
+  /** Where the client's projects put them (a LOST put by mistake goes back there). */
+  projectStage: Stage | null;
   ownerName: string | null;
   regionName: string | null;
 };
+
+const visitSelect = {
+  id: true,
+  scheduledAt: true,
+  status: true,
+  isPaid: true,
+  address: true,
+  lat: true,
+  lng: true,
+  outcome: true,
+  cancelReason: true,
+  quotationId: true,
+  engineerId: true,
+  engineer: { select: { name: true } },
+  media: {
+    where: { kind: "PHOTO", visibility: { not: "HIDDEN" }, purgedAt: null },
+    orderBy: { createdAt: "asc" },
+    select: { id: true },
+  },
+} satisfies Prisma.SiteVisitSelect;
+
+const toVisit = (v: Prisma.SiteVisitGetPayload<{ select: typeof visitSelect }>, notes: Map<string, string>) => ({
+  id: v.id,
+  scheduledAt: v.scheduledAt.toISOString(),
+  status: v.status,
+  isPaid: v.isPaid,
+  address: v.address,
+  lat: v.lat?.toFixed(7) ?? null,
+  lng: v.lng?.toFixed(7) ?? null,
+  notes: notes.get(v.id) || null,
+  outcome: v.outcome,
+  cancelReason: v.cancelReason,
+  quotationId: v.quotationId,
+  engineerId: v.engineerId,
+  engineerName: v.engineer?.name ?? null,
+  photos: v.media.map((m) => m.id),
+});
 
 const toCard = (c: Prisma.ClientGetPayload<{ select: typeof cardSelect }>): ClientCard => ({
   id: c.id,
@@ -79,6 +121,8 @@ const toCard = (c: Prisma.ClientGetPayload<{ select: typeof cardSelect }>): Clie
   overdue: !!c.nextActionAt && c.nextActionAt.getTime() < Date.now(),
   updatedAt: c.updatedAt.toISOString(),
   lostReasonCode: c.lostReasonCode,
+  lostReason: c.lostReason,
+  projectStage: projectStageOf(c.projects.map((p) => p.status)),
   ownerName: c.owner?.name ?? null,
   regionName: c.region?.nameAr ?? null,
 });
@@ -86,7 +130,7 @@ const toCard = (c: Prisma.ClientGetPayload<{ select: typeof cardSelect }>): Clie
 /** Kanban: every stage column (up to 60 cards each, newest activity first) with its total count. */
 export async function pipelineBoard(ctx: Ctx, f: ClientFilter) {
   viewer(ctx);
-  const where = clientWhere({ ...f, stage: undefined });
+  const where = await clientWhere({ ...f, stage: undefined });
   const counts = await db.client.groupBy({ by: ["stage"], where, _count: { _all: true } });
   const cols = await Promise.all(
     STAGES.map(async (stage) => ({
@@ -107,7 +151,7 @@ export async function pipelineBoard(ctx: Ctx, f: ClientFilter) {
 
 export async function listClients(ctx: Ctx, f: ClientFilter) {
   viewer(ctx);
-  const where = clientWhere(f);
+  const where = await clientWhere(f);
   const [total, rows] = await Promise.all([
     db.client.count({ where }),
     db.client.findMany({
@@ -128,11 +172,20 @@ export async function getClientProfile(ctx: Ctx, id: string) {
     include: {
       owner: { select: { id: true, name: true } },
       region: { select: { id: true, nameAr: true } },
+      portalUser: { select: { username: true, createdAt: true, banned: true } },
       activities: { orderBy: { at: "desc" }, take: 150 },
-      visits: { orderBy: { scheduledAt: "desc" }, include: { engineer: { select: { name: true } } } },
+      visits: { orderBy: { scheduledAt: "desc" }, select: visitSelect },
       quotations: {
         orderBy: { createdAt: "desc" },
-        select: { id: true, number: true, status: true, total: true, createdAt: true, sentAt: true },
+        select: {
+          id: true,
+          number: true,
+          status: true,
+          total: true,
+          createdAt: true,
+          sentAt: true,
+          invoices: { select: { status: true } },
+        },
       },
       estimates: {
         where: { kind: "ESTIMATE" },
@@ -152,19 +205,64 @@ export async function getClientProfile(ctx: Ctx, id: string) {
         orderBy: { createdAt: "desc" },
         select: { id: true, number: true, status: true, total: true, paidAmount: true, dueDate: true },
       },
-      projects: { select: { id: true, code: true, name: true, status: true } },
+      projects: {
+        orderBy: { createdAt: "desc" },
+        select: { id: true, code: true, name: true, status: true, startDate: true },
+      },
     },
   });
   if (!c) return null;
+  const money = can(ctx, "finance.view");
+  const [notes, files, prep, payments] = await Promise.all([
+    visitNotes(db, c.id),
+    db.mediaAsset.findMany({
+      // a payment receipt is finance's paper, not one of the card's files
+      where: {
+        clientId: c.id,
+        visibility: { not: "HIDDEN" },
+        purgedAt: null,
+        ...(money ? {} : { kind: { not: "RECEIPT" } }),
+      },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, kind: true, fileName: true, mime: true, createdAt: true, uploadedById: true },
+    }),
+    prepStatusIn(db, ctx, c.id),
+    money ? listPayments(ctx, { clientId: c.id }) : Promise.resolve(null),
+  ]);
+  const actorIds = [...c.activities.map((a) => a.actorId), ...files.map((f) => f.uploadedById)];
   const actors = new Map(
     (
       await db.user.findMany({
-        where: { id: { in: c.activities.map((a) => a.actorId).filter((x): x is string => !!x) } },
+        where: { id: { in: actorIds.filter((x): x is string => !!x) } },
         select: { id: true, name: true },
       })
     ).map((u) => [u.id, u.name]),
   );
+  const live = c.invoices.filter((i) => i.status !== "DRAFT" && i.status !== "VOID");
+  const invoiced = round2(sum(live.map((i) => i.total.toString())));
+  const paid = round2(sum(live.map((i) => i.paidAmount.toString())));
   return {
+    prepPaid: prep.state === "PAID",
+    projectStage: projectStageOf(c.projects.map((p) => p.status)),
+    portal: c.portalUser
+      ? {
+          username: c.portalUser.username,
+          since: c.portalUser.createdAt.toISOString(),
+          active: !c.portalUser.banned,
+        }
+      : null,
+    files: files.map((f) => ({
+      id: f.id,
+      name: f.fileName,
+      image: f.mime.startsWith("image/"),
+      receipt: f.kind === "RECEIPT",
+      at: f.createdAt.toISOString(),
+      byName: actors.get(f.uploadedById) ?? null,
+    })),
+    payments,
+    totals: money
+      ? { invoiced: invoiced.toFixed(2), paid: paid.toFixed(2), open: round2(D(invoiced).minus(paid)).toFixed(2) }
+      : null,
     client: {
       id: c.id,
       code: c.code,
@@ -184,7 +282,6 @@ export async function getClientProfile(ctx: Ctx, id: string) {
       updatedAt: c.updatedAt.toISOString(),
       owner: c.owner,
       region: c.region,
-      hasPortal: !!c.portalUserId,
     },
     timeline: c.activities.map((a) => ({
       id: a.id,
@@ -194,19 +291,10 @@ export async function getClientProfile(ctx: Ctx, id: string) {
       at: a.at.toISOString(),
       actorName: a.actorId ? (actors.get(a.actorId) ?? null) : null,
     })),
-    visits: c.visits.map((v) => ({
-      id: v.id,
-      scheduledAt: v.scheduledAt.toISOString(),
-      status: v.status,
-      isPaid: v.isPaid,
-      address: v.address,
-      outcome: v.outcome,
-      cancelReason: v.cancelReason,
-      engineerName: v.engineer?.name ?? null,
-      quotationId: v.quotationId,
-    })),
-    quotations: c.quotations.map((q) => ({
+    visits: c.visits.map((v) => toVisit(v, notes)),
+    quotations: c.quotations.map(({ invoices, ...q }) => ({
       ...q,
+      status: displayStatus(q.status, invoices),
       total: q.total.toFixed(2),
       createdAt: q.createdAt.toISOString(),
       sentAt: q.sentAt?.toISOString() ?? null,
@@ -225,36 +313,101 @@ export async function getClientProfile(ctx: Ctx, id: string) {
       paidAmount: i.paidAmount.toFixed(2),
       dueDate: i.dueDate ? dateOnly(i.dueDate) : null,
     })),
-    projects: c.projects,
+    projects: c.projects.map((p) => ({ ...p, startDate: p.startDate ? dateOnly(p.startDate) : null })),
   };
 }
 export type ClientProfile = NonNullable<Awaited<ReturnType<typeof getClientProfile>>>;
 
-export async function listVisits(ctx: Ctx, opts: { pastDays: number; futureDays: number; engineerId?: string }) {
+const withClient = { ...visitSelect, client: { select: { id: true, name: true, code: true, phone: true } } };
+
+/**
+ * The office's week (Saturday to Friday, Cairo): the visits of the week of `week` (or of the visit a link names), and
+ * every visit still open whose day has passed, however old.
+ */
+export async function visitsWeek(ctx: Ctx, opts: { week?: string; engineerId?: string; visitId?: string }) {
   viewer(ctx);
-  const now = Date.now();
+  const today = todayCairo();
+  const named = opts.visitId
+    ? await db.siteVisit.findUnique({ where: { id: opts.visitId }, select: { scheduledAt: true } })
+    : null;
+  const day = opts.week ?? (named ? workDateOf(named.scheduledAt) : today);
+  const start = addDays(day, -((new Date(`${day}T00:00:00Z`).getUTCDay() + 1) % 7));
+  const who = opts.engineerId ? { engineerId: opts.engineerId } : {};
+  const [week, overdue] = await Promise.all([
+    db.siteVisit.findMany({
+      where: {
+        ...who,
+        scheduledAt: { gte: cairoTimeToUtc(start, "00:00"), lt: cairoTimeToUtc(addDays(start, 7), "00:00") },
+      },
+      orderBy: { scheduledAt: "asc" },
+      select: withClient,
+    }),
+    db.siteVisit.findMany({
+      where: { ...who, status: "SCHEDULED", scheduledAt: { lt: cairoTimeToUtc(today, "00:00") } },
+      orderBy: { scheduledAt: "asc" },
+      take: 200,
+      select: withClient,
+    }),
+  ]);
+  const rows = [...week, ...overdue];
+  const notes = await visitNotes(db, [...new Set(rows.map((v) => v.client.id))]);
+  const dto = (v: (typeof rows)[number]) => ({ ...toVisit(v, notes), client: v.client });
+  const late = new Set(overdue.map((v) => v.id));
+  return {
+    start,
+    visits: week.filter((v) => !late.has(v.id)).map(dto),
+    overdue: overdue.map(dto),
+  };
+}
+export type OfficeVisit = Awaited<ReturnType<typeof visitsWeek>>["visits"][number];
+
+/**
+ * The visits on me (engineer, designer): every open one and those of the last 30 days. Of the client only the name and
+ * the mobile: nothing else of their card reaches the phone.
+ */
+export async function myVisits(ctx: Ctx) {
+  assertCan(ctx, "visit.viewOwn", { list: true });
   const rows = await db.siteVisit.findMany({
     where: {
-      scheduledAt: { gte: new Date(now - opts.pastDays * 86400_000), lt: new Date(now + opts.futureDays * 86400_000) },
-      ...(opts.engineerId ? { engineerId: opts.engineerId } : {}),
+      engineerId: ctx.userId,
+      OR: [{ status: "SCHEDULED" }, { scheduledAt: { gte: new Date(Date.now() - 30 * 86400_000) } }],
     },
     orderBy: { scheduledAt: "asc" },
-    include: {
-      client: { select: { id: true, name: true, code: true, phone: true } },
-      engineer: { select: { name: true } },
+    take: 300,
+    select: { ...visitSelect, client: { select: { id: true, name: true, phone: true } } },
+  });
+  const notes = await visitNotes(db, [...new Set(rows.map((v) => v.client.id))]);
+  return rows.map((v) => {
+    const x = toVisit(v, notes);
+    return {
+      id: x.id,
+      scheduledAt: x.scheduledAt,
+      status: x.status,
+      clientName: v.client.name,
+      phone: v.client.phone,
+      address: x.address,
+      lat: x.lat,
+      lng: x.lng,
+      notes: x.notes,
+      outcome: x.outcome,
+      cancelReason: x.cancelReason,
+      photos: x.photos,
+    };
+  });
+}
+export type MyVisit = Awaited<ReturnType<typeof myVisits>>[number];
+
+/** How many open visits I have today (the card on "Today"). */
+export async function myVisitsToday(ctx: Ctx) {
+  assertCan(ctx, "visit.viewOwn", { list: true });
+  const today = todayCairo();
+  return db.siteVisit.count({
+    where: {
+      engineerId: ctx.userId,
+      status: "SCHEDULED",
+      scheduledAt: { gte: cairoTimeToUtc(today, "00:00"), lt: cairoTimeToUtc(addDays(today, 1), "00:00") },
     },
   });
-  return rows.map((v) => ({
-    id: v.id,
-    scheduledAt: v.scheduledAt.toISOString(),
-    status: v.status,
-    isPaid: v.isPaid,
-    address: v.address,
-    outcome: v.outcome,
-    engineerName: v.engineer?.name ?? null,
-    quotationId: v.quotationId,
-    client: v.client,
-  }));
 }
 
 /** People who can own a client or go on a visit (office + engineers). */

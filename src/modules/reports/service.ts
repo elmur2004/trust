@@ -9,12 +9,17 @@ import { db, type Tx } from "@/lib/db";
 import { Conflict, Forbidden, NotFound, Validation } from "@/lib/errors";
 import { addDays, asDbDate, cairoTimeToUtc, dmy, todayCairo, workDateOf } from "@/lib/time";
 import { notifyUsers } from "@/modules/notifications/service";
+import { notify } from "@/modules/tasks/notify";
 import { getSettings } from "@/modules/settings/service";
 import { computeFlags, lockReportKey } from "./core";
 import { bulkAcceptInput, reportInput, reviewInput } from "@/modules/tasks/schema";
 import { PAYROLL_FROZEN } from "@/modules/payroll/frozen";
 
 const day = (d: Date) => d.toISOString().slice(0, 10);
+
+/** The engineer's own screen for one day at one site. */
+const fieldReportUrl = (projectId: string, workDate: string) =>
+  `/field/report?projectId=${projectId}&workDate=${workDate}`;
 
 /**
  * Submit (or edit before review) the day's report for one site. A MISSING report can still be written within
@@ -59,7 +64,9 @@ export async function submitReport(ctx: Ctx, raw: unknown) {
     if (existing && (existing.status === "ACCEPTED" || existing.status === "REJECTED"))
       throw Conflict("REPORT_REVIEWED", "التقرير اتراجع خلاص");
     const status = i.incomplete ? ("INCOMPLETE" as const) : ("SUBMITTED" as const);
-    const isLate = existing?.status === "MISSING" || workDate < today || !!existing?.isLate;
+    // a first sending is judged now; editing a written report never changes whether it was on time
+    const isLate =
+      existing && existing.status !== "MISSING" ? existing.isLate : existing?.status === "MISSING" || workDate < today;
     const sessionTaken = await tx.dailyReport.findUnique({ where: { sessionId: session.id }, select: { id: true } });
     const data = {
       status,
@@ -122,6 +129,26 @@ export async function submitReport(ctx: Ctx, raw: unknown) {
     }
     const flags = await computeFlags(tx, report.id);
     await tx.dailyReport.update({ where: { id: report.id }, data: { flags } });
+    // the manager hears a report arrive once, not on every edit of it
+    if (!existing || existing.status === "MISSING") {
+      const managers = await tx.user.findMany({
+        where: { role: "MANAGER", banned: false, id: { not: ctx.userId } },
+        select: { id: true },
+      });
+      const who = await tx.user.findUniqueOrThrow({ where: { id: ctx.userId }, select: { name: true } });
+      const site = await tx.project.findUniqueOrThrow({ where: { id: i.projectId }, select: { name: true } });
+      await notify(
+        tx,
+        managers.map((u) => u.id),
+        {
+          type: "report.submitted",
+          title: status === "INCOMPLETE" ? "تقرير ناقص وصل" : "تقرير جديد وصل",
+          body: `${who.name} · ${site.name} · ${dmy(workDate)}`,
+          url: `/reports/${report.id}`,
+        },
+        { push: false },
+      );
+    }
     await audit(tx, {
       actorId: ctx.userId,
       action: "report.submit",
@@ -198,12 +225,23 @@ async function reviewInTx(
         })),
         skipDuplicates: true,
       });
+    await notify(
+      tx,
+      [head.authorId],
+      {
+        type: "report.accepted",
+        title: "تقريرك اتقبل",
+        body: `تقرير يوم ${dmy(day(head.workDate))}`,
+        url: fieldReportUrl(head.projectId, day(head.workDate)),
+      },
+      { push: false },
+    );
   } else {
     await notifyUsers(tx, [head.authorId], {
       type: "report.rejected",
       title: "التقرير اترفض",
       body: i.comment ?? "",
-      url: "/field/report",
+      url: fieldReportUrl(head.projectId, day(head.workDate)),
     });
   }
   await audit(tx, {
@@ -293,7 +331,7 @@ export async function markMissing(now = new Date()) {
             type: "report.missing",
             title: "تقرير ناقص",
             body: `مفيش تقرير يوم ${dmy(day(s.workDate))}`,
-            url: "/field/report",
+            url: fieldReportUrl(s.projectId, day(s.workDate)),
           });
         return n.count;
       })

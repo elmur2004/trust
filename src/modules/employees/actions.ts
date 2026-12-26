@@ -23,3 +23,8 @@ export const addSalaryAction = defineAction(any, async (ctx, i) => {
   refresh();
   return r;
 });
+export const voidSalaryAction = defineAction(any, async (ctx, i) => {
+  const r = await svc.voidSalary(ctx, i);
+  refresh();
+  return r;
+});

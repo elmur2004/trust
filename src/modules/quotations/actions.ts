@@ -64,14 +64,18 @@ export const deleteQuotationLineAction = defineAction(lineIdInput.extend({ quota
   return getQuotation(ctx, i.quotationId);
 });
 
-export const sendQuotationAction = defineAction(
-  quotationIdInput.extend({ replacesId: zId.nullish() }),
-  async (ctx, i) => {
-    await svc.sendQuotation(ctx, i.quotationId, { replacesId: i.replacesId });
-    refresh(i.quotationId);
-    return getQuotation(ctx, i.quotationId);
-  },
-);
+export const sendQuotationAction = defineAction(quotationIdInput, async (ctx, i) => {
+  await svc.sendQuotation(ctx, i.quotationId);
+  refresh();
+  revalidatePath("/quotations/[id]", "page"); // the original it replaced changed too
+  return getQuotation(ctx, i.quotationId);
+});
+
+export const discardQuotationAction = defineAction(quotationIdInput, async (ctx, i) => {
+  await svc.discardQuotation(ctx, i.quotationId);
+  refresh(i.quotationId);
+  return getQuotation(ctx, i.quotationId);
+});
 
 export const quotationDecisionAction = defineAction(decisionInput, async (ctx, i) => {
   const r = await svc.recordQuotationDecision(ctx, i);

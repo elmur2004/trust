@@ -1,10 +1,11 @@
 "use client";
-import { Check, Copy, Plus, Send, Trash2, X } from "lucide-react";
+import { Ban, Check, Copy, Plus, Send, Trash2, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
+import { useConfirm } from "@/components/trust/confirm";
 import { HeroKpiCard } from "@/components/trust/kpi-card";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText, QtyText } from "@/components/trust/money-text";
@@ -19,9 +20,11 @@ import type { ActionResult } from "@/lib/actions/define-action";
 import { useErrorText } from "@/lib/actions/use-action";
 import { normalizeNumberInput } from "@/lib/digits";
 import { dmy } from "@/lib/time";
+import { ReinvoiceButton } from "@/modules/finance/components/reinvoice";
 import {
   addQuotationLineAction,
   deleteQuotationLineAction,
+  discardQuotationAction,
   duplicateQuotationAction,
   quotationDecisionAction,
   sendQuotationAction,
@@ -36,13 +39,14 @@ type Svc = { id: string; nameAr: string; defaultPrice: string; isFree: boolean; 
 export function QuotationEditor({
   initial,
   services,
-  replacesId,
   canInvoice,
+  canManageFinance,
 }: {
   initial: QuotationDto;
   services: Svc[];
-  replacesId: string | null;
   canInvoice: boolean;
+  /** finance.manage: a voided invoice can be made again. */
+  canManageFinance: boolean;
 }) {
   const t = useTranslations("quotations");
   const tc = useTranslations("common");
@@ -57,6 +61,65 @@ export function QuotationEditor({
   const [busy, setBusy] = useState(false);
   const [dlg, setDlg] = useState<"decision" | null>(null);
   const draft = q.status === "DRAFT";
+  const [ask, confirmDialog] = useConfirm();
+  const original = q.versionOf;
+  // what happened to the original since this draft was made (nothing, while it is still only sent)
+  const originalNote =
+    !draft || !original || original.status === "SENT"
+      ? null
+      : original.replacedBy
+        ? t("originalReplaced", { number: original.replacedBy.number })
+        : original.status === "ACCEPTED" || original.status === "INVOICED"
+          ? t("originalAccepted")
+          : original.status === "EXPIRED"
+            ? t("originalExpired")
+            : t("originalRejected");
+
+  // what is typed and not saved yet: a field saves when left, and sending saves whatever is still unsaved
+  const [typed, setTyped] = useState<Record<string, string>>({});
+  const saved = headerValues(q);
+  const [header, setHeader] = useState(saved);
+  const [headerSeen, setHeaderSeen] = useState(saved);
+  if (JSON.stringify(headerSeen) !== JSON.stringify(saved)) {
+    setHeaderSeen(saved);
+    setHeader(saved);
+  }
+  const addForm = useRef<HTMLFormElement>(null);
+
+  /** The new value of a line field, when what is typed differs from what is saved. */
+  const pendingLine = (l: QuotationDto["lines"][number], field: "qty" | "unitPrice") => {
+    const v = normalizeNumberInput(typed[`${l.id}.${field}`] ?? "");
+    return v && v !== l[field] ? v : null;
+  };
+  const saveLine = (lineId: string, field: "qty" | "unitPrice", value: string) =>
+    updateQuotationLineAction({ lineId, quotationId: q.id, [field]: value });
+  const saveHeader = (expectedRevision: number) =>
+    updateQuotationHeaderAction({
+      quotationId: q.id,
+      expectedRevision,
+      discount: normalizeNumberInput(header.discount) || "0",
+      discountReason: header.discountReason,
+      validUntil: header.validUntil,
+      terms: header.terms,
+    });
+
+  /** Sending freezes what is on the screen: save it all first, and send nothing if a save is refused. */
+  const saveThenSend = async () => {
+    let revision = q.editRevision;
+    for (const l of q.lines)
+      for (const field of ["qty", "unitPrice"] as const) {
+        const value = pendingLine(l, field);
+        if (!value) continue;
+        const r = await saveLine(l.id, field, value);
+        if (!r.ok) return r;
+        revision = r.data?.editRevision ?? revision;
+      }
+    if (JSON.stringify(header) !== JSON.stringify(saved)) {
+      const r = await saveHeader(revision);
+      if (!r.ok) return r;
+    }
+    return sendQuotationAction({ quotationId: q.id });
+  };
 
   const mutate = async <R,>(fn: () => Promise<ActionResult<R>>, onOk?: (r: R) => void) => {
     setBusy(true);
@@ -76,6 +139,38 @@ export function QuotationEditor({
     }
   };
 
+  const forget = (key: string) => setTyped((m) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== key)));
+
+  const send = async () => {
+    // the client may already hold a live offer: sending this one as well has to be meant
+    const second = !!original?.replacedBy || original?.status === "ACCEPTED" || original?.status === "INVOICED";
+    if (
+      second &&
+      !(await ask({ title: t("sendSeparate.title"), body: originalNote!, action: t("sendSeparate.action") }))
+    )
+      return;
+    // a line typed in the add row is not part of the quotation yet
+    const adding = addForm.current ? new FormData(addForm.current) : null;
+    if (adding && (String(adding.get("desc") ?? "").trim() || String(adding.get("price") ?? "").trim())) {
+      toast.error(t("addPending"));
+      return;
+    }
+    await mutate(saveThenSend, () => toast.success(t("sent")));
+  };
+  const discard = async () => {
+    const ok = await ask({
+      title: t("discardTitle", { number: q.number }),
+      body: t("discardBody"),
+      action: t("discard"),
+      danger: true,
+    });
+    if (ok)
+      await mutate(
+        () => discardQuotationAction({ quotationId: q.id }),
+        () => toast.success(t("discarded")),
+      );
+  };
+
   return (
     <>
       <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
@@ -89,7 +184,7 @@ export function QuotationEditor({
             <bdi dir="ltr">{q.number}</bdi>
           </h1>
           <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-ink-500">
-            <QuotationStatusChip status={q.status} />
+            <QuotationStatusChip status={q.displayStatus} />
             <Link href={`/clients/${q.client.id}`} className="tap-area hover:underline">
               {q.client.name}
             </Link>
@@ -100,40 +195,55 @@ export function QuotationEditor({
               </Link>
             ) : null}
           </div>
-          {replacesId && draft ? <p className="mt-2 text-sm text-warning-700">{t("willReplace")}</p> : null}
+          {original ? (
+            <p className="mt-2 text-sm text-ink-500">
+              <Link href={`/quotations/${original.id}`} className="tap-area underline">
+                {t("versionOf", { number: original.number })}
+              </Link>
+            </p>
+          ) : null}
+          {draft && original?.status === "SENT" ? (
+            <p className="mt-1 text-sm text-warning-700">{t("willReplace")}</p>
+          ) : null}
+          {originalNote ? (
+            <p role="status" className="mt-1 text-sm text-warning-700">
+              {originalNote}
+            </p>
+          ) : null}
           {q.rejectReason ? <p className="mt-2 text-sm text-danger-600">{q.rejectReason}</p> : null}
         </div>
         <div className="flex flex-wrap gap-2">
           <PdfButton url={`/api/pdf/quotation/${q.id}`} label={t("pdf")} />
           {draft ? (
-            <Button
-              loading={busy}
-              onClick={() =>
-                mutate(
-                  () => sendQuotationAction({ quotationId: q.id, replacesId }),
-                  () => toast.success(t("sent")),
-                )
-              }
-            >
-              <Send aria-hidden className="rtl:-scale-x-100" />
-              {t("send")}
-            </Button>
+            <>
+              <Button variant="ghost" disabled={busy} onClick={() => void discard()}>
+                <Ban aria-hidden />
+                {t("discard")}
+              </Button>
+              <Button loading={busy} onClick={() => void send()}>
+                <Send aria-hidden className="rtl:-scale-x-100" />
+                {t("send")}
+              </Button>
+            </>
           ) : null}
           {q.status === "SENT" ? <Button onClick={() => setDlg("decision")}>{t("decision")}</Button> : null}
-          {q.status !== "DRAFT" ? (
+          {!draft && q.status !== "CANCELLED" ? (
             <Button
               variant="secondary"
               loading={busy}
               onClick={() =>
                 mutate(
                   () => duplicateQuotationAction({ quotationId: q.id }),
-                  (r) => router.push(`/quotations/${r.quotationId}${r.replaces ? `?replaces=${r.replaces}` : ""}`),
+                  (r) => router.push(`/quotations/${r.quotationId}`),
                 )
               }
             >
               <Copy aria-hidden />
               {t("duplicate")}
             </Button>
+          ) : null}
+          {canManageFinance && q.status === "INVOICED" && q.invoices.every((i) => i.status === "VOID") ? (
+            <ReinvoiceButton quotationId={q.id} />
           ) : null}
           {q.invoices.map((inv) => (
             <Button key={inv.id} variant="secondary" asChild>
@@ -162,39 +272,51 @@ export function QuotationEditor({
               </THead>
               <TBody>
                 {q.lines.map((l) => (
-                  <Tr key={`${l.id}-${l.qty}-${l.unitPrice}`} data-testid="quotation-line">
+                  <Tr key={l.id} data-testid="quotation-line">
                     <Td lead>{l.description}</Td>
                     <Td numeric label={t("qty")}>
                       {draft ? (
-                        <Input
-                          aria-label={`${t("qty")} — ${l.description}`}
-                          defaultValue={l.qty}
-                          inputMode="decimal"
-                          dir="ltr"
-                          className="h-9 w-24 px-2 text-end tabular"
-                          onBlur={(e) => {
-                            const v = normalizeNumberInput(e.target.value);
-                            if (v && v !== l.qty)
-                              mutate(() => updateQuotationLineAction({ lineId: l.id, quotationId: q.id, qty: v }));
-                          }}
-                        />
+                        <span className="inline-flex items-center gap-2">
+                          <Input
+                            aria-label={`${t("qty")} (${t(`unit.${l.basis}`)}) — ${l.description}`}
+                            value={typed[`${l.id}.qty`] ?? l.qty}
+                            inputMode="decimal"
+                            dir="ltr"
+                            className="h-9 w-24 px-2 text-end tabular"
+                            onChange={(e) => setTyped((m) => ({ ...m, [`${l.id}.qty`]: e.target.value }))}
+                            onBlur={() => {
+                              const v = pendingLine(l, "qty");
+                              if (v)
+                                mutate(
+                                  () => saveLine(l.id, "qty", v),
+                                  () => forget(`${l.id}.qty`),
+                                );
+                            }}
+                          />
+                          <span className="min-w-10 text-start text-ink-500">{t(`unit.${l.basis}`)}</span>
+                        </span>
                       ) : (
-                        <QtyText value={l.qty} />
+                        <span className="inline-flex items-center gap-1">
+                          <QtyText value={l.qty} />
+                          <span className="text-ink-500">{t(`unit.${l.basis}`)}</span>
+                        </span>
                       )}
                     </Td>
                     <Td numeric label={t("unitPrice")}>
                       {draft ? (
                         <Input
                           aria-label={`${t("unitPrice")} — ${l.description}`}
-                          defaultValue={l.unitPrice}
+                          value={typed[`${l.id}.unitPrice`] ?? l.unitPrice}
                           inputMode="decimal"
                           dir="ltr"
                           className="h-9 w-28 px-2 text-end tabular"
-                          onBlur={(e) => {
-                            const v = normalizeNumberInput(e.target.value);
-                            if (v && v !== l.unitPrice)
-                              mutate(() =>
-                                updateQuotationLineAction({ lineId: l.id, quotationId: q.id, unitPrice: v }),
+                          onChange={(e) => setTyped((m) => ({ ...m, [`${l.id}.unitPrice`]: e.target.value }))}
+                          onBlur={() => {
+                            const v = pendingLine(l, "unitPrice");
+                            if (v)
+                              mutate(
+                                () => saveLine(l.id, "unitPrice", v),
+                                () => forget(`${l.id}.unitPrice`),
                               );
                           }}
                         />
@@ -222,11 +344,27 @@ export function QuotationEditor({
               </TBody>
             </Table>
             {draft ? (
-              <AddLine quotationId={q.id} services={services} onAdd={(fn, ok) => void mutate(fn, ok)} busy={busy} />
+              <AddLine
+                formRef={addForm}
+                quotationId={q.id}
+                services={services}
+                onAdd={(fn, ok) => void mutate(fn, ok)}
+                busy={busy}
+              />
             ) : null}
           </Card>
           {draft ? (
-            <HeaderForm q={q} busy={busy} onSave={(fn) => mutate(fn, () => toast.success(tc("saved")))} />
+            <HeaderForm
+              value={header}
+              onChange={setHeader}
+              busy={busy}
+              onSubmit={() =>
+                mutate(
+                  () => saveHeader(q.editRevision),
+                  () => toast.success(tc("saved")),
+                )
+              }
+            />
           ) : null}
         </div>
         <aside className="space-y-4 xl:sticky xl:top-20 xl:self-start">
@@ -272,11 +410,13 @@ export function QuotationEditor({
 }
 
 function AddLine({
+  formRef,
   quotationId,
   services,
   onAdd,
   busy,
 }: {
+  formRef: React.Ref<HTMLFormElement>;
   quotationId: string;
   services: Svc[];
   onAdd: (fn: () => Promise<ActionResult<unknown>>, onOk: () => void) => void;
@@ -284,8 +424,10 @@ function AddLine({
 }) {
   const t = useTranslations("quotations");
   const [serviceId, setServiceId] = useState(services[0]?.id ?? "");
+  const unit = t(`unit.${services.find((s) => s.id === serviceId)?.basis ?? "FIXED"}`);
   return (
     <form
+      ref={formRef}
       className="flex flex-wrap items-end gap-2 border-t border-ink-200 bg-surface-2 px-4 py-3"
       onSubmit={(e) => {
         e.preventDefault();
@@ -322,7 +464,7 @@ function AddLine({
           <Input id="ql-desc" name="desc" required />
         </Field>
       ) : null}
-      <Field id="ql-qty" label={t("qty")}>
+      <Field id="ql-qty" label={`${t("qty")} (${unit})`}>
         <Input
           id="ql-qty"
           name="qty"
@@ -351,55 +493,59 @@ function AddLine({
   );
 }
 
+const headerValues = (q: QuotationDto) => ({
+  discount: q.discount,
+  discountReason: q.discountReason ?? "",
+  validUntil: q.validUntil ?? "",
+  terms: q.terms ?? "",
+});
+type HeaderValues = ReturnType<typeof headerValues>;
+
 function HeaderForm({
-  q,
+  value,
+  onChange,
   busy,
-  onSave,
+  onSubmit,
 }: {
-  q: QuotationDto;
+  value: HeaderValues;
+  onChange: (next: HeaderValues) => void;
   busy: boolean;
-  onSave: (fn: () => Promise<ActionResult<unknown>>) => void;
+  onSubmit: () => void;
 }) {
   const t = useTranslations("quotations");
   const tc = useTranslations("common");
+  const set = (patch: Partial<HeaderValues>) => onChange({ ...value, ...patch });
   return (
     <Card>
       <form
         className="grid gap-4 sm:grid-cols-2"
         onSubmit={(e) => {
           e.preventDefault();
-          const f = new FormData(e.currentTarget);
-          const s = (k: string) => String(f.get(k) ?? "");
-          onSave(() =>
-            updateQuotationHeaderAction({
-              quotationId: q.id,
-              expectedRevision: q.editRevision,
-              discount: normalizeNumberInput(s("discount")) || "0",
-              discountReason: s("discountReason"),
-              validUntil: s("validUntil"),
-              terms: s("terms"),
-            }),
-          );
+          onSubmit();
         }}
       >
         <Field id="qh-discount" label={t("discount")}>
           <Input
             id="qh-discount"
-            name="discount"
-            defaultValue={q.discount}
+            value={value.discount}
+            onChange={(e) => set({ discount: e.target.value })}
             inputMode="decimal"
             dir="ltr"
             className="text-start tabular"
           />
         </Field>
         <Field id="qh-reason" label={t("discountReason")}>
-          <Input id="qh-reason" name="discountReason" defaultValue={q.discountReason ?? ""} />
+          <Input
+            id="qh-reason"
+            value={value.discountReason}
+            onChange={(e) => set({ discountReason: e.target.value })}
+          />
         </Field>
         <Field id="qh-valid" label={t("validUntilLabel")}>
-          <DateInput id="qh-valid" name="validUntil" defaultValue={q.validUntil ?? ""} />
+          <DateInput id="qh-valid" value={value.validUntil} onValueChange={(validUntil) => set({ validUntil })} />
         </Field>
         <Field id="qh-terms" label={t("terms")} className="sm:col-span-2">
-          <Textarea id="qh-terms" name="terms" defaultValue={q.terms ?? ""} />
+          <Textarea id="qh-terms" value={value.terms} onChange={(e) => set({ terms: e.target.value })} />
         </Field>
         <div className="flex justify-end sm:col-span-2">
           <Button type="submit" loading={busy}>

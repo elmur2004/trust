@@ -10,9 +10,11 @@ import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
 import { Conflict, Forbidden, NotFound, Validation } from "@/lib/errors";
 import { storage } from "@/lib/storage";
-import { addDays, cairoTimeToUtc, workDateOf } from "@/lib/time";
+import { addDays, cairoTimeToUtc, todayCairo, workDateOf } from "@/lib/time";
 import { notifyUsers } from "@/modules/notifications/service";
+import { activeLock } from "@/modules/portal/lock";
 import { getSettings } from "@/modules/settings/service";
+import { GALLERY_PAGE } from "./links";
 import { watermarkImage } from "./process";
 import { entryNames, type ZipEntry } from "./zip";
 
@@ -27,34 +29,74 @@ const publishInput = z.object({
     .optional()
     .nullable()
     .transform((v) => (v ? v : null)),
+  /** The section of the accepted estimate these photos show (optional). */
+  estimateSectionId: id.optional().nullable(),
 });
 
-/** Gallery photos of a project for staff and field members (no selfies, receipts or purged files). */
-export async function projectPhotos(
-  ctx: Ctx,
-  projectId: string,
-  f: { visibility?: "INTERNAL" | "PENDING_CLIENT" | "CLIENT_APPROVED" | "HIDDEN"; from?: string; to?: string } = {},
-) {
+export interface PhotoFilter {
+  visibility?: "INTERNAL" | "PENDING_CLIENT" | "CLIENT_APPROVED" | "HIDDEN";
+  from?: string;
+  to?: string;
+}
+
+/**
+ * Who uploaded files here as a client. What a client sends (a chat photo of a problem or of a transfer) is theirs:
+ * it is never shown in the gallery, zipped, suggested or published.
+ */
+async function clientUploaders(projectId: string) {
+  const who = await db.mediaAsset.findMany({
+    where: { projectId },
+    distinct: ["uploadedById"],
+    select: { uploadedById: true },
+  });
+  const clients = await db.user.findMany({
+    where: { id: { in: who.map((w) => w.uploadedById) }, role: "CLIENT" },
+    select: { id: true },
+  });
+  return clients.map((c) => c.id);
+}
+
+/**
+ * The site photos of a project (no selfies, receipts, purged files or client uploads). The photo of a deleted chat
+ * message leaves too, unless the office had already published it: that one stays until the office takes it back.
+ */
+async function sitePhotos(projectId: string) {
+  return {
+    projectId,
+    kind: "PHOTO" as const,
+    purgedAt: null,
+    uploadedById: { notIn: await clientUploaders(projectId) },
+    OR: [{ messageId: null }, { message: { deletedAt: null } }, { visibility: "CLIENT_APPROVED" as const }],
+  };
+}
+
+const cairoDays = (from?: string, to?: string) =>
+  from || to
+    ? {
+        takenAt: {
+          ...(from ? { gte: cairoTimeToUtc(from, "00:00") } : {}),
+          ...(to ? { lt: cairoTimeToUtc(addDays(to, 1), "00:00") } : {}),
+        },
+      }
+    : {};
+
+async function galleryWhere(ctx: Ctx, projectId: string, f: PhotoFilter) {
   assertCan(ctx, "project.view", { projectId });
   if (ctx.role === "CLIENT") throw Forbidden(); // clients read approved photos through the portal DTOs only
   const visibility = f.visibility === "HIDDEN" && !can(ctx, "media.publishToClient") ? undefined : f.visibility;
+  return {
+    ...(await sitePhotos(projectId)),
+    ...(visibility ? { visibility } : { visibility: { not: "HIDDEN" as const } }),
+    ...cairoDays(f.from, f.to),
+  };
+}
+
+/** Gallery photos for staff and field members, newest first; `take` grows with "show older" (no cap). */
+export async function projectPhotos(ctx: Ctx, projectId: string, f: PhotoFilter & { take?: number } = {}) {
   return db.mediaAsset.findMany({
-    where: {
-      projectId,
-      kind: "PHOTO",
-      purgedAt: null,
-      ...(visibility ? { visibility } : { visibility: { not: "HIDDEN" } }),
-      ...(f.from || f.to
-        ? {
-            takenAt: {
-              ...(f.from ? { gte: cairoTimeToUtc(f.from, "00:00") } : {}),
-              ...(f.to ? { lt: cairoTimeToUtc(addDays(f.to, 1), "00:00") } : {}),
-            },
-          }
-        : {}),
-    },
+    where: await galleryWhere(ctx, projectId, f),
     orderBy: [{ takenAt: "desc" }, { id: "desc" }],
-    take: 500,
+    take: f.take ?? GALLERY_PAGE,
     select: {
       id: true,
       takenAt: true,
@@ -62,6 +104,8 @@ export async function projectPhotos(
       caption: true,
       width: true,
       height: true,
+      fromLibrary: true,
+      messageId: true,
       task: { select: { title: true } },
       dailyReport: { select: { workDate: true } },
       publication: { select: { caption: true, createdAt: true } },
@@ -69,20 +113,74 @@ export async function projectPhotos(
   });
 }
 
+export const countPhotos = async (ctx: Ctx, projectId: string, f: PhotoFilter = {}) =>
+  db.mediaAsset.count({ where: await galleryWhere(ctx, projectId, f) });
+
+/** Today's photos of a site for the engineer's phone, with the upload's id so queued marks can point at them. */
+export async function dayPhotos(ctx: Ctx, projectId: string) {
+  assertCan(ctx, "media.upload", { projectId });
+  const today = todayCairo();
+  return db.mediaAsset.findMany({
+    where: { ...(await sitePhotos(projectId)), visibility: { not: "HIDDEN" }, ...cairoDays(today, today) },
+    orderBy: [{ takenAt: "desc" }, { id: "desc" }],
+    select: { id: true, clientMutationId: true, visibility: true },
+  });
+}
+
+/** The sections (بنود) of the accepted estimate a published photo can be filed under. */
+export async function publishSections(ctx: Ctx, projectId: string) {
+  assertCan(ctx, "media.publishToClient");
+  const p = await db.project.findUnique({ where: { id: projectId }, select: { acceptedVersionId: true } });
+  if (!p?.acceptedVersionId) return [];
+  const rows = await db.estimateSection.findMany({
+    where: { versionId: p.acceptedVersionId },
+    orderBy: { sortOrder: "asc" },
+    select: { id: true, titleAr: true },
+  });
+  return rows.map((r) => ({ id: r.id, title: r.titleAr }));
+}
+
 /** "نشر للعميل": selected internal photos become CLIENT_APPROVED together, with a card in the client chat. */
 export async function publishToClient(ctx: Ctx, raw: unknown) {
   assertCan(ctx, "media.publishToClient");
   const i = publishInput.parse(raw);
   const ids = [...new Set(i.mediaIds)].sort();
+  if (i.estimateSectionId && !(await publishSections(ctx, i.projectId)).some((s) => s.id === i.estimateSectionId))
+    throw Validation("البند مش من مقايسة المشروع", [{ message: "SECTION_NOT_IN_ESTIMATE" }]);
+  const clients = await clientUploaders(i.projectId);
   return db.$transaction(async (tx) => {
     const rows = await tx.$queryRaw<
-      { id: string; projectId: string | null; kind: string; visibility: string; purgedAt: Date | null }[]
+      {
+        id: string;
+        projectId: string | null;
+        kind: string;
+        visibility: string;
+        purgedAt: Date | null;
+        uploadedById: string;
+        messageId: string | null;
+      }[]
     >`
-      SELECT "id", "projectId", "kind"::text AS "kind", "visibility"::text AS "visibility", "purgedAt"
+      SELECT "id", "projectId", "kind"::text AS "kind", "visibility"::text AS "visibility", "purgedAt", "uploadedById",
+             "messageId"
       FROM "MediaAsset" WHERE "id" = ANY(${ids}) ORDER BY "id" FOR UPDATE`;
+    // a photo whose message was deleted is not publishable any more
+    const removed = new Set(
+      (
+        await tx.message.findMany({
+          where: { id: { in: rows.flatMap((r) => (r.messageId ? [r.messageId] : [])) }, deletedAt: { not: null } },
+          select: { id: true },
+        })
+      ).map((m) => m.id),
+    );
     if (rows.length !== ids.length) throw NotFound("الصورة");
     for (const r of rows)
-      if (r.projectId !== i.projectId || r.kind !== "PHOTO" || r.purgedAt)
+      if (
+        r.projectId !== i.projectId ||
+        r.kind !== "PHOTO" ||
+        r.purgedAt ||
+        clients.includes(r.uploadedById) ||
+        (r.visibility !== "CLIENT_APPROVED" && r.messageId && removed.has(r.messageId))
+      )
         throw Validation("فيه ملف مش صورة من الموقع ده", [{ message: "NOT_A_SITE_PHOTO" }]);
     const fresh = rows.filter((r) => r.visibility !== "CLIENT_APPROVED").map((r) => r.id);
     if (fresh.length === 0) throw Conflict("ALREADY_PUBLISHED", "الصور دي منشورة للعميل بالفعل");
@@ -93,7 +191,13 @@ export async function publishToClient(ctx: Ctx, raw: unknown) {
     const now = new Date();
     await tx.mediaAsset.updateMany({
       where: { id: { in: fresh } },
-      data: { visibility: "CLIENT_APPROVED", approvedById: ctx.userId, approvedAt: now, publicationId: pub.id },
+      data: {
+        visibility: "CLIENT_APPROVED",
+        approvedById: ctx.userId,
+        approvedAt: now,
+        publicationId: pub.id,
+        ...(i.estimateSectionId ? { estimateSectionId: i.estimateSectionId } : {}),
+      },
     });
     // the card in the client chat (the conversation is created on first use; chat UI arrives in phase 7)
     const conv = await tx.conversation.upsert({
@@ -116,34 +220,42 @@ export async function publishToClient(ctx: Ctx, raw: unknown) {
       where: { id: i.projectId },
       select: { client: { select: { portalUserId: true } } },
     });
-    if (project.client.portalUserId)
+    // while the portal is locked the client only hears about the invoice; the card is there when it opens again
+    if (project.client.portalUserId && !(await activeLock(i.projectId, now, tx)))
       await notifyUsers(tx, [project.client.portalUserId], {
         type: "media.published",
         title: "صور جديدة من الموقع",
         body: i.caption ?? `${fresh.length} صورة`,
-        url: "/portal/gallery",
+        url: `/projects/${i.projectId}/photos`, // opens the portal gallery for the client
       });
     await audit(tx, {
       actorId: ctx.userId,
       action: "media.publish",
       entityType: "MediaPublication",
       entityId: pub.id,
-      after: { projectId: i.projectId, mediaIds: fresh, caption: i.caption },
+      after: {
+        projectId: i.projectId,
+        mediaIds: fresh,
+        caption: i.caption,
+        estimateSectionId: i.estimateSectionId ?? null,
+      },
     });
     return { publicationId: pub.id, published: fresh.length };
   });
 }
 
 const visibilityInput = z.object({ mediaId: id });
+type Change = "media.unpublish" | "media.hide" | "media.suggest" | "media.unsuggest";
 
 async function setVisibility(
   ctx: Ctx,
   raw: unknown,
-  action: "media.unpublish" | "media.hide" | "media.suggest",
+  action: Change,
   allowed: string[],
   next: "INTERNAL" | "HIDDEN" | "PENDING_CLIENT",
 ) {
   const { mediaId } = visibilityInput.parse(raw);
+  const fromSite = action === "media.suggest" || action === "media.unsuggest";
   return db.$transaction(async (tx) => {
     const rows = await tx.$queryRaw<
       { projectId: string | null; kind: string; visibility: string; uploadedById: string }[]
@@ -152,8 +264,14 @@ async function setVisibility(
       FROM "MediaAsset" WHERE "id" = ${mediaId} FOR UPDATE`;
     const m = rows[0];
     if (!m || !m.projectId || m.kind !== "PHOTO") throw NotFound("الصورة");
-    if (action === "media.suggest") assertCan(ctx, "media.upload", { projectId: m.projectId });
-    else assertCan(ctx, "media.publishToClient");
+    if (fromSite) {
+      assertCan(ctx, "media.upload", { projectId: m.projectId });
+      if ((await clientUploaders(m.projectId)).includes(m.uploadedById)) throw NotFound("الصورة");
+      if (await tx.mediaAsset.count({ where: { id: mediaId, message: { deletedAt: { not: null } } } }))
+        throw NotFound("الصورة");
+      // the manager decided already: a mark sent late from the site changes nothing
+      if (m.visibility === "CLIENT_APPROVED") return { mediaId, visibility: m.visibility, replay: true };
+    } else assertCan(ctx, "media.publishToClient");
     if (m.visibility === next) return { mediaId, visibility: next, replay: true };
     if (!allowed.includes(m.visibility)) throw Conflict("MEDIA_STATE", "الصورة مش في حالة تسمح");
     await tx.mediaAsset.update({ where: { id: mediaId }, data: { visibility: next } });
@@ -182,6 +300,27 @@ export const suggestForClient = (ctx: Ctx, raw: unknown) =>
 export const unhidePhoto = (ctx: Ctx, raw: unknown) =>
   setVisibility(ctx, raw, "media.unpublish", ["HIDDEN"], "INTERNAL");
 
+const suggestInput = z
+  .object({
+    mediaId: id.optional(),
+    /** The clientMutationId of an upload that was still on the phone when the photo was marked. */
+    photoMutationId: z.string().uuid().optional(),
+    suggested: z.boolean(),
+  })
+  .refine((v) => !!v.mediaId !== !!v.photoMutationId, { message: "ONE_PHOTO" });
+
+/** The mark from the site: sets or takes back the suggestion. Setting a state twice is harmless (outbox replays). */
+export async function suggestFromSite(ctx: Ctx, raw: unknown) {
+  const i = suggestInput.parse(raw);
+  const mediaId =
+    i.mediaId ??
+    (await db.mediaAsset.findUnique({ where: { clientMutationId: i.photoMutationId! }, select: { id: true } }))?.id;
+  if (!mediaId) throw NotFound("الصورة");
+  return i.suggested
+    ? suggestForClient(ctx, { mediaId })
+    : setVisibility(ctx, { mediaId }, "media.unsuggest", ["PENDING_CLIENT"], "INTERNAL");
+}
+
 /** The watermarked client copy, generated once and cached in `watermarkKey`. */
 export async function clientCopyKey(m: {
   id: string;
@@ -197,11 +336,22 @@ export async function clientCopyKey(m: {
   return key;
 }
 
-const zipInput = z.object({ projectId: id, mediaIds: z.array(id).max(1000).optional() });
+const zipInput = z.object({
+  projectId: id,
+  mediaIds: z.array(id).max(1000).optional(),
+  part: z.coerce.number().int().min(1).optional(),
+});
+
+/** How many photos one ZIP may hold (`media.zipMaxFiles`). */
+export async function zipMaxFiles() {
+  const s = await getSettings(db, ["media.zipMaxFiles"]);
+  return Math.max(1, Number(s["media.zipMaxFiles"]));
+}
 
 /**
  * ZIP entries: staff (media.download) get the stored copies of the selected site photos; a client gets the
- * watermarked copies of CLIENT_APPROVED photos of their own project only. Capped by `media.zipMaxFiles` (Q14).
+ * watermarked copies of CLIENT_APPROVED photos of their own project only. One ZIP holds at most
+ * `media.zipMaxFiles` photos (Q14); a bigger download is asked for in numbered parts, oldest first.
  */
 export async function zipEntries(ctx: Ctx, raw: unknown): Promise<{ name: string; entries: ZipEntry[] }> {
   const i = zipInput.parse(raw);
@@ -213,25 +363,30 @@ export async function zipEntries(ctx: Ctx, raw: unknown): Promise<{ name: string
     const { assertPortalOpen } = await import("@/modules/portal/lock");
     await assertPortalOpen(i.projectId);
   }
-  const s = await getSettings(db, ["media.zipMaxFiles"]);
+  const max = await zipMaxFiles();
+  const where = {
+    ...(await sitePhotos(i.projectId)),
+    ...(i.mediaIds ? { id: { in: i.mediaIds } } : {}),
+    ...(client ? { visibility: "CLIENT_APPROVED" as const } : { visibility: { not: "HIDDEN" as const } }),
+  };
+  const total = await db.mediaAsset.count({ where });
+  if (i.mediaIds && total !== new Set(i.mediaIds).size) throw NotFound("الصورة");
+  if (total === 0) throw Validation("مفيش صور", [{ message: "NO_PHOTOS" }]);
+  if (total > max && !i.part)
+    throw Validation(`نزّل الصور على أجزاء، كل جزء ${max} صورة`, [{ message: "ZIP_TOO_MANY" }]);
+  const skip = ((i.part ?? 1) - 1) * max;
+  if (skip >= total) throw NotFound("الجزء");
   const rows = await db.mediaAsset.findMany({
-    where: {
-      projectId: i.projectId,
-      kind: "PHOTO",
-      purgedAt: null,
-      ...(i.mediaIds ? { id: { in: i.mediaIds } } : {}),
-      ...(client ? { visibility: "CLIENT_APPROVED" } : { visibility: { not: "HIDDEN" } }),
-    },
+    where,
     orderBy: [{ takenAt: "asc" }, { id: "asc" }],
+    skip,
+    take: max,
     select: { id: true, storageKey: true, watermarkKey: true, takenAt: true },
   });
-  if (i.mediaIds && rows.length !== new Set(i.mediaIds).size) throw NotFound("الصورة");
-  if (rows.length === 0) throw Validation("مفيش صور", [{ message: "NO_PHOTOS" }]);
-  if (rows.length > Number(s["media.zipMaxFiles"]))
-    throw Validation(`اختار ${Number(s["media.zipMaxFiles"])} صورة أو أقل`, [{ message: "ZIP_TOO_MANY" }]);
-  const names = entryNames(project.code, rows);
+  const names = entryNames(project.code, rows, skip);
+  const suffix = i.part && total > max ? `-part-${i.part}` : "";
   return {
-    name: `${project.code.replace(/[^0-9A-Za-z_-]/g, "")}-photos.zip`,
+    name: `${project.code.replace(/[^0-9A-Za-z_-]/g, "")}-photos${suffix}.zip`,
     entries: rows.map((m, k) => ({
       name: names[k]!,
       date: m.takenAt ?? undefined,

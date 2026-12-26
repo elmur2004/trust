@@ -12,6 +12,7 @@ export const publishAction = defineAction(
     projectId: id,
     mediaIds: z.array(id).min(1).max(200),
     caption: z.string().max(300).optional().nullable(),
+    estimateSectionId: id.optional().nullable(),
   }),
   async (ctx, i) => {
     const r = await gallery.publishToClient(ctx, i);

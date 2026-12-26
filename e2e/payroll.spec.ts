@@ -85,7 +85,10 @@ test.describe("payroll review chain (phase 8)", () => {
     );
     await login(page, "ahmed.acc", undefined, /\/dashboard$/);
     await page.goto(`/payroll/${run!.id}`);
-    await page.getByRole("link", { name: /م\. شيماء علي/ }).click();
+    await page
+      .getByRole("link", { name: /م\. شيماء علي/ })
+      .first()
+      .click();
     await expect(page.getByText("غياب — 12/10")).toBeVisible();
     await expect(page.getByText(/أوفر تايم 120 دقيقة/)).toBeVisible();
     await expect(page.getByText("خصم من رصيد العهدة")).toBeVisible();

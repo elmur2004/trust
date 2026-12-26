@@ -178,6 +178,13 @@ describe("gallery and client access (real Postgres)", () => {
     expect((await status(portalGallery(client, projectId))).status).toBe(423);
     expect((await status(portalFeed(client, projectId))).status).toBe(423);
     expect((await status(zipEntries(client, { projectId }))).status).toBe(423);
+    // photos published meanwhile wait in the gallery and the chat: a locked client gets no notice (nor a push)
+    const told = () => db.notification.count({ where: { userId: client.userId, type: "media.published" } });
+    const before = await told();
+    const late = await upload(eng, projectId, 240);
+    await publishToClient(manager, { projectId, mediaIds: [late], caption: "والبوابة مقفولة" });
+    expect(await told()).toBe(before);
+    await unpublish(manager, { mediaId: late });
     await db.portalLock.update({
       where: { id: lock.id },
       data: { releasedAt: new Date(), releasedById: manager.userId, releaseReason: "اختبار" }, // phase 7: a reason

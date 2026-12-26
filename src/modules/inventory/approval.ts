@@ -4,7 +4,7 @@
  */
 import { audit } from "@/lib/audit";
 import type { Tx } from "@/lib/db";
-import { Conflict, NotFound, Validation } from "@/lib/errors";
+import { Conflict, NotFound } from "@/lib/errors";
 import { D } from "@/lib/money";
 import { registerApproval } from "@/modules/approvals/registry";
 import { lockIncoming, postPendingIncoming, rejectPendingInTx } from "./core";
@@ -27,7 +27,9 @@ const projectHref = (data: unknown, tab = "store") => {
 registerApproval("STOCK_VARIANCE", {
   steps: [{ role: "MANAGER" }],
   permission: "stock.approveVariance",
-  href: (req) => projectHref(req.data),
+  href: (req) => projectHref(req.data, "store?tab=movements"),
+  // a movement cannot be "returned for changes": the engineer records a new one
+  returnable: false,
   onApproved: async (tx, ctx, req) => {
     const v = await lockVariance(tx, req.subjectId);
     // movements (OUT before IN) → balance → plan → project
@@ -45,9 +47,7 @@ registerApproval("STOCK_VARIANCE", {
       after: { movementId: m.id, planIncrease: over },
     });
   },
-  onRejected: async (tx, ctx, req, comment, returned) => {
-    // a movement cannot be "returned for changes": the engineer records a new one
-    if (returned) throw Validation("الحركة مينفعش ترجع للتعديل؛ وافق أو ارفض", [{ message: "RETURN_NOT_ALLOWED" }]);
+  onRejected: async (tx, ctx, req, comment) => {
     const v = await lockVariance(tx, req.subjectId);
     const m = await lockIncoming(tx, v.movementId);
     await rejectPendingInTx(tx, ctx.userId, m, comment);
@@ -75,7 +75,7 @@ async function lockPurchaseRequest(tx: Tx, id: string) {
 registerApproval("PURCHASE_REQUEST", {
   steps: [{ role: "MANAGER" }],
   permission: "purchase.approve",
-  href: (req) => projectHref(req.data, "store"),
+  href: (req) => projectHref(req.data, "store?tab=requests"),
   onApproved: async (tx, ctx, req) => {
     await lockPurchaseRequest(tx, req.subjectId);
     await tx.purchaseRequest.update({
@@ -90,8 +90,20 @@ registerApproval("PURCHASE_REQUEST", {
       after: { status: "APPROVED" },
     });
   },
-  onRejected: async (tx, ctx, req, comment) => {
+  onRejected: async (tx, ctx, req, comment, returned) => {
     await lockPurchaseRequest(tx, req.subjectId);
+    if (returned) {
+      // back to the requester: still pending, with the comment, and no open approval until they send it again
+      await tx.purchaseRequest.update({ where: { id: req.subjectId }, data: { decisionNote: comment } });
+      await audit(tx, {
+        actorId: ctx.userId,
+        action: "purchase.decision",
+        entityType: "PurchaseRequest",
+        entityId: req.subjectId,
+        after: { status: "RETURNED", comment },
+      });
+      return;
+    }
     await tx.purchaseRequest.update({
       where: { id: req.subjectId },
       data: { status: "REJECTED", decidedAt: new Date(), decidedById: ctx.userId, decisionNote: comment },

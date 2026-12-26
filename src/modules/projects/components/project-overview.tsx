@@ -1,5 +1,5 @@
 "use client";
-import { Crosshair, MapPin, Pencil } from "lucide-react";
+import { Ban, MapPin, Pencil } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -26,10 +26,11 @@ import {
 } from "@/components/ui/sheet";
 import { Card, Skeleton } from "@/components/ui/skeleton";
 import { useActionRunner } from "@/lib/actions/use-action";
-import { normalizeNumberInput } from "@/lib/digits";
 import { formatPct } from "@/lib/money";
-import { linkPlanAction, setProjectStatusAction, updateProjectAction } from "../actions";
+import { cancelProjectAction, linkPlanAction, setProjectStatusAction, updateProjectAction } from "../actions";
 import type { ProjectDto } from "../repo";
+import { isEnded } from "../status";
+import { GeofencePicker } from "./geofence-picker";
 
 const GeofenceMap = dynamic(() => import("./geofence-map"), {
   ssr: false,
@@ -53,14 +54,20 @@ export function ProjectOverview({
   const [editing, setEditing] = useState(false);
   const [moving, setMoving] = useState<string | null>(null);
   const [linking, setLinking] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const myVersions = versions.filter((v) => v.clientId === p.client.id);
 
   return (
     <div className="grid gap-4 lg:grid-cols-3 lg:grid-rows-[auto_1fr]">
+      {p.status === "CANCELLED" ? (
+        <p className="rounded-xl bg-warning-50 p-3 text-sm text-warning-700 lg:col-span-3">
+          {p.cancelReason ? t("cancelledWhy", { reason: p.cancelReason }) : t("cancelled")}
+        </p>
+      ) : null}
       <Card className="lg:col-span-2">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-medium text-ink-900">{t("details")}</h2>
-          {canManage && p.status !== "CLOSED" ? (
+          {canManage && !isEnded(p.status) ? (
             <Button size="sm" variant="secondary" onClick={() => setEditing(true)}>
               <Pencil aria-hidden />
               {t("edit")}
@@ -85,7 +92,7 @@ export function ProjectOverview({
               ) : (
                 <span className="flex flex-wrap items-center gap-2">
                   {t("noEstimate")}
-                  {canManage && myVersions.length ? (
+                  {canManage && !isEnded(p.status) && myVersions.length ? (
                     <Button size="sm" variant="secondary" onClick={() => setLinking(true)}>
                       {t("linkPlan")}
                     </Button>
@@ -134,6 +141,15 @@ export function ProjectOverview({
                 </Button>
               ))}
             </div>
+          </Card>
+        ) : null}
+        {canManage && p.canCancel ? (
+          <Card>
+            <p className="mb-3 text-sm text-ink-500">{t("cancelHint")}</p>
+            <Button variant="quiet-danger" onClick={() => setCancelling(true)}>
+              <Ban aria-hidden />
+              {t("cancelProject")}
+            </Button>
           </Card>
         ) : null}
         {p.contractValue || p.approvedChangeOrders.total !== null ? (
@@ -222,6 +238,7 @@ export function ProjectOverview({
 
       {canManage ? <EditSheet p={p} open={editing} onOpenChange={setEditing} regions={regions} /> : null}
       {moving ? <StatusDialog projectId={p.id} to={moving} onClose={() => setMoving(null)} /> : null}
+      {cancelling ? <CancelDialog projectId={p.id} onClose={() => setCancelling(false)} /> : null}
       {linking ? <LinkPlanDialog projectId={p.id} versions={myVersions} onClose={() => setLinking(false)} /> : null}
     </div>
   );
@@ -262,29 +279,9 @@ function EditSheet({
     startDate: p.startDate ?? "",
     plannedEndDate: p.plannedEndDate ?? "",
   });
-  const [locating, setLocating] = useState(false);
   const set =
     (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) =>
-      setF((x) => ({
-        ...x,
-        [k]: k === "lat" || k === "lng" || k === "radiusM" ? normalizeNumberInput(e.target.value) : e.target.value,
-      }));
-
-  const locate = () => {
-    if (!navigator.geolocation) return setError(t("locationError"));
-    setLocating(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setLocating(false);
-        setF((x) => ({ ...x, lat: pos.coords.latitude.toFixed(7), lng: pos.coords.longitude.toFixed(7) }));
-      },
-      () => {
-        setLocating(false);
-        setError(t("locationError"));
-      },
-      { enableHighAccuracy: true, timeout: 15000 },
-    );
-  };
+      setF((x) => ({ ...x, [k]: e.target.value }));
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -335,40 +332,7 @@ function EditSheet({
                 ))}
               </NativeSelect>
             </Field>
-            <div>
-              <p className="mb-1.5 text-sm font-medium text-ink-700">{t("geofence")}</p>
-              <GeofenceMap
-                lat={f.lat || null}
-                lng={f.lng || null}
-                radiusM={Number(f.radiusM) || 100}
-                label={t("mapLabel")}
-                onPick={(lat, lng) => setF((x) => ({ ...x, lat, lng }))}
-              />
-              <Button type="button" variant="secondary" size="sm" className="mt-2" loading={locating} onClick={locate}>
-                <Crosshair aria-hidden />
-                {locating ? t("locating") : t("useMyLocation")}
-              </Button>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <Field id="pe-lat" label={t("lat")}>
-                <Input id="pe-lat" dir="ltr" inputMode="decimal" value={f.lat} onChange={set("lat")} />
-              </Field>
-              <Field id="pe-lng" label={t("lng")}>
-                <Input id="pe-lng" dir="ltr" inputMode="decimal" value={f.lng} onChange={set("lng")} />
-              </Field>
-            </div>
-            <Field id="pe-radius" label={t("radiusLabel")}>
-              <Input
-                id="pe-radius"
-                type="number"
-                min={20}
-                max={1000}
-                step={10}
-                dir="ltr"
-                value={f.radiusM}
-                onChange={set("radiusM")}
-              />
-            </Field>
+            <GeofencePicker value={f} onChange={(patch) => setF((x) => ({ ...x, ...patch }))} />
             <div className="grid grid-cols-2 gap-3">
               <Field id="pe-start" label={tp("startDate")}>
                 <DateInput id="pe-start" value={f.startDate} onValueChange={(v) => setF({ ...f, startDate: v })} />
@@ -433,6 +397,58 @@ function StatusDialog({ projectId, to, onClose }: { projectId: string; to: strin
             </Button>
             <Button type="submit" loading={pending}>
               {action}
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function CancelDialog({ projectId, onClose }: { projectId: string; onClose: () => void }) {
+  const t = useTranslations("projects.overview");
+  const tc = useTranslations("common");
+  const router = useRouter();
+  const { run, pending, error } = useActionRunner();
+  const [reason, setReason] = useState("");
+  return (
+    <Dialog open onOpenChange={(v) => !v && onClose()}>
+      <DialogContent closeLabel={tc("close")}>
+        <DialogTitle>{t("cancelProject")}</DialogTitle>
+        <DialogDescription>{t("cancelDescription")}</DialogDescription>
+        <form
+          className="mt-4 space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            run(
+              () => cancelProjectAction({ projectId, reason }),
+              () => {
+                toast.success(t("cancelledToast"));
+                onClose();
+                router.refresh();
+              },
+              { inline: true },
+            );
+          }}
+        >
+          <Field id="cx-reason" label={t("cancelReason")}>
+            <Textarea
+              id="cx-reason"
+              rows={3}
+              required
+              minLength={3}
+              maxLength={500}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </Field>
+          <InlineError error={error} />
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={onClose}>
+              {tc("back")}
+            </Button>
+            <Button type="submit" variant="danger" loading={pending}>
+              {t("cancelProject")}
             </Button>
           </div>
         </form>

@@ -14,7 +14,10 @@ import { addDays, asDbDate, cairoTimeToUtc, todayCairo } from "@/lib/time";
 import { postCardInTx } from "@/modules/chat/service";
 import { notifyRoles } from "@/modules/notifications/service";
 import { getSettings } from "@/modules/settings/service";
+import { notifyPortal } from "./notify";
+import { assertInvoiceable } from "./payments";
 import { projectPosition } from "./position";
+import { overrideRange } from "./rules";
 
 const id = z.string().min(1).max(64);
 
@@ -52,6 +55,9 @@ export async function evaluateProject(projectId: string, now = new Date()) {
       detail: { invoiceNumber: inv.number, open: open.toFixed(2), daysOverdue: days },
     });
   }
+  // a cancelled project gets no new suggestions (and its open ones resolve)
+  const project = await db.project.findUnique({ where: { id: projectId }, select: { status: true } });
+  if (project?.status === "CANCELLED") wanted.length = 0;
   const created: string[] = [];
   await db.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('lock-eval'), hashtext(${projectId}))`;
@@ -124,6 +130,8 @@ const lockInput = z.object({
   invoiceId: id,
   suggestionId: id.optional().nullable(),
   message: z.string().trim().max(500).optional().nullable(),
+  /** Why, for a lock nobody suggested (kept in the audit; the client never reads it). */
+  reason: z.string().trim().max(500).optional().nullable(),
   postCard: z.boolean().default(true),
 });
 
@@ -131,6 +139,8 @@ const lockInput = z.object({
 export async function lockPortal(ctx: Ctx, raw: unknown) {
   assertCan(ctx, "portal.lock");
   const i = lockInput.parse(raw);
+  if (!i.suggestionId && (i.reason?.length ?? 0) < 3)
+    throw Validation("اكتب سبب القفل", [{ path: ["reason"], message: "LOCK_REASON" }]);
   return db.$transaction(async (tx) => {
     // invoice row first (same order as payments and void): a payment or void racing the lock waits or is seen
     await tx.$queryRaw`SELECT "id" FROM "Invoice" WHERE "id" = ${i.invoiceId} FOR UPDATE`;
@@ -140,6 +150,7 @@ export async function lockPortal(ctx: Ctx, raw: unknown) {
     });
     if (!inv || inv.projectId !== i.projectId || !["ISSUED", "PARTIALLY_PAID"].includes(inv.status))
       throw Validation("اختار فاتورة مفتوحة من المشروع ده", [{ path: ["invoiceId"], message: "LOCK_INVOICE" }]);
+    await assertInvoiceable(tx, i.projectId);
     let rule: "NEGATIVE_POSITION" | "OVERDUE_INVOICE" | "MANUAL" = "MANUAL";
     if (i.suggestionId) {
       const sug = await tx.lockSuggestion.findUnique({
@@ -182,8 +193,15 @@ export async function lockPortal(ctx: Ctx, raw: unknown) {
       action: "portal.lock",
       entityType: "PortalLock",
       entityId: lock.id,
-      after: { projectId: i.projectId, invoiceId: i.invoiceId, rule, message: i.message ?? null },
+      after: {
+        projectId: i.projectId,
+        invoiceId: i.invoiceId,
+        rule,
+        message: i.message ?? null,
+        reason: i.reason ?? null,
+      },
     });
+    await notifyPortal(tx, ctx.userId, i.projectId, "locked");
     return { lockId: lock.id };
   });
 }
@@ -207,6 +225,7 @@ export async function unlockPortal(ctx: Ctx, raw: unknown) {
       entityId: rows[0].id,
       after: { reason: i.reason },
     });
+    await notifyPortal(tx, ctx.userId, i.projectId, "unlocked");
     return { lockId: rows[0].id };
   });
 }
@@ -217,12 +236,15 @@ export async function setOverride(ctx: Ctx, raw: unknown) {
   const i = z.object({ projectId: id, until: z.iso.date().nullable() }).parse(raw);
   const s = await getSettings(db, ["finance.lock.overrideMaxDays"]);
   const today = todayCairo();
-  if (i.until && (i.until <= today || i.until > addDays(today, Number(s["finance.lock.overrideMaxDays"]))))
+  const range = overrideRange(today, Number(s["finance.lock.overrideMaxDays"]));
+  if (i.until && (i.until < range.min || i.until > range.max))
     throw Validation("تاريخ السماح مش في المدى المسموح", [{ path: ["until"], message: "OVERRIDE_RANGE" }]);
   return db.$transaction(async (tx) => {
-    const rows = await tx.$queryRaw<{ id: string }[]>`
-      SELECT "id" FROM "PortalLock" WHERE "projectId" = ${i.projectId} AND "releasedAt" IS NULL FOR UPDATE`;
+    const rows = await tx.$queryRaw<{ id: string; overrideUntil: Date | null }[]>`
+      SELECT "id", "overrideUntil" FROM "PortalLock"
+      WHERE "projectId" = ${i.projectId} AND "releasedAt" IS NULL FOR UPDATE`;
     if (!rows[0]) throw Conflict("NOT_LOCKED", "البوابة مش مقفولة");
+    const wasOpen = !!rows[0].overrideUntil && rows[0].overrideUntil >= new Date();
     await tx.portalLock.update({
       where: { id: rows[0].id },
       data: i.until
@@ -235,6 +257,12 @@ export async function setOverride(ctx: Ctx, raw: unknown) {
       entityType: "PortalLock",
       entityId: rows[0].id,
       after: { until: i.until },
+    });
+    // the client hears only when the portal actually opens or closes; the manager hears every change
+    const isOpen = !!i.until;
+    await notifyPortal(tx, ctx.userId, i.projectId, isOpen ? "unlocked" : "locked", {
+      client: wasOpen !== isOpen,
+      staffTitle: isOpen ? "اتسجل سماح مؤقت لبوابة عميل" : "اتلغى السماح المؤقت لبوابة عميل",
     });
     return { lockId: rows[0].id };
   });

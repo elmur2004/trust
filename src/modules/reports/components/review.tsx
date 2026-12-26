@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field, Textarea } from "@/components/ui/input";
 import { useActionRunner } from "@/lib/actions/use-action";
+import { onScreen } from "@/modules/media/selection";
 import { bulkAcceptAction, reviewReportAction } from "../actions";
 
 export interface QueueRow {
@@ -23,7 +24,8 @@ export interface QueueRow {
   summary: string | null;
   project: { name: string; code: string };
   author: { name: string };
-  _count: { tasks: number; media: number };
+  taskCount: number;
+  photos: number;
 }
 
 const TONE = {
@@ -57,29 +59,35 @@ export function ReviewQueue({ rows, canReview }: { rows: QueueRow[]; canReview: 
   const t = useTranslations("reports");
   const router = useRouter();
   const { run, pending } = useActionRunner();
-  const clean = rows.filter((r) => !r.needsLook).map((r) => r.id);
+  // one bulk accept takes at most 200
+  const clean = rows
+    .filter((r) => !r.needsLook)
+    .map((r) => r.id)
+    .slice(0, 200);
   const [picked, setPicked] = useState<string[]>([]);
+  // a filter may hide rows that were picked: only what is on screen is counted and accepted
+  const selected = onScreen(picked, clean);
   if (rows.length === 0) return <p className="p-6 text-center text-sm text-ink-500">{t("empty")}</p>;
   return (
     <div>
       {canReview && clean.length ? (
         <div className="flex flex-wrap items-center gap-2 border-b border-ink-100 p-3">
-          <Button size="sm" variant="ghost" onClick={() => setPicked(picked.length ? [] : clean)}>
+          <Button size="sm" variant="ghost" onClick={() => setPicked(selected.length ? [] : clean)}>
             {t("selectClean")}
           </Button>
           <Button
             size="sm"
-            disabled={picked.length === 0}
+            disabled={selected.length === 0}
             loading={pending}
             onClick={() =>
               run(
-                () => bulkAcceptAction({ reportIds: picked }),
+                () => bulkAcceptAction({ reportIds: selected }),
                 (r) => (toast.success(t("acceptedSummary", r)), setPicked([]), router.refresh()),
               )
             }
           >
             <Check aria-hidden />
-            {t("bulkAccept", { n: picked.length })}
+            {t("bulkAccept", { n: selected.length })}
           </Button>
         </div>
       ) : null}
@@ -102,8 +110,7 @@ export function ReviewQueue({ rows, canReview }: { rows: QueueRow[]; canReview: 
                 {r.project.name} · {r.author.name}
               </Link>
               <p className="text-xs text-ink-500">
-                <DateText value={r.workDate} /> · {r._count.tasks} {t("columns.tasks")} · {r._count.media}{" "}
-                {t("columns.photos")}
+                <DateText value={r.workDate} /> · {r.taskCount} {t("columns.tasks")} · {r.photos} {t("columns.photos")}
                 {r.summary ? ` · ${r.summary.slice(0, 80)}` : ""}
               </p>
               <span className="mt-2 flex flex-wrap gap-1 md:hidden">

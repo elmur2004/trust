@@ -3,12 +3,13 @@
  * rates and margin; without it the DTO carries prices and totals only. Clients never use this repo (phase 7 portal).
  */
 import "server-only";
-import { normalizeArabic } from "@/lib/arabic";
+import { idsMatching } from "@/lib/arabic-search";
 import { assertCan, can, type Ctx } from "@/lib/auth/permissions";
 import { db } from "@/lib/db";
 import type { Prisma } from "@/generated/prisma/client";
 import { D, estimateMargin, splitByPercents } from "@/lib/money";
-import { dateOnly } from "@/lib/time";
+import { toLatinDigits } from "@/lib/digits";
+import { dateOnly, todayCairo } from "@/lib/time";
 import type { ListFilter } from "./schema";
 
 export const PAGE_SIZE = 30;
@@ -28,33 +29,41 @@ export interface EstimateListRow {
   validUntil: string | null;
 }
 
+const arabicDigits = (w: string) => toLatinDigits(w).replace(/\d/g, (d) => "٠١٢٣٤٥٦٧٨٩"[Number(d)]!);
+
+/** Words of a search box, as typed (not normalised: `idsMatching` accepts every spelling itself). */
+const wordsOf = (q: string) => q.trim().split(/\s+/).filter(Boolean).slice(0, 8);
+
+/** Every word must be in the title, the number or the client, whatever the Arabic spelling or digits. */
+async function searchWords(q: string): Promise<Prisma.EstimateWhereInput[]> {
+  return Promise.all(
+    wordsOf(q).map(async (w) => ({
+      OR: [
+        { id: { in: await idsMatching("Estimate", w) } },
+        { clientId: { in: await idsMatching("Client", w) } },
+        // a title written with Arabic digits, searched with either kind
+        ...(/\d/.test(toLatinDigits(w)) ? [{ title: { contains: arabicDigits(w) } }] : []),
+      ],
+    })),
+  );
+}
+
 export async function listEstimates(
   ctx: Ctx,
   f: ListFilter,
 ): Promise<{ rows: EstimateListRow[]; total: number; pageSize: number }> {
   assertCan(ctx, "estimate.view");
-  const words = f.q ? normalizeArabic(f.q).split(" ").filter(Boolean) : [];
   const where: Prisma.EstimateWhereInput = {
     kind: "ESTIMATE",
     ...(f.clientId ? { clientId: f.clientId } : {}),
-    ...(words.length
-      ? {
-          AND: words.map((w) => ({
-            OR: [
-              { title: { contains: w, mode: "insensitive" as const } },
-              { number: { contains: w.toUpperCase() } },
-              { client: { name: { contains: w } } },
-            ],
-          })),
-        }
-      : {}),
+    ...(f.q ? { AND: await searchWords(f.q) } : {}),
     ...(f.status ? { versions: { some: { status: f.status } } } : {}),
   };
   const [total, rows] = await Promise.all([
     db.estimate.count({ where }),
     db.estimate.findMany({
       where,
-      orderBy: { updatedAt: "desc" },
+      orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
       skip: (f.page - 1) * PAGE_SIZE,
       take: PAGE_SIZE,
       select: {
@@ -138,6 +147,16 @@ export async function versionIdFor(ctx: Ctx, estimateId: string, versionNo: numb
   return v?.id ?? null;
 }
 
+export async function latestVersionNo(ctx: Ctx, estimateId: string) {
+  assertCan(ctx, "estimate.view");
+  const v = await db.estimateVersion.findFirst({
+    where: { estimateId },
+    orderBy: { versionNo: "desc" },
+    select: { versionNo: true },
+  });
+  return v?.versionNo ?? null;
+}
+
 export interface EditorLine {
   id: string;
   sectionId: string;
@@ -158,6 +177,7 @@ export interface EditorLine {
   lineTotal: string;
   contractorId: string | null;
   contractorName: string | null;
+  contractorArchived: boolean;
   clientSuppliedMaterials: boolean;
   clientNote: string | null;
   missingPrice: boolean;
@@ -182,14 +202,16 @@ export async function getEditor(ctx: Ctx, versionId: string) {
           kind: true,
           areaM2: true,
           client: { select: { id: true, name: true, code: true } },
+          _count: { select: { versions: { where: { sentAt: { not: null } } } } },
         },
       },
       region: { select: { id: true, nameAr: true } },
       sections: { orderBy: [{ sortOrder: "asc" }, { id: "asc" }] },
       lines: {
         orderBy: [{ sortOrder: "asc" }, { id: "asc" }],
-        include: { contractor: { select: { name: true } } },
+        include: { contractor: { select: { name: true, isActive: true } } },
       },
+      decisionEvidence: { select: { id: true, fileName: true, mime: true } },
       paymentTerms: { orderBy: { sortOrder: "asc" } },
     },
   });
@@ -222,6 +244,7 @@ export async function getEditor(ctx: Ctx, versionId: string) {
       lineTotal: l.lineTotal.toFixed(2),
       contractorId: internal ? l.contractorId : null,
       contractorName: internal ? (l.contractor?.name ?? null) : null,
+      contractorArchived: internal && l.contractor?.isActive === false,
       clientSuppliedMaterials: l.clientSuppliedMaterials,
       clientNote: l.clientNote,
       missingPrice: l.missingPrice && l.overrideUnitPrice === null,
@@ -245,6 +268,8 @@ export async function getEditor(ctx: Ctx, versionId: string) {
       kind: v.estimate.kind,
       areaM2: v.estimate.areaM2?.toString() ?? null,
       client: v.estimate.client,
+      /** Sent to this client already: the draft can't change it (copy to a new estimate instead). */
+      clientFixed: !!v.estimate.client && v.estimate._count.versions > 0,
     },
     version: {
       id: v.id,
@@ -255,6 +280,7 @@ export async function getEditor(ctx: Ctx, versionId: string) {
       supervisionPct: v.supervisionPct.toString(),
       discountAmount: v.discountAmount.toFixed(2),
       discountReason: v.discountReason,
+      discountReasonOnPdf: v.discountReasonOnPdf,
       taxPct: v.taxPct.toString(),
       subtotalMaterials: internal ? v.subtotalMaterials.toFixed(2) : null,
       subtotalLabor: internal ? v.subtotalLabor.toFixed(2) : null,
@@ -263,6 +289,9 @@ export async function getEditor(ctx: Ctx, versionId: string) {
       taxAmount: v.taxAmount.toFixed(2),
       grandTotal: v.grandTotal.toFixed(2),
       validUntil: v.validUntil ? dateOnly(v.validUntil) : null,
+      /** Past its validity date: it can no longer be accepted; a new version is the way out. */
+      expired:
+        v.status === "EXPIRED" || (v.status === "SENT" && !!v.validUntil && dateOnly(v.validUntil) < todayCairo()),
       notes: v.notes,
       terms: v.terms,
       editRevision: v.editRevision,
@@ -280,6 +309,7 @@ export async function getEditor(ctx: Ctx, versionId: string) {
       status: x.status,
       sentAt: x.sentAt?.toISOString() ?? null,
     })),
+    decision: await decisionOf(v),
     sections: v.sections.map((s) => ({
       id: s.id,
       titleAr: s.titleAr,
@@ -309,22 +339,102 @@ export async function getEditor(ctx: Ctx, versionId: string) {
   };
 }
 
-/** Clients for the estimate header picker (full CRM in phase 3). */
+/** Clients for the estimate header picker. */
 export async function clientOptions(ctx: Ctx, q?: string) {
   assertCan(ctx, "estimate.view");
-  const words = q ? normalizeArabic(q).split(" ").filter(Boolean) : [];
+  const and = await Promise.all(wordsOf(q ?? "").map(async (w) => ({ id: { in: await idsMatching("Client", w) } })));
   return db.client.findMany({
-    where: words.length
-      ? {
-          AND: words.map((w) => ({
-            OR: [{ name: { contains: w } }, { code: { contains: w.toUpperCase() } }, { phone: { contains: w } }],
-          })),
-        }
-      : {},
+    where: and.length ? { AND: and } : {},
     orderBy: { name: "asc" },
     take: 20,
     select: { id: true, name: true, code: true, phone: true },
   });
+}
+
+export async function clientOption(ctx: Ctx, id: string) {
+  assertCan(ctx, "estimate.view");
+  const c = await db.client.findUnique({ where: { id }, select: { id: true, name: true, code: true } });
+  return c ? { id: c.id, label: c.name, hint: c.code } : undefined;
+}
+
+/** Estimates to copy from: the id is the latest version's. */
+export interface CopyOption {
+  id: string;
+  label: string;
+  hint: string;
+  title: string;
+  regionId: string;
+  areaM2: string | null;
+}
+
+async function copyOptionsWhere(where: Prisma.EstimateWhereInput): Promise<CopyOption[]> {
+  const rows = await db.estimate.findMany({
+    where: { kind: "ESTIMATE", ...where },
+    orderBy: { updatedAt: "desc" },
+    take: 20,
+    select: {
+      title: true,
+      number: true,
+      areaM2: true,
+      client: { select: { name: true } },
+      versions: { orderBy: { versionNo: "desc" }, take: 1, select: { id: true, regionId: true } },
+    },
+  });
+  return rows.flatMap((e) =>
+    e.versions[0]
+      ? [
+          {
+            id: e.versions[0].id,
+            label: e.title,
+            hint: [e.number, e.client?.name].filter(Boolean).join(" · "),
+            title: e.title,
+            regionId: e.versions[0].regionId,
+            areaM2: e.areaM2?.toString() ?? null,
+          },
+        ]
+      : [],
+  );
+}
+
+export async function estimateOptions(ctx: Ctx, q?: string) {
+  assertCan(ctx, "estimate.view");
+  return copyOptionsWhere(q?.trim() ? { AND: await searchWords(q) } : {});
+}
+
+/** The option for "copy this one to a new estimate" (`versionId` = the version open in the editor). */
+export async function copyOption(ctx: Ctx, versionId: string): Promise<CopyOption | undefined> {
+  assertCan(ctx, "estimate.view");
+  const v = await db.estimateVersion.findUnique({
+    where: { id: versionId },
+    select: { estimateId: true, regionId: true },
+  });
+  if (!v) return undefined;
+  const [o] = await copyOptionsWhere({ id: v.estimateId });
+  return o ? { ...o, id: versionId, regionId: v.regionId } : undefined;
+}
+
+/** How and when the client answered, for the version page. */
+async function decisionOf(v: {
+  acceptedAt: Date | null;
+  rejectedAt: Date | null;
+  rejectedReason: string | null;
+  decisionNote: string | null;
+  decisionChannel: string | null;
+  decidedById: string | null;
+  decisionEvidence: { id: string; fileName: string | null; mime: string } | null;
+}) {
+  const at = v.acceptedAt ?? v.rejectedAt;
+  if (!at) return null;
+  const by = v.decidedById ? await db.user.findUnique({ where: { id: v.decidedById }, select: { name: true } }) : null;
+  const e = v.decisionEvidence;
+  return {
+    at: at.toISOString(),
+    accepted: !!v.acceptedAt,
+    by: by?.name ?? null,
+    channel: v.decisionChannel,
+    note: v.acceptedAt ? v.decisionNote : v.rejectedReason,
+    evidence: e ? { id: e.id, name: e.fileName, image: e.mime.startsWith("image/") } : null,
+  };
 }
 
 export const isZero = (x: string) => D(x).isZero();

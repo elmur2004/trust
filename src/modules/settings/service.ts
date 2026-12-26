@@ -8,6 +8,8 @@ import { audit } from "@/lib/audit";
 import { assertCan, can, settingActionFor, type Ctx } from "@/lib/auth/permissions";
 import type { db as Db, Tx } from "@/lib/db";
 import { Forbidden, Validation } from "@/lib/errors";
+import { sum } from "@/lib/money";
+import { OPTIONAL_GROUPS } from "@/modules/notifications/events";
 import { z } from "zod";
 import { SETTING_GROUPS, type FieldType, type SettingGroup } from "./groups";
 
@@ -31,6 +33,8 @@ export const SETTING_DEFAULTS = {
     "شركة TRUST For Construction & Decoration هي صاحبة الحق في تمديد صلاحية العرض أو تعديل الأسعار",
   /** Quick-insert text for a line's client note (the most common one in the company's estimates). */
   "estimate.materialsNote": "السعر يختلف بناءً على تعديل اختيار الخامات من قبل العميل أو المهندس المسئول",
+  /** Which layout "client PDF" opens first; the others stay one click away. */
+  "estimate.defaultPdfVariant": "client-summary",
   "quotation.validityDays": 14,
   "quotation.defaultTerms": "عرض السعر ساري حتى تاريخ الصلاحية. يبدأ العمل بعد سداد قيمة الخدمة.",
   "attendance.radiusDefaultM": 100,
@@ -40,9 +44,7 @@ export const SETTING_DEFAULTS = {
   "attendance.pingsPerDay": { min: 2, max: 4 },
   "attendance.pingOkMin": 10,
   "attendance.pingLateMin": 30,
-  "attendance.graceLateMin": 15,
   "attendance.morningWindow": { from: "07:00", to: "07:30" },
-  "attendance.requirePasskey": false,
   "attendance.autoCloseAt": "23:59",
   "attendance.travelCountsAsWork": true,
   "attendance.travelCapMin": 120,
@@ -51,12 +53,16 @@ export const SETTING_DEFAULTS = {
   "attendance.rejectedAttemptsForException": 3,
   "attendance.checkoutRequiresReport": true, // phase 6: the daily report is written at check-out (site engineers)
   "attendance.challengesPerMinute": 10,
-  "payroll.daysPerMonth": 30,
+  "attendance.flagForeignIp": true, // a check-in from a network outside Egypt is marked for review, never refused
+  "inventory.requireReceiptPhoto": true, // a receipt needs a photo of the goods or the delivery note (or a reason)
+  "inventory.requireSignature": true, // M5: every receipt and handover recorded on site is signed on the phone by who records it
   "payroll.payoutDay": 2,
   "payroll.disputeWindowHours": 48,
   "finance.lock.overdueDays": 3,
   "finance.invoice.dueDays": 7,
   "crm.requirePaidEstimateQuotation": false,
+  /** In-app and push defaults per optional group, for people who never chose (mandatory groups are always on). */
+  "notifications.defaults": {} as Partial<Record<string, { inApp: boolean; push: boolean }>>,
   "finance.lock.negativeTolerance": "0",
   "media.selfieRetentionMonths": 12,
   "media.zipMaxFiles": 200, // phase 6 Q14: larger selections are split by the user
@@ -105,6 +111,8 @@ export async function setSetting<K extends SettingKey>(tx: Tx, ctx: Ctx, key: K,
 
 // ───────── the settings editor (phase 9) ─────────
 
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
 const fieldSchema = (t: FieldType): z.ZodType => {
   switch (t.kind) {
     case "text":
@@ -121,9 +129,34 @@ const fieldSchema = (t: FieldType): z.ZodType => {
     case "bool":
       return z.boolean();
     case "time":
-      return z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "TIME_FORMAT");
+      return z.string().regex(HHMM, "TIME_FORMAT");
     case "lines":
       return z.array(z.string().trim().min(1).max(60)).min(1).max(t.max);
+    case "select":
+      return z.enum(t.options);
+    case "range": {
+      const n = z.number().int().min(t.min).max(t.max);
+      return z.object({ min: n, max: n }).refine((v) => v.min <= v.max, "RANGE_ORDER");
+    }
+    case "window": {
+      const hhmm = z.string().regex(HHMM, "TIME_FORMAT");
+      return z.object({ from: hhmm, to: hhmm }).refine((v) => v.from < v.to, "WINDOW_ORDER");
+    }
+    case "terms":
+      return z
+        .array(
+          z.object({
+            label: z.string().trim().min(1).max(120),
+            percent: z.string().regex(/^\d{1,3}(\.\d{1,2})?$/, "DECIMAL_FORMAT"),
+          }),
+        )
+        .min(1)
+        .max(12)
+        .refine((v) => sum(v.map((x) => x.percent)).eq(100), "TERMS_TOTAL");
+    case "notifyDefaults": {
+      const choice = z.object({ inApp: z.boolean(), push: z.boolean() });
+      return z.strictObject(Object.fromEntries(OPTIONAL_GROUPS.map((g) => [g, choice.optional()])));
+    }
   }
 };
 
@@ -152,6 +185,14 @@ const canSet = (ctx: Ctx, key: string) => {
   }
 };
 
+/** JSON with sorted keys, so the same value written in another order is not a change. */
+const stable = (v: unknown): string =>
+  JSON.stringify(v, (_, x) =>
+    x && typeof x === "object" && !Array.isArray(x)
+      ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b)))
+      : x,
+  );
+
 /** Saves the keys of one group the user may change (each validated with the group's bounds), audited per key. */
 export async function updateSettings(db: typeof Db, ctx: Ctx, group: SettingGroup, raw: unknown) {
   if (!can(ctx, "settings.manage") && !can(ctx, "settings.money")) throw Forbidden();
@@ -162,8 +203,12 @@ export async function updateSettings(db: typeof Db, ctx: Ctx, group: SettingGrou
   const keys = Object.keys(input).filter((k) => input[k] !== undefined);
   if (!keys.length) return { saved: 0 };
   for (const k of keys) assertCan(ctx, settingActionFor(k));
-  await db.$transaction(async (tx) => {
-    for (const k of keys) await setSetting(tx, ctx, k as SettingKey, input[k] as never);
+  const saved = await db.$transaction(async (tx) => {
+    // only what changed: the audit log shows the edit, not the whole form
+    const before = await getSettings(tx, keys as SettingKey[]);
+    const changed = keys.filter((k) => stable(before[k as SettingKey]) !== stable(input[k]));
+    for (const k of changed) await setSetting(tx, ctx, k as SettingKey, input[k] as never);
+    return changed.length;
   });
-  return { saved: keys.length };
+  return { saved };
 }

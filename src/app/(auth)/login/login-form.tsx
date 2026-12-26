@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { PasswordInput } from "@/components/trust/password-input";
 import { Field, Input } from "@/components/ui/input";
 import { authClient } from "@/lib/auth/client";
+import { syncLocaleAction } from "@/modules/users/actions";
 
 /** Signs in over HTTP (/api/auth/sign-in/username) so Better Auth's rate limit applies. Phone works too. */
 export function LoginForm({ next }: { next: string | null }) {
@@ -31,6 +32,7 @@ export function LoginForm({ next }: { next: string | null }) {
       else setError(t("errors.generic"));
       return;
     }
+    await syncLocaleAction().catch(() => undefined); // the language follows the account to a new device
     router.replace(next ?? "/");
     router.refresh();
   }

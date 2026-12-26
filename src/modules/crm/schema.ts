@@ -85,10 +85,18 @@ export const visitInput = z.object({
   engineerId: zId.nullish().or(z.literal("").transform(() => null)),
   address: zOpt(300),
   isPaid: z.boolean().default(false),
+  /** A pasted map link or coordinates. Left out = keep what is saved; empty = remove the pin. */
+  place: zOpt(2000),
+  /** What whoever goes should know. Left out = keep. */
+  notes: zOpt(1000),
 });
 export type VisitInput = z.output<typeof visitInput>;
 
-export const completeVisitInput = z.object({ visitId: zId, outcome: z.string().trim().min(2).max(2000) });
+export const completeVisitInput = z.object({
+  visitId: zId,
+  outcome: z.string().trim().min(2).max(2000),
+  clientMutationId: z.string().uuid().optional(),
+});
 export const cancelVisitInput = z.object({ visitId: zId, reason: z.string().trim().min(3).max(500) });
 
 export const clientFilter = z.object({

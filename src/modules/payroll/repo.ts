@@ -3,12 +3,15 @@
  * dispute window on, and never reviewer comments (`ownPayslips` / `ownPayslip`, the "self" DTO).
  */
 import "server-only";
-import { assertCan, LIST, type Ctx } from "@/lib/auth/permissions";
+import { assertCan, LIST, roleAllows, type Ctx } from "@/lib/auth/permissions";
 import { db } from "@/lib/db";
 import { NotFound } from "@/lib/errors";
 import { round2 } from "@/lib/money";
-import { dateOnly } from "@/lib/time";
+import { asDbDate, dateOnly } from "@/lib/time";
+import { measuredNow } from "./overtime";
+import { dayDetail } from "@/modules/attendance/repo";
 import { custodyBalanceOf } from "@/modules/custody/service";
+import { PAYROLL_FROZEN } from "./frozen";
 import { policyRulesSchema } from "./policy";
 
 const VISIBLE_TO_EMPLOYEE = ["DISPUTE_WINDOW", "LOCKED", "PAID"] as const;
@@ -138,9 +141,12 @@ export async function runDetail(ctx: Ctx, runId: string) {
     },
   });
   const openComments = await db.payrollComment.count({ where: { runId, resolvedAt: null } });
+  // a run the owner never approved can be removed (made for the wrong month)
+  const deletable = !(PAYROLL_FROZEN as readonly string[]).includes(r.status);
   return {
     run: headDto(r),
     openComments,
+    deletable,
     payslips: payslips.map((p) => ({
       id: p.id,
       employeeId: p.employeeId,
@@ -217,6 +223,45 @@ const lineDto = (l: {
 });
 export type PayslipLineDTO = ReturnType<typeof lineDto>;
 
+/**
+ * Confirmed absences of the month that the payslip does not deduct because of what is known since: the day was
+ * corrected or punches arrived (the person was there), or it turned out to be a holiday or weekend.
+ */
+async function absencesNotDeducted(employeeId: string, from: Date, to: Date, lineKeys: string[]) {
+  const confirmed = await db.attendanceException.findMany({
+    where: { employeeId, kind: "ABSENCE", status: "CONFIRMED", workDate: { gte: from, lte: to } },
+    orderBy: { workDate: "asc" },
+    select: { id: true, workDate: true },
+  });
+  const open = confirmed.filter((x) => !lineKeys.includes(`ABSENCE:${x.id}`));
+  if (!open.length) return [];
+  const dates = open.map((x) => x.workDate);
+  const [days, holidays, emp] = await Promise.all([
+    db.attendanceDay.findMany({
+      where: { employeeId, workDate: { in: dates }, status: { in: ["PRESENT", "LATE", "INCOMPLETE"] } },
+      select: { workDate: true },
+    }),
+    db.holiday.findMany({ where: { date: { in: dates } }, select: { date: true } }),
+    db.employee.findUniqueOrThrow({
+      where: { id: employeeId },
+      select: { schedule: { select: { weekendDays: true } } },
+    }),
+  ]);
+  const present = new Set(days.map((d) => dateOnly(d.workDate)));
+  const off = new Set(holidays.map((h) => dateOnly(h.date)));
+  const weekend = emp.schedule?.weekendDays ?? [5];
+  return open.flatMap((x) => {
+    const workDate = dateOnly(x.workDate);
+    const reason =
+      off.has(workDate) || weekend.includes(asDbDate(workDate).getUTCDay())
+        ? ("NOT_WORK_DAY" as const)
+        : present.has(workDate)
+          ? ("PRESENT" as const)
+          : null;
+    return reason ? [{ exceptionId: x.id, workDate, reason }] : [];
+  });
+}
+
 const lineSelect = {
   id: true,
   lineKey: true,
@@ -291,7 +336,14 @@ export async function payslipDetail(ctx: Ctx, payslipId: string) {
     },
   });
   const custody = await custodyBalanceOf(db, p.employeeId);
+  const notDeducted = await absencesNotDeducted(
+    p.employeeId,
+    p.run.periodFrom,
+    p.run.periodTo,
+    p.lines.map((l) => l.lineKey),
+  );
   return {
+    notDeducted,
     id: p.id,
     run: headDto(p.run),
     employeeId: p.employeeId,
@@ -347,7 +399,9 @@ export async function ownPayslips(ctx: Ctx) {
     select: {
       id: true,
       net: true,
-      run: { select: { periodYear: true, periodMonth: true, status: true, disputeWindowEndsAt: true } },
+      run: {
+        select: { periodYear: true, periodMonth: true, status: true, disputeWindowEndsAt: true, payoutDate: true },
+      },
       _count: { select: { disputes: { where: { status: "PENDING" } } } },
     },
   });
@@ -357,6 +411,7 @@ export async function ownPayslips(ctx: Ctx) {
     month: p.run.periodMonth,
     status: p.run.status,
     net: p.net.toFixed(2),
+    payoutDate: p.run.payoutDate ? dateOnly(p.run.payoutDate) : null,
     windowEndsAt: p.run.status === "DISPUTE_WINDOW" ? (p.run.disputeWindowEndsAt?.toISOString() ?? null) : null,
     pendingDisputes: p._count.disputes,
   }));
@@ -380,11 +435,27 @@ export async function ownPayslip(ctx: Ctx, payslipId: string) {
             orderBy: { createdAt: "asc" },
             select: { id: true, status: true, outcome: true, reason: true, resolution: true, payslipLineId: true },
           },
-          run: { select: { periodYear: true, periodMonth: true, status: true, disputeWindowEndsAt: true } },
+          run: {
+            select: {
+              periodYear: true,
+              periodMonth: true,
+              periodFrom: true,
+              periodTo: true,
+              status: true,
+              disputeWindowEndsAt: true,
+              payoutDate: true,
+            },
+          },
         },
       })
     : null;
   if (!p) throw NotFound("القسيمة");
+  const notDeducted = await absencesNotDeducted(
+    emp!.id,
+    p.run.periodFrom,
+    p.run.periodTo,
+    p.lines.map((l) => l.lineKey),
+  );
   const open =
     p.run.status === "DISPUTE_WINDOW" && !!p.run.disputeWindowEndsAt && p.run.disputeWindowEndsAt > new Date();
   return {
@@ -392,8 +463,10 @@ export async function ownPayslip(ctx: Ctx, payslipId: string) {
     year: p.run.periodYear,
     month: p.run.periodMonth,
     status: p.run.status,
+    payoutDate: p.run.payoutDate ? dateOnly(p.run.payoutDate) : null,
+    notDeducted: notDeducted.map((x) => ({ workDate: x.workDate, reason: x.reason })),
     windowEndsAt: open ? p.run.disputeWindowEndsAt!.toISOString() : null,
-    canDispute: open,
+    canDispute: open && roleAllows(ctx.role, "payroll.dispute"),
     name: p.employeeNameSnapshot,
     jobTitle: p.jobTitleSnapshot,
     earnings: p.earnings.toFixed(2),
@@ -448,8 +521,13 @@ export async function overtimeQueue(ctx: Ctx) {
       status: true,
       decisionNote: true,
       createdById: true,
+      cancelReason: true,
       employee: { select: { id: true, fullName: true, userId: true } },
     },
+  });
+  const frozen = await db.payrollRun.findMany({
+    where: { status: { in: [...PAYROLL_FROZEN] } },
+    select: { periodFrom: true, periodTo: true },
   });
   return rows.map((r) => ({
     id: r.id,
@@ -457,9 +535,117 @@ export async function overtimeQueue(ctx: Ctx) {
     minutes: r.minutes,
     reason: r.reason,
     status: r.status,
-    note: r.decisionNote,
+    note: r.cancelReason ?? r.decisionNote,
+    /** Payroll has approved that day: nothing about the request can change any more. */
+    frozen: frozen.some((f) => r.workDate >= f.periodFrom && r.workDate <= f.periodTo),
     employee: { id: r.employee.id, name: r.employee.fullName },
     own: r.employee.userId === ctx.userId,
     mine: r.createdById === ctx.userId,
   }));
+}
+
+// ───────── where a payslip line comes from ─────────
+
+export const EVIDENCE_TYPES = [
+  "AttendanceException",
+  "AttendanceDay",
+  "OvertimeRequest",
+  "LeaveRecord",
+  "PayrollAdjustment",
+] as const;
+export type EvidenceType = (typeof EVIDENCE_TYPES)[number];
+
+const who = { select: { id: true, fullName: true } } as const;
+
+/**
+ * The record behind a line: the attendance day (of the day itself or of its exception), the overtime request, the
+ * leave, or the carried adjustment with its dispute. Staff only; the day is read with attendance.view.
+ */
+export async function evidenceDetail(ctx: Ctx, type: EvidenceType, id: string) {
+  assertCan(ctx, "payroll.view");
+  if (type === "AttendanceException" || type === "AttendanceDay") {
+    const flagged =
+      type === "AttendanceException"
+        ? await db.attendanceException.findUnique({
+            where: { id },
+            select: { workDate: true, employee: who, kind: true, status: true, resolution: true },
+          })
+        : null;
+    const row =
+      flagged ??
+      (type === "AttendanceDay"
+        ? await db.attendanceDay.findUnique({ where: { id }, select: { workDate: true, employee: who } })
+        : null);
+    if (!row) throw NotFound("اليوم");
+    const workDate = dateOnly(row.workDate);
+    return {
+      type: "day" as const,
+      employee: row.employee,
+      workDate,
+      exception: flagged ? { kind: flagged.kind, status: flagged.status, note: flagged.resolution } : null,
+      day: await dayDetail(ctx, row.employee.id, workDate),
+    };
+  }
+  if (type === "OvertimeRequest") {
+    const r = await db.overtimeRequest.findUnique({
+      where: { id },
+      select: {
+        employee: who,
+        employeeId: true,
+        workDate: true,
+        minutes: true,
+        reason: true,
+        status: true,
+        decisionNote: true,
+      },
+    });
+    if (!r) throw NotFound("الطلب");
+    const { employeeId, ...request } = r;
+    const emp = await db.employee.findUniqueOrThrow({
+      where: { id: employeeId },
+      select: { id: true, userId: true, schedule: { select: { endTime: true } } },
+    });
+    // what the day shows now, which is the most that is paid for this request
+    const measured = await measuredNow(db, emp, dateOnly(r.workDate));
+    return {
+      type: "overtime" as const,
+      ...request,
+      workDate: dateOnly(r.workDate),
+      measured: measured === "unverified" ? 0 : measured,
+    };
+  }
+  if (type === "LeaveRecord") {
+    const r = await db.leaveRecord.findUnique({
+      where: { id },
+      select: { employee: who, from: true, to: true, type: true, note: true },
+    });
+    if (!r) throw NotFound("الإجازة");
+    return {
+      type: "leave" as const,
+      employee: r.employee,
+      from: dateOnly(r.from),
+      to: dateOnly(r.to),
+      leaveType: r.type,
+      note: r.note,
+    };
+  }
+  const a = await db.payrollAdjustment.findUnique({
+    where: { id },
+    select: {
+      employee: who,
+      amount: true,
+      reason: true,
+      sourceRun: { select: { id: true, periodMonth: true, periodYear: true } },
+      sourceDispute: { select: { payslipId: true, reason: true, resolution: true } },
+    },
+  });
+  if (!a) throw NotFound("التسوية");
+  return {
+    type: "adjustment" as const,
+    employee: a.employee,
+    amount: a.amount.toFixed(2),
+    reason: a.reason,
+    run: { id: a.sourceRun.id, month: a.sourceRun.periodMonth, year: a.sourceRun.periodYear },
+    dispute: a.sourceDispute,
+  };
 }

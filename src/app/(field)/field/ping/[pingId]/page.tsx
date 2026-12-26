@@ -4,6 +4,9 @@ import { LIST } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import { PingScreen } from "@/modules/attendance/components/ping-screen";
 import { pingForUser } from "@/modules/attendance/repo";
+import { titleFrom } from "@/lib/i18n/metadata";
+
+export const generateMetadata = titleFrom("titles", "ping");
 
 export default async function PingPage({ params }: { params: Promise<{ pingId: string }> }) {
   const ctx = await requirePermission("attendance.checkIn", LIST);

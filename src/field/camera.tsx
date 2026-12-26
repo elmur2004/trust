@@ -8,10 +8,16 @@ import { useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 import { InlineError } from "@/components/trust/inline-error";
 import { Button } from "@/components/ui/button";
+import { watchGrantedPosition } from "./position";
 
 export interface CapturedPhoto {
   blob: Blob;
   url: string;
+  /** The moment of the shutter, by the phone's clock. */
+  takenAt?: string;
+  /** Where the phone was, only when location was already allowed: the camera never asks for it. */
+  lat?: number;
+  lng?: number;
 }
 
 const stampTime = () =>
@@ -38,6 +44,12 @@ export function CameraCapture({
   const [ready, setReady] = useState(false);
   const [mode, setMode] = useState(facing);
   const [attempt, setAttempt] = useState(0);
+  const position = useRef<ReturnType<typeof watchGrantedPosition> | null>(null);
+  useEffect(() => {
+    const watcher = watchGrantedPosition(navigator);
+    position.current = watcher;
+    return watcher.stop;
+  }, []);
 
   useEffect(() => {
     let stream: MediaStream | null = null;
@@ -82,7 +94,8 @@ export function CameraCapture({
     g.font = `${Math.round(band * 0.5)}px sans-serif`;
     g.textBaseline = "middle";
     g.fillText(`TRUST · ${stamp} · ${stampTime()}`, 12, h - band / 2);
-    c.toBlob((b) => b && onCapture({ blob: b, url: URL.createObjectURL(b) }), "image/jpeg", 0.8);
+    const shot = { takenAt: new Date().toISOString(), ...position.current?.read() };
+    c.toBlob((b) => b && onCapture({ blob: b, url: URL.createObjectURL(b), ...shot }), "image/jpeg", 0.8);
   };
 
   return (

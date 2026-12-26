@@ -8,12 +8,14 @@ export const dynamic = "force-dynamic";
 
 const params = z.object({ conversationId: z.string().min(1).max(64) });
 
-/** GET …/messages[?after=<id>] — the last page, or what came after a message (SSE follow-up and 15 s polling). */
+/** GET …/messages[?after=<id>|before=<id>|only=<id>] — the last page, what came after, older history, or one again. */
 export const GET = route<{ conversationId: string }>(async (req, { params: p }) => {
   const ctx = await requireCtx();
   const { conversationId } = params.parse(await p);
-  const after = new URL(req.url).searchParams.get("after");
-  return ok(await messagesPage(ctx, conversationId, { after }));
+  const q = new URL(req.url).searchParams;
+  return ok(
+    await messagesPage(ctx, conversationId, { after: q.get("after"), before: q.get("before"), only: q.get("only") }),
+  );
 });
 
 /** POST …/messages — send (idempotent by clientMutationId; 201, 200 on replay). */

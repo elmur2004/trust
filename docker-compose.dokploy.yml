@@ -22,6 +22,8 @@ x-app-env: &app-env
   VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@trust.invalid}
   MEDIA_ROOT: /data/media
   MEDIA_ACCEL: "0"
+  # address search on the project map: empty = OpenStreetMap, "off" = no search (docs/runbook.md)
+  GEOCODER_URL: ${GEOCODER_URL:-}
   TZ_BUSINESS: Africa/Cairo
 
 services:

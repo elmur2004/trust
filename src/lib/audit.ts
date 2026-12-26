@@ -10,6 +10,7 @@ export const AUDIT_ACTIONS = [
   "auth.login",
   "auth.password.change",
   "user.create",
+  "user.update",
   "user.bootstrap", // scripts/ops/bootstrap.ts: the first owner account on an empty production database
   "user.role.change",
   "user.password.reset",
@@ -25,6 +26,9 @@ export const AUDIT_ACTIONS = [
   "catalog.material.save",
   "catalog.item.save",
   "catalog.item.bom",
+  "catalog.item.bundles",
+  "catalog.item.fixedPrice",
+  "catalog.item.fixedBulk",
   "catalog.archive",
   "catalog.price.add",
   "catalog.price.bulk",
@@ -53,6 +57,7 @@ export const AUDIT_ACTIONS = [
   "client.create",
   "client.update",
   "client.stage",
+  "client.file.hide",
   "visit.schedule",
   "visit.update",
   "service.save",
@@ -60,6 +65,7 @@ export const AUDIT_ACTIONS = [
   "quotation.send",
   "quotation.decision",
   "quotation.duplicate",
+  "quotation.discard",
   "quotation.expire",
   "invoice.create",
   "invoice.issue",
@@ -70,6 +76,7 @@ export const AUDIT_ACTIONS = [
   "project.status",
   "project.members",
   "project.plan",
+  "project.cancel",
   "stock.post",
   "stock.variance.approve",
   "stock.variance.reject",
@@ -87,6 +94,10 @@ export const AUDIT_ACTIONS = [
   "contractor.assign",
   "contractor.payment",
   "contractor.payment.void",
+  // supplier bills
+  "purchase.bill.record",
+  "purchase.bill.void",
+  "purchase.bill.scan",
   // attendance (phase 5)
   "attendance.checkIn",
   "attendance.checkOut",
@@ -96,6 +107,12 @@ export const AUDIT_ACTIONS = [
   "attendance.morning",
   "attendance.fingerprint.import",
   "attendance.leave",
+  "attendance.leave.delete",
+  "attendance.manual.create",
+  "attendance.manual.cancel",
+  "attendance.fingerprint.link",
+  "attendance.fingerprint.release",
+  "device.revoke",
   "device.register",
   "device.approve",
   // tasks, reports, media (phase 6)
@@ -103,6 +120,8 @@ export const AUDIT_ACTIONS = [
   "task.update",
   "task.cancel",
   "task.status",
+  "task.check",
+  "task.move",
   "task.template",
   "report.submit",
   "report.review",
@@ -110,11 +129,15 @@ export const AUDIT_ACTIONS = [
   "media.unpublish",
   "media.hide",
   "media.suggest",
+  "media.unsuggest",
   // custody, client finance, portal, chat (phase 7)
   "invoice.void",
   "payment.record",
   "payment.void",
   "payment.allocate",
+  "payment.receipt",
+  "milestone.save",
+  "milestone.delete",
   "portal.lock",
   "portal.unlock",
   "portal.override",
@@ -123,11 +146,13 @@ export const AUDIT_ACTIONS = [
   "custody.review",
   "custody.advance",
   "custody.cancel",
+  "custody.edit",
   "custody.return",
   "custody.correct",
   "custody.settle",
   "chat.edit",
   "chat.delete",
+  "invoice.requestPayment",
   "changeOrder.clientDecision",
   // payroll (phase 8)
   "payroll.create",
@@ -143,6 +168,9 @@ export const AUDIT_ACTIONS = [
   "payroll.dispute",
   "payroll.disputeResolve",
   "payroll.policy",
+  "payroll.delete",
+  "salary.void",
+  "overtime.cancel",
   "employee.create",
   "employee.update",
   "salary.change",
@@ -189,6 +217,21 @@ export function redact(value: unknown): unknown {
 const toJson = (v: unknown) =>
   v === undefined ? undefined : (JSON.parse(JSON.stringify(redact(v))) as Prisma.InputJsonValue);
 
+/**
+ * The address the current request came from (the reverse proxy's forwarded header), so every action made from a
+ * browser or a phone records it. The worker, the seed and tests without a request have none. Imported lazily:
+ * scripts outside Next load this file too.
+ */
+async function requestIp(): Promise<string | null> {
+  try {
+    const { headers } = await import("next/headers");
+    const h = await headers();
+    return h.get("x-forwarded-for")?.split(",")[0]?.trim() || h.get("x-real-ip") || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function audit(tx: Tx, e: AuditEntry): Promise<void> {
   await tx.auditLog.create({
     data: {
@@ -198,7 +241,7 @@ export async function audit(tx: Tx, e: AuditEntry): Promise<void> {
       entityId: e.entityId,
       before: toJson(e.before),
       after: toJson(e.after),
-      ip: e.ip ?? null,
+      ip: e.ip !== undefined ? e.ip : await requestIp(),
     },
   });
 }

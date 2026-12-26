@@ -2,19 +2,34 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { defineAction } from "@/lib/actions/define-action";
-import { contractorsFor, getItem, materialPriceHistory, searchItems, searchMaterials } from "./repo";
 import {
+  contractorRates,
+  contractorsFor,
+  getItem,
+  laborItemIds,
+  materialIds,
+  materialPriceHistory,
+  searchItems,
+  searchMaterials,
+} from "./repo";
+import {
+  bulkFixedInput,
   bulkLaborInput,
+  bulkLaborPreviewInput,
   bulkPriceInput,
+  bulkPricePreviewInput,
   categoryInput,
   contractorInput,
+  fixedPreviewInput,
   itemInput,
   laborRateInput,
   materialInput,
   priceInput,
   regionInput,
+  rowIdInput,
   searchInput,
   setActiveInput,
+  setBundlesInput,
   setComponentsInput,
   supplierInput,
   unitInput,
@@ -74,6 +89,19 @@ export const setItemComponentsAction = defineAction(setComponentsInput, async (c
   refresh();
   return r;
 });
+export const setItemBundlesAction = defineAction(setBundlesInput, async (ctx, i) => {
+  const r = await svc.setItemBundles(ctx, i);
+  refresh();
+  return r;
+});
+export const previewFixedPricesAction = defineAction(fixedPreviewInput, async (ctx, i) =>
+  svc.previewFixedPrices(ctx, i),
+);
+export const bulkAdjustFixedAction = defineAction(bulkFixedInput, async (ctx, i) => {
+  const r = await svc.bulkAdjustFixedPrices(ctx, i);
+  refresh();
+  return r;
+});
 export const addLaborRateAction = defineAction(laborRateInput, async (ctx, i) => {
   const r = await svc.addLaborRate(ctx, i);
   refresh();
@@ -84,6 +112,23 @@ export const bulkAdjustLaborAction = defineAction(bulkLaborInput, async (ctx, i)
   refresh();
   return r;
 });
+
+export const applyPriceToLaterAction = defineAction(rowIdInput, async (ctx, i) => {
+  const r = await svc.applyPriceToLater(ctx, i);
+  refresh();
+  return r;
+});
+export const applyRateToLaterAction = defineAction(rowIdInput, async (ctx, i) => {
+  const r = await svc.applyRateToLater(ctx, i);
+  refresh();
+  return r;
+});
+export const previewBulkPricesAction = defineAction(bulkPricePreviewInput, async (ctx, i) =>
+  svc.previewBulkPrices(ctx, i),
+);
+export const previewBulkLaborAction = defineAction(bulkLaborPreviewInput, async (ctx, i) =>
+  svc.previewBulkLabor(ctx, i),
+);
 
 const archiveInput = setActiveInput.extend({
   kind: z.enum(["unit", "region", "supplier", "contractor", "category", "material", "item"]),
@@ -114,6 +159,8 @@ export const searchItemsAction = defineAction(
       label: it.nameAr,
       hint: [it.code, it.unit.nameAr, it.supplier?.name].filter(Boolean).join(" · "),
       unitCode: it.unit.code,
+      unitName: it.unit.nameAr,
+      pricingMode: it.pricingMode,
       categoryId: it.categoryId,
     })),
 );
@@ -129,4 +176,17 @@ export const priceHistoryAction = defineAction(z.object({ materialId: zId }), as
 
 export const contractorsForAction = defineAction(z.object({ itemId: zId, regionId: zId.nullable() }), async (ctx, i) =>
   contractorsFor(ctx, i),
+);
+
+export const contractorRatesAction = defineAction(z.object({ contractorId: zId }), async (ctx, i) =>
+  contractorRates(ctx, i.contractorId),
+);
+
+const listQuery = z.string().trim().max(100).optional();
+export const materialIdsAction = defineAction(
+  z.object({ q: listQuery, includeArchived: z.boolean().optional() }),
+  async (ctx, i) => materialIds(ctx, i),
+);
+export const laborItemIdsAction = defineAction(z.object({ q: listQuery, categoryId: zId.optional() }), async (ctx, i) =>
+  laborItemIds(ctx, i),
 );

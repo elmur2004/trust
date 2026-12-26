@@ -1,10 +1,9 @@
 "use client";
-import { AlertTriangle, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, Archive, ArchiveRestore, Download, Percent, Plus, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
-import { useCallback, useEffect, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { toast } from "sonner";
-import { DateText } from "@/components/trust/date-text";
 import { EmptyState } from "@/components/trust/empty-state";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
@@ -14,7 +13,7 @@ import { Pager, SearchBox, SelectFilter, useUrlParams, FilterBar, ListEmpty } fr
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Combobox, type ComboOption } from "@/components/ui/combobox";
-import { DateInput } from "@/components/ui/date-input";
+import { Dialog } from "@/components/ui/dialog";
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Sheet, SheetBody, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Card, Skeleton } from "@/components/ui/skeleton";
@@ -22,28 +21,34 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useActionRunner } from "@/lib/actions/use-action";
 import { cn } from "@/lib/utils";
 import {
-  addLaborRateAction,
   getItemAction,
   saveItemAction,
   searchMaterialsAction,
+  setActiveAction,
   setItemComponentsAction,
 } from "../actions";
 import type { CostDto } from "../dto";
 import type { CategoryNode, ItemDetail, ItemRow } from "../repo";
+import { ContractorSelect } from "./contractor-select";
+import { FixedBulkDialog } from "./fixed-bulk-dialog";
+import { LaborPanel } from "./labor-panel";
+import { RelatedEditor } from "./related-editor";
 
 type Lookup = { id: string; nameAr: string };
 interface Props {
   page: { rows: ItemRow[]; total: number; pageSize: number };
   filter: { categoryId: string | null; regionId: string | null; page: number };
   categories: CategoryNode[];
-  suppliers: { id: string; name: string }[];
-  units: { id: string; nameAr: string; code: string }[];
+  /** Archived ones too: an item that already has one keeps it (and can be filtered by it). */
+  suppliers: { id: string; name: string; isActive: boolean }[];
+  units: { id: string; nameAr: string; code: string; isActive: boolean }[];
   regions: Lookup[];
-  contractors: { id: string; name: string; regionIds: string[] }[];
   canEdit: boolean;
 }
 
-const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "Africa/Cairo" });
+/** What a select offers: the active rows, plus the archived one the record already has. */
+const offered = <T extends { id: string; isActive: boolean }>(rows: T[], current: string | null | undefined) =>
+  rows.filter((r) => r.isActive || r.id === current);
 
 export function CostFlags({ cost }: { cost: CostDto | null }) {
   const t = useTranslations("catalog.items.flags");
@@ -62,8 +67,11 @@ export function ItemsScreen(p: Props) {
   const tc = useTranslations("common");
   const { sp, set } = useUrlParams();
   const [open, setOpen] = useState<{ id: string | null } | null>(null);
-  const tops = p.categories.filter((c) => !c.parentId);
+  const [fixedBulk, setFixedBulk] = useState(false);
+  const categories = p.categories.filter((c) => c.isActive);
+  const tops = categories.filter((c) => !c.parentId);
   const missingOn = sp.get("missing") === "true";
+  const archivedName = (name: string, active: boolean) => (active ? name : `${name} (${tc("archived")})`);
 
   return (
     <div className="grid gap-6 lg:grid-cols-[15rem_minmax(0,1fr)]">
@@ -85,7 +93,7 @@ export function ItemsScreen(p: Props) {
                   {top.nameAr}
                 </CatLink>
                 <ul>
-                  {p.categories
+                  {categories
                     .filter((c) => c.parentId === top.id)
                     .map((c) => (
                       <li key={c.id}>
@@ -111,12 +119,24 @@ export function ItemsScreen(p: Props) {
           below
           search={<SearchBox placeholder={t("items.searchPlaceholder")} />}
           action={
-            p.canEdit ? (
-              <Button onClick={() => setOpen({ id: null })}>
-                <Plus aria-hidden />
-                {t("items.new")}
+            <>
+              <Button asChild variant="secondary" size="icon">
+                <a
+                  href="/api/catalog/export?kind=items"
+                  download
+                  aria-label={t("items.export")}
+                  title={t("items.export")}
+                >
+                  <Download aria-hidden />
+                </a>
               </Button>
-            ) : null
+              {p.canEdit ? (
+                <Button onClick={() => setOpen({ id: null })}>
+                  <Plus aria-hidden />
+                  {t("items.new")}
+                </Button>
+              ) : null}
+            </>
           }
         >
           {/* the category tree beside the list has no room here: the same filter as a list */}
@@ -127,7 +147,7 @@ export function ItemsScreen(p: Props) {
             className="lg:hidden"
             options={tops.flatMap((top) => [
               { value: top.id, label: top.nameAr },
-              ...p.categories
+              ...categories
                 .filter((c) => c.parentId === top.id)
                 .map((c) => ({ value: c.id, label: `${top.nameAr} — ${c.nameAr}` })),
             ])}
@@ -136,7 +156,7 @@ export function ItemsScreen(p: Props) {
             param="supplierId"
             label={t("supplier")}
             allLabel={t("items.allSuppliers")}
-            options={p.suppliers.map((s) => ({ value: s.id, label: s.name }))}
+            options={p.suppliers.map((s) => ({ value: s.id, label: archivedName(s.name, s.isActive) }))}
           />
           <SelectFilter
             param="mode"
@@ -158,6 +178,19 @@ export function ItemsScreen(p: Props) {
             <AlertTriangle aria-hidden />
             {t("items.missingFilter")}
           </Button>
+          <label className="flex items-center gap-2 text-sm text-ink-700 pointer-coarse:min-h-11">
+            <Checkbox
+              checked={sp.get("archived") === "true"}
+              onChange={(e) => set({ archived: e.target.checked ? "true" : null })}
+            />
+            {tc("showArchived")}
+          </label>
+          {p.canEdit ? (
+            <Button variant="ghost" onClick={() => setFixedBulk(true)}>
+              <Percent aria-hidden />
+              {t("items.fixedBulk.button")}
+            </Button>
+          ) : null}
         </FilterBar>
 
         <Card className="overflow-clip p-0 md:p-0">
@@ -184,7 +217,7 @@ export function ItemsScreen(p: Props) {
                 {p.page.rows.map((r) => (
                   <Tr
                     key={r.id}
-                    className="cursor-pointer"
+                    className={cn("cursor-pointer", !r.isActive && "opacity-60")}
                     onClick={() => setOpen({ id: r.id })}
                     data-testid={`item-row-${r.code ?? r.id}`}
                   >
@@ -194,6 +227,7 @@ export function ItemsScreen(p: Props) {
                       </button>
                       <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-ink-500">
                         {r.code ? <bdi dir="ltr">{r.code}</bdi> : null}
+                        {!r.isActive ? <StatusChip>{tc("archived")}</StatusChip> : null}
                         {r.supplier ? <StatusChip tone="info">{r.supplier.name}</StatusChip> : null}
                         {r.pricingMode === "FIXED" ? (
                           <StatusChip tone="gold">{t("items.modes.FIXED")}</StatusChip>
@@ -237,6 +271,18 @@ export function ItemsScreen(p: Props) {
       <Sheet open={open !== null} onOpenChange={(o) => !o && setOpen(null)}>
         {open ? <ItemDrawer key={open.id ?? "new"} id={open.id} {...p} onCreated={(id) => setOpen({ id })} /> : null}
       </Sheet>
+      <Dialog open={fixedBulk} onOpenChange={setFixedBulk}>
+        {fixedBulk ? (
+          <FixedBulkDialog
+            filter={{
+              q: sp.get("q") ?? undefined,
+              categoryId: p.filter.categoryId ?? undefined,
+              supplierId: sp.get("supplierId") ?? undefined,
+            }}
+            onDone={() => setFixedBulk(false)}
+          />
+        ) : null}
+      </Dialog>
     </div>
   );
 }
@@ -277,21 +323,37 @@ function ItemDrawer({ id, onCreated, ...p }: Props & { id: string | null; onCrea
   const t = useTranslations("catalog");
   const tc = useTranslations("common");
   const [item, setItem] = useState<ItemDetail | null>(null);
+  // bumped when the user asks for the current values after a refused save: the form starts over from them
+  const [formVersion, setFormVersion] = useState(0);
   const [preview, setPreview] = useState<{ regionId: string; contractorId: string }>({
     regionId: p.filter.regionId ?? "",
     contractorId: "",
   });
   const { run } = useActionRunner();
+  // every reload (after a save, too) is costed for the region and contractor the selects show
+  const previewRef = useRef(preview);
 
   const load = useCallback(
-    (itemId: string, pv = preview) =>
+    (itemId: string, then?: () => void) =>
       run(
-        () => getItemAction({ id: itemId, regionId: pv.regionId || null, contractorId: pv.contractorId || null }),
-        (d) => setItem(d),
+        () =>
+          getItemAction({
+            id: itemId,
+            regionId: previewRef.current.regionId || null,
+            contractorId: previewRef.current.contractorId || null,
+          }),
+        (d) => {
+          setItem(d);
+          then?.();
+        },
       ),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [run],
   );
+  const showPreview = (pv: { regionId: string; contractorId: string }) => {
+    previewRef.current = pv;
+    setPreview(pv);
+    if (item) load(item.id);
+  };
   useEffect(() => {
     if (id) load(id);
   }, [id, load]);
@@ -325,14 +387,18 @@ function ItemDrawer({ id, onCreated, ...p }: Props & { id: string | null; onCrea
                 <TabsTrigger value="labor" disabled={item.pricingMode === "FIXED"}>
                   {t("items.laborRates")}
                 </TabsTrigger>
+                <TabsTrigger value="related">{t("items.related")}</TabsTrigger>
                 <TabsTrigger value="cost">{t("items.costBreakdown")}</TabsTrigger>
               </>
             ) : null}
           </TabsList>
           <TabsContent value="details" className="flex min-h-0 flex-1 flex-col">
             <DetailsForm
+              key={formVersion}
               item={item}
               {...p}
+              onReload={() => item && load(item.id, () => setFormVersion((n) => n + 1))}
+              onArchived={() => item && load(item.id)}
               onSaved={(newId) => {
                 if (!id) onCreated(newId);
                 else load(newId);
@@ -345,13 +411,10 @@ function ItemDrawer({ id, onCreated, ...p }: Props & { id: string | null; onCrea
                 <BomEditor item={item} canEdit={p.canEdit} onSaved={() => load(item.id)} />
               </TabsContent>
               <TabsContent value="labor" className="flex min-h-0 flex-1 flex-col">
-                <LaborPanel
-                  item={item}
-                  regions={p.regions}
-                  contractors={p.contractors}
-                  canEdit={p.canEdit}
-                  onSaved={() => load(item.id)}
-                />
+                <LaborPanel item={item} regions={p.regions} canEdit={p.canEdit} onSaved={() => load(item.id)} />
+              </TabsContent>
+              <TabsContent value="related" className="flex min-h-0 flex-1 flex-col">
+                <RelatedEditor item={item} canEdit={p.canEdit} onSaved={() => load(item.id)} />
               </TabsContent>
               <TabsContent value="cost" className="flex min-h-0 flex-1 flex-col">
                 <SheetBody>
@@ -360,11 +423,7 @@ function ItemDrawer({ id, onCreated, ...p }: Props & { id: string | null; onCrea
                       <NativeSelect
                         id="pv-region"
                         value={preview.regionId}
-                        onChange={(e) => {
-                          const pv = { ...preview, regionId: e.target.value };
-                          setPreview(pv);
-                          load(item.id, pv);
-                        }}
+                        onChange={(e) => showPreview({ ...preview, regionId: e.target.value })}
                       >
                         <option value="">{t("global")}</option>
                         {p.regions.map((r) => (
@@ -375,22 +434,15 @@ function ItemDrawer({ id, onCreated, ...p }: Props & { id: string | null; onCrea
                       </NativeSelect>
                     </Field>
                     <Field id="pv-contractor" label={t("items.previewContractor")}>
-                      <NativeSelect
+                      <ContractorSelect
                         id="pv-contractor"
+                        itemId={item.id}
+                        regionId={preview.regionId || null}
+                        refreshKey={item.laborRates.length}
+                        emptyLabel={t("noContractor")}
                         value={preview.contractorId}
-                        onChange={(e) => {
-                          const pv = { ...preview, contractorId: e.target.value };
-                          setPreview(pv);
-                          load(item.id, pv);
-                        }}
-                      >
-                        <option value="">{t("noContractor")}</option>
-                        {p.contractors.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </NativeSelect>
+                        onChange={(e) => showPreview({ ...preview, contractorId: e.target.value })}
+                      />
                     </Field>
                   </div>
                   <CostBreakdown cost={item.cost} />
@@ -404,10 +456,25 @@ function ItemDrawer({ id, onCreated, ...p }: Props & { id: string | null; onCrea
   );
 }
 
-function DetailsForm({ item, onSaved, ...p }: Props & { item: ItemDetail | null; onSaved: (id: string) => void }) {
+function DetailsForm({
+  item,
+  onSaved,
+  onArchived,
+  onReload,
+  ...p
+}: Props & {
+  item: ItemDetail | null;
+  onSaved: (id: string) => void;
+  onArchived: () => void;
+  onReload: () => void;
+}) {
   const t = useTranslations("catalog");
   const tc = useTranslations("common");
   const { run, pending, error } = useActionRunner();
+  const archive = useActionRunner();
+  // the revision these fields were filled from: a price changed since then refuses the save
+  const [revision, setRevision] = useState(item?.revision);
+  const [stale, setStale] = useState(false);
   const [mode, setMode] = useState<"BOM_PLUS_LABOR" | "FIXED">(item?.pricingMode ?? "BOM_PLUS_LABOR");
   return (
     <form
@@ -417,21 +484,27 @@ function DetailsForm({ item, onSaved, ...p }: Props & { item: ItemDetail | null;
         const f = new FormData(e.currentTarget);
         const s = (k: string) => String(f.get(k) ?? "");
         run(
-          () =>
-            saveItemAction({
+          async () => {
+            const r = await saveItemAction({
               id: item?.id,
+              revision,
               code: s("code"),
               nameAr: s("nameAr"),
               nameEn: s("nameEn"),
               descriptionAr: s("descriptionAr"),
+              descriptionEn: s("descriptionEn"),
               clientLabelAr: s("clientLabelAr"),
               categoryId: s("categoryId"),
               unitId: s("unitId"),
               supplierId: s("supplierId"),
               pricingMode: mode,
               fixedUnitPrice: mode === "FIXED" ? s("fixedUnitPrice") : "",
-            }),
+            });
+            setStale(!r.ok && r.code === "STALE");
+            return r;
+          },
           (r) => {
+            setRevision(r.revision);
             toast.success(t("items.saved"));
             onSaved(r.id);
           },
@@ -464,9 +537,11 @@ function DetailsForm({ item, onSaved, ...p }: Props & { item: ItemDetail | null;
                 {p.categories
                   .filter((c) => !c.parentId)
                   .flatMap((top) => [top, ...p.categories.filter((c) => c.parentId === top.id)])
+                  .filter((c) => c.isActive || c.id === item?.categoryId)
                   .map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.parentId ? `— ${c.nameAr}` : c.nameAr}
+                      {c.isActive ? "" : ` (${tc("archived")})`}
                     </option>
                   ))}
               </NativeSelect>
@@ -476,9 +551,10 @@ function DetailsForm({ item, onSaved, ...p }: Props & { item: ItemDetail | null;
                 <option value="" disabled>
                   {t("unit")}
                 </option>
-                {p.units.map((u) => (
+                {offered(p.units, item?.unitId).map((u) => (
                   <option key={u.id} value={u.id}>
                     {u.nameAr}
+                    {u.isActive ? "" : ` (${tc("archived")})`}
                   </option>
                 ))}
               </NativeSelect>
@@ -486,9 +562,10 @@ function DetailsForm({ item, onSaved, ...p }: Props & { item: ItemDetail | null;
             <Field id="i-supplier" label={t("supplier")}>
               <NativeSelect id="i-supplier" name="supplierId" defaultValue={item?.supplierId ?? ""}>
                 <option value="">{t("noSupplier")}</option>
-                {p.suppliers.map((s) => (
+                {offered(p.suppliers, item?.supplierId).map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
+                    {s.isActive ? "" : ` (${tc("archived")})`}
                   </option>
                 ))}
               </NativeSelect>
@@ -519,11 +596,45 @@ function DetailsForm({ item, onSaved, ...p }: Props & { item: ItemDetail | null;
           <Field id="i-desc" label={t("items.description")}>
             <Textarea id="i-desc" name="descriptionAr" defaultValue={item?.descriptionAr ?? ""} />
           </Field>
+          <Field id="i-desc-en" label={t("items.descriptionEn")}>
+            <Textarea
+              id="i-desc-en"
+              name="descriptionEn"
+              defaultValue={item?.descriptionEn ?? ""}
+              dir="ltr"
+              className="text-start"
+            />
+          </Field>
         </fieldset>
         <InlineError error={error} />
+        {stale ? (
+          <Button type="button" variant="secondary" onClick={onReload}>
+            {t("items.reload")}
+          </Button>
+        ) : null}
       </SheetBody>
       {p.canEdit ? (
         <SheetFooter>
+          {item ? (
+            <Button
+              type="button"
+              variant="ghost"
+              className="me-auto"
+              loading={archive.pending}
+              onClick={() =>
+                archive.run(
+                  () => setActiveAction({ kind: "item", id: item.id, active: !item.isActive }),
+                  () => {
+                    toast.success(t(item.isActive ? "items.archived" : "items.restored"));
+                    onArchived();
+                  },
+                )
+              }
+            >
+              {item.isActive ? <Archive aria-hidden /> : <ArchiveRestore aria-hidden />}
+              {item.isActive ? tc("archive") : tc("restore")}
+            </Button>
+          ) : null}
           <Button type="submit" loading={pending}>
             {tc("save")}
           </Button>
@@ -685,113 +796,6 @@ function BomEditor({ item, canEdit, onSaved }: { item: ItemDetail; canEdit: bool
         </SheetFooter>
       ) : null}
     </>
-  );
-}
-
-function LaborPanel({
-  item,
-  regions,
-  contractors,
-  canEdit,
-  onSaved,
-}: {
-  item: ItemDetail;
-  regions: Lookup[];
-  contractors: { id: string; name: string }[];
-  canEdit: boolean;
-  onSaved: () => void;
-}) {
-  const t = useTranslations("catalog");
-  const { run, pending, error } = useActionRunner();
-  return (
-    <SheetBody>
-      {canEdit ? (
-        <form
-          className="grid gap-3 rounded-panel bg-surface-2 p-4 ring-1 ring-ink-200 sm:grid-cols-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const f = new FormData(e.currentTarget);
-            const form = e.currentTarget;
-            run(
-              () =>
-                addLaborRateAction({
-                  itemId: item.id,
-                  regionId: String(f.get("regionId") ?? ""),
-                  contractorId: String(f.get("contractorId") ?? ""),
-                  unitRate: String(f.get("unitRate") ?? ""),
-                  effectiveFrom: String(f.get("effectiveFrom") ?? ""),
-                }),
-              () => {
-                toast.success(t("labor.rateAdded"));
-                form.reset();
-                onSaved();
-              },
-              { inline: true },
-            );
-          }}
-        >
-          <Field id="l-region" label={t("region")}>
-            <NativeSelect id="l-region" name="regionId" defaultValue="">
-              <option value="">{t("global")}</option>
-              {regions.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.nameAr}
-                </option>
-              ))}
-            </NativeSelect>
-          </Field>
-          <Field id="l-contractor" label={t("contractor")}>
-            <NativeSelect id="l-contractor" name="contractorId" defaultValue="">
-              <option value="">{t("noContractor")}</option>
-              {contractors.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </NativeSelect>
-          </Field>
-          <Field id="l-rate" label={t("items.unitRate")}>
-            <Input id="l-rate" name="unitRate" inputMode="decimal" dir="ltr" className="text-start tabular" required />
-          </Field>
-          <Field id="l-from" label={t("effectiveFrom")}>
-            <DateInput id="l-from" name="effectiveFrom" defaultValue={today()} required />
-          </Field>
-          <div className="sm:col-span-2">
-            <InlineError error={error} />
-          </div>
-          <div className="flex justify-end sm:col-span-2">
-            <Button type="submit" loading={pending}>
-              <Plus aria-hidden />
-              {t("items.addLabor")}
-            </Button>
-          </div>
-        </form>
-      ) : null}
-      <Table stack caption={t("items.laborRates")}>
-        <THead>
-          <tr>
-            <Th>{t("region")}</Th>
-            <Th>{t("contractor")}</Th>
-            <Th numeric>{t("items.unitRate")}</Th>
-            <Th>{t("effectiveFrom")}</Th>
-          </tr>
-        </THead>
-        <TBody>
-          {item.laborRates.map((r) => (
-            <Tr key={r.id} className={r.id === item.cost?.laborRateId ? "bg-gold-50" : undefined}>
-              <Td lead>{r.regionName ?? t("global")}</Td>
-              <Td label={t("contractor")}>{r.contractorName ?? "—"}</Td>
-              <Td numeric label={t("items.unitRate")}>
-                <MoneyText value={r.unitRate} />
-              </Td>
-              <Td className="text-ink-500 tabular" label={t("effectiveFrom")}>
-                <DateText value={r.effectiveFrom} />
-              </Td>
-            </Tr>
-          ))}
-        </TBody>
-      </Table>
-    </SheetBody>
   );
 }
 

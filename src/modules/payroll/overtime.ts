@@ -7,10 +7,11 @@ import "server-only";
 import { z } from "zod";
 import { audit } from "@/lib/audit";
 import { assertCan, type Ctx } from "@/lib/auth/permissions";
-import { db } from "@/lib/db";
+import { db, type Tx } from "@/lib/db";
 import { Conflict, Forbidden, Locked, NotFound, Validation } from "@/lib/errors";
-import { asDbDate, cairoTimeToUtc, dateOnly, todayCairo } from "@/lib/time";
+import { asDbDate, dateOnly, todayCairo } from "@/lib/time";
 import { notifyRoles } from "@/modules/notifications/service";
+import { measuredOvertime } from "./measured";
 
 const id = z.string().min(1).max(64);
 
@@ -21,6 +22,50 @@ const requestInput = z.object({
   reason: z.string().trim().min(3).max(500),
   clientMutationId: z.string().uuid().optional().nullable(),
 });
+
+type MeasuredEmployee = { id: string; userId: string | null; schedule: { endTime: string } | null };
+
+/** Reads the day as it stands now and measures it (see measured.ts). */
+export async function measuredNow(client: Tx | typeof db, emp: MeasuredEmployee, workDate: string) {
+  const where = { employeeId: emp.id, workDate: asDbDate(workDate) };
+  const day = await client.attendanceDay.findUnique({
+    where: { employeeId_workDate: where },
+    select: { lastOut: true },
+  });
+  const manual = await client.manualAttendance.findFirst({
+    where: { ...where, cancelledAt: null },
+    select: { outAt: true },
+  });
+  const autoClosed =
+    emp.userId && !manual
+      ? await client.attendanceSession.count({
+          where: {
+            userId: emp.userId,
+            workDate: asDbDate(workDate),
+            OR: [{ autoClosed: true }, { closedById: { not: null } }],
+          },
+        })
+      : 0;
+  return measuredOvertime({
+    workDate,
+    hasUser: !!emp.userId,
+    scheduleEnd: emp.schedule?.endTime ?? null,
+    manual,
+    lastOut: day?.lastOut ?? null,
+    autoClosed: autoClosed > 0,
+  });
+}
+
+/** Refuses minutes the day does not show, or a day with no usable departure (checked again at approval). */
+async function assertMeasured(client: Tx | typeof db, emp: MeasuredEmployee, workDate: string, minutes: number) {
+  const measured = await measuredNow(client, emp, workDate);
+  if (measured === "unverified")
+    throw Validation("مفيش تشيك أوت متسجل اليوم ده", [{ path: ["workDate"], message: "OVERTIME_NO_CHECKOUT" }]);
+  if (measured !== null && minutes > measured)
+    throw Validation("الدقايق أكتر من اللي اتسجل بعد نهاية الدوام", [
+      { path: ["minutes"], message: "OVERTIME_OVER_MEASURED", measured },
+    ]);
+}
 
 export async function requestOvertime(ctx: Ctx, raw: unknown) {
   assertCan(ctx, "overtime.request");
@@ -36,34 +81,19 @@ export async function requestOvertime(ctx: Ctx, raw: unknown) {
     throw Validation("مينفعش تسجل أوفر تايم ليوم لسه ماجاش", [{ path: ["workDate"], message: "FUTURE_DATE" }]);
   const emp = await db.employee.findUnique({
     where: { id: i.employeeId },
-    select: { id: true, fullName: true, userId: true, schedule: { select: { endTime: true } } },
+    select: {
+      id: true,
+      fullName: true,
+      userId: true,
+      hireDate: true,
+      endDate: true,
+      schedule: { select: { endTime: true } },
+    },
   });
   if (!emp) throw NotFound("الموظف");
-  const day = await db.attendanceDay.findUnique({
-    where: { employeeId_workDate: { employeeId: emp.id, workDate: asDbDate(i.workDate) } },
-    select: { lastOut: true },
-  });
-  // someone with the app checks out: overtime without a real check-out that day (none, or closed by the system
-  // or by a manager afterwards) cannot be verified
-  const autoClosed = emp.userId
-    ? await db.attendanceSession.count({
-        where: {
-          userId: emp.userId,
-          workDate: asDbDate(i.workDate),
-          OR: [{ autoClosed: true }, { closedById: { not: null } }],
-        },
-      })
-    : 0;
-  if (emp.userId && (!day?.lastOut || autoClosed > 0))
-    throw Validation("مفيش تشيك أوت متسجل اليوم ده", [{ path: ["workDate"], message: "OVERTIME_NO_CHECKOUT" }]);
-  if (day?.lastOut && emp.schedule) {
-    const end = cairoTimeToUtc(i.workDate, emp.schedule.endTime);
-    const measured = Math.max(0, Math.floor((day.lastOut.getTime() - end.getTime()) / 60_000));
-    if (i.minutes > measured)
-      throw Validation("الدقايق أكتر من اللي اتسجل بعد نهاية الدوام", [
-        { path: ["minutes"], message: "OVERTIME_OVER_MEASURED", measured },
-      ]);
-  }
+  if (i.workDate < dateOnly(emp.hireDate) || (emp.endDate && i.workDate > dateOnly(emp.endDate)))
+    throw Validation("التاريخ بره مدة شغل الموظف", [{ path: ["workDate"], message: "OUTSIDE_EMPLOYMENT" }]);
+  await assertMeasured(db, emp, i.workDate, i.minutes);
   return db
     .$transaction(async (tx) => {
       const r = await tx.overtimeRequest.create({
@@ -124,11 +154,19 @@ export async function decideOvertime(ctx: Ctx, raw: unknown) {
     if (!rows[0]) throw NotFound("الطلب");
     const r = await tx.overtimeRequest.findUniqueOrThrow({
       where: { id: i.requestId },
-      select: { status: true, createdById: true, workDate: true, employee: { select: { userId: true } } },
+      select: {
+        status: true,
+        createdById: true,
+        workDate: true,
+        minutes: true,
+        employee: { select: { id: true, userId: true, schedule: { select: { endTime: true } } } },
+      },
     });
     if (r.status !== "PENDING") throw Conflict("OVERTIME_DECIDED", "الطلب اتقرر قبل كده");
     if (r.employee.userId === ctx.userId) throw Forbidden();
     if (r.createdById === ctx.userId && ctx.role !== "OWNER") throw Forbidden(); // four eyes
+    // the day may have been corrected since the request was recorded
+    if (i.decision === "APPROVED") await assertMeasured(tx, r.employee, dateOnly(r.workDate), r.minutes);
     await tx.overtimeRequest.update({
       where: { id: i.requestId },
       data: { status: i.decision, decidedById: ctx.userId, decidedAt: new Date(), decisionNote: i.note ?? null },
@@ -142,4 +180,52 @@ export async function decideOvertime(ctx: Ctx, raw: unknown) {
     });
     return { status: i.decision };
   });
+}
+
+/**
+ * A request typed by mistake. Pending: whoever recorded it cancels their own. Approved: someone who may approve
+ * overtime takes it back with a reason, while payroll has not frozen that day; a corrected one can then be recorded.
+ */
+export async function cancelOvertime(ctx: Ctx, raw: unknown) {
+  const i = z.object({ requestId: id, reason: z.string().trim().max(500).optional().nullable() }).parse(raw);
+  return db
+    .$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<{ id: string }[]>`
+        SELECT "id" FROM "OvertimeRequest" WHERE "id" = ${i.requestId} FOR UPDATE`;
+      if (!rows[0]) throw NotFound("الطلب");
+      const r = await tx.overtimeRequest.findUniqueOrThrow({
+        where: { id: i.requestId },
+        select: { status: true, createdById: true, workDate: true, employee: { select: { userId: true } } },
+      });
+      const now = new Date();
+      if (r.status === "PENDING") {
+        assertCan(ctx, "overtime.request");
+        if (r.createdById !== ctx.userId) throw Forbidden();
+        await tx.overtimeRequest.update({
+          where: { id: i.requestId },
+          data: { status: "CANCELLED", decidedById: ctx.userId, decidedAt: now, decisionNote: i.reason || null },
+        });
+      } else if (r.status === "APPROVED") {
+        assertCan(ctx, "overtime.approve");
+        if (r.employee.userId === ctx.userId && ctx.role !== "OWNER") throw Forbidden();
+        if (!i.reason) throw Validation("اكتب السبب", [{ path: ["reason"], message: "REASON_REQUIRED" }]);
+        await tx.overtimeRequest.update({
+          where: { id: i.requestId },
+          data: { status: "CANCELLED", cancelledAt: now, cancelledById: ctx.userId, cancelReason: i.reason },
+        });
+      } else throw Conflict("OVERTIME_DECIDED", "الطلب اتقرر قبل كده");
+      await audit(tx, {
+        actorId: ctx.userId,
+        action: "overtime.cancel",
+        entityType: "OvertimeRequest",
+        entityId: i.requestId,
+        before: { status: r.status },
+        after: { workDate: dateOnly(r.workDate), reason: i.reason ?? null },
+      });
+      return { status: "CANCELLED" as const };
+    })
+    .catch((e: unknown) => {
+      if (String((e as Error).message).includes("immutable")) throw Locked("الشهر ده اتعتمد في المرتبات");
+      throw e;
+    });
 }
