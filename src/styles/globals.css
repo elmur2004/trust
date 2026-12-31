@@ -102,6 +102,37 @@
   fill: var(--ink-700);
 }
 
+/* ---------- Lists that fold out (<details>) ---------- */
+@layer components {
+  /* our own arrow: a flex summary loses the browser's */
+  summary {
+    list-style: none;
+  }
+  summary::-webkit-details-marker {
+    display: none;
+  }
+  summary:not([data-plain])::before {
+    content: "";
+    display: inline-block;
+    flex: none;
+    inline-size: 0.5rem;
+    block-size: 0.5rem;
+    margin-inline: 0.25rem 0.625rem;
+    border: solid var(--ink-500);
+    border-width: 0 1.5px 1.5px 0;
+    vertical-align: 0.1em;
+    rotate: 135deg;
+    transition: rotate 150ms ease-out;
+  }
+  [dir="ltr"] summary:not([data-plain])::before {
+    rotate: -45deg;
+  }
+  details[open] > summary:not([data-plain])::before,
+  [dir="ltr"] details[open] > summary:not([data-plain])::before {
+    rotate: 45deg;
+  }
+}
+
 /* ---------- Data tables (src/components/trust/table.tsx) ---------- */
 @layer components {
   .table-frame {
@@ -121,7 +152,8 @@
   }
   .table-scroller-fits .table-head {
     position: sticky;
-    inset-block-start: 4rem;
+    /* 0px in a box that scrolls by itself */
+    inset-block-start: var(--head-top, 4rem);
     z-index: 10;
   }
   .table-scroller-fits .table-head th {
@@ -194,7 +226,11 @@
     .table-stack > tbody > tr {
       position: relative;
       display: grid;
-      grid-template-columns: repeat(var(--stack-cols, 2), minmax(0, 1fr));
+      /* that many columns, or fewer when they would be too narrow for a price (enlarged text, a very small phone) */
+      grid-template-columns: repeat(
+        auto-fill,
+        minmax(max(5.5rem, (100% - (var(--stack-cols, 2) - 1) * 1rem) / var(--stack-cols, 2) - 1px), 1fr)
+      );
       gap: 0.625rem 1rem;
       padding: 1rem;
     }
@@ -230,6 +266,10 @@
       position: absolute;
       inset-block-start: 1rem;
       inset-inline-end: 1rem;
+      max-inline-size: 7.5rem; /* the room its row keeps for it: a second chip goes under the first */
+    }
+    .table-stack > tbody > tr > td[data-side] > * {
+      justify-content: flex-end;
     }
     .table-stack > tbody > tr:has(> td[data-side]) > td[data-lead] {
       padding-inline-end: 8rem !important;
@@ -252,6 +292,16 @@
       line-height: 1.25rem;
       color: var(--ink-500);
     }
+    @container (width < 16rem) {
+      /* no room for the status beside the name: it goes under it */
+      .table-stack > tbody > tr > td[data-side] {
+        position: static;
+        order: -1;
+      }
+      .table-stack > tbody > tr:has(> td[data-side]) > td[data-lead] {
+        padding-inline-end: 0 !important;
+      }
+    }
     /* the whole card opens the row; buttons and other links keep their own target */
     .table-stack .row-link::after {
       content: "";
@@ -272,7 +322,6 @@
   background-repeat: no-repeat;
   background-size: 1rem;
   background-position: right 0.75rem center;
-  padding-inline-end: 2.25rem;
   &:dir(rtl) {
     background-position: left 0.75rem center;
   }

@@ -1,6 +1,6 @@
 /** Quotation (كوتيشن) and invoice (فاتورة) PDFs: one simple branded document with lines, totals and terms. */
 import { formatEGP, formatQty, formatRate } from "@/lib/money";
-import { PdfLayout, type Company } from "../layout";
+import { Egp, PdfLayout, type Company } from "../layout";
 
 export interface DocumentPdfData {
   kind: "quotation" | "invoice";
@@ -105,17 +105,17 @@ export function DocumentPdf({ d }: { d: DocumentPdfData }) {
       <div className="totals">
         <div>
           <span className="muted">الإجمالي قبل الخصم</span>
-          {n(formatEGP(d.subtotal))}
+          <Egp value={d.subtotal} />
         </div>
         {d.discount !== "0.00" ? (
           <div>
             <span className="muted">خصم</span>
-            {n(`−${formatEGP(d.discount)}`)}
+            <Egp value={d.discount} minus />
           </div>
         ) : null}
         <div className="grand">
           <span>المطلوب</span>
-          {n(formatEGP(d.total))}
+          <Egp value={d.total} />
         </div>
       </div>
       {d.terms ? (

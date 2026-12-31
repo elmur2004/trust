@@ -20,6 +20,9 @@ const prismaCode = (e: unknown): string | null => {
   return typeof code === "string" && /^P\d{4}$/.test(code) ? code : null;
 };
 
+/** For the server's log: a fault of ours, or a figure past its column, which may be a sum we made. */
+export const isLogged = (p: Problem) => p.status >= 500 || p.body.code === "NUMBER_TOO_LARGE";
+
 export function toProblem(e: unknown): Problem {
   if (e instanceof DomainError) {
     return { status: e.status, body: { ok: false, code: e.code, messageAr: e.messageAr, details: e.details } };
@@ -38,6 +41,9 @@ export function toProblem(e: unknown): Problem {
     case "P2003":
       // a foreign key points at nothing (crafted or stale id): the request is wrong, not the server
       return { status: 422, body: { ok: false, code: "INVALID_REFERENCE", messageAr: "في بيانات مرتبطة مش موجودة" } };
+    case "P2020":
+      // a figure past what its column holds, or a sum of them (22003): the keyboard slipped
+      return { status: 422, body: { ok: false, code: "NUMBER_TOO_LARGE", messageAr: "في رقم أكبر من المسموح" } };
     case "P2025":
       return { status: 404, body: { ok: false, code: "NOT_FOUND", messageAr: "السجل مش موجود" } };
     case "P2034":

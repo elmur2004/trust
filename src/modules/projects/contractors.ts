@@ -75,6 +75,7 @@ export async function assignContractor(ctx: Ctx, raw: AssignmentInput) {
         basis: i.basis,
         agreedRate: i.basis === "LUMPSUM" ? null : i.agreedRate,
         agreedTotal: i.basis === "LUMPSUM" ? i.agreedTotal : null,
+        retentionPct: i.retentionPct ?? "0",
         startedAt: i.startedAt ? asDbDate(i.startedAt) : null,
         note: i.note,
         createdById: ctx.userId,

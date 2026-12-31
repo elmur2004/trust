@@ -236,6 +236,48 @@ describe("overtime taken back", () => {
   });
 });
 
+describe("a schedule changed after overtime was recorded (owner, 2026-12-27)", () => {
+  it("is approved and paid on the schedule it was recorded under", async () => {
+    const day = "2024-02-06";
+    const short = await db.workSchedule.create({
+      data: { name: "دوام قصير", startTime: "09:00", endTime: "15:00", weekendDays: [5] }, // 6 hours
+    });
+    const before = (await db.employee.findUniqueOrThrow({ where: { id: engEmp } })).scheduleId;
+    await db.employee.update({ where: { id: engEmp }, data: { scheduleId: short.id } });
+    await db.attendanceDay.create({
+      data: {
+        employeeId: engEmp,
+        workDate: asDbDate(day),
+        status: "PRESENT",
+        firstIn: cairoTimeToUtc(day, "09:00"),
+        lastOut: cairoTimeToUtc(day, "17:00"),
+        source: "FIELD",
+      },
+    });
+    const { requestId } = await requestOvertime(mgr, {
+      employeeId: engEmp,
+      workDate: day,
+      minutes: 120,
+      reason: "صب سقف",
+    });
+    // the same schedule now ends later, then the employee moves to another one: neither touches that day
+    await db.workSchedule.update({ where: { id: short.id }, data: { endTime: "17:00" } });
+    await decideOvertime(owner, { requestId, decision: "APPROVED" });
+    const { runId } = await createRun(acc, { year: 2024, month: 2 });
+    const line = async () => {
+      await computeRun(acc, { runId });
+      return (await slip(runId)).lines.find((l) => l.ruleKind === "OVERTIME")!;
+    };
+    const paid = await line();
+    expect(paid.qty!.toFixed(3)).toBe("2.000");
+    expect(paid.amount.toFixed(2)).toBe("150.00"); // 9000 / 30 / 6 h × 1.5 × 2
+    await db.employee.update({ where: { id: engEmp }, data: { scheduleId: before } });
+    expect((await line()).amount.toFixed(2)).toBe("150.00");
+    expect(await evidenceDetail(acc, "OvertimeRequest", requestId)).toMatchObject({ measured: 120 });
+    await deleteRun(acc, { runId });
+  });
+});
+
 describe("a run made by mistake", () => {
   it("is deleted while never approved, and no reminders follow", async () => {
     const { runId } = await createRun(acc, { year: 2025, month: 6 });

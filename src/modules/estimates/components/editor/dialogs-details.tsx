@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { useConfirm } from "@/components/trust/confirm";
 import { InlineError } from "@/components/trust/inline-error";
 import { Button } from "@/components/ui/button";
 import type { ComboOption } from "@/components/ui/combobox";
@@ -33,6 +34,7 @@ export function DetailsDialog({
   const tc = useTranslations("common");
   const router = useRouter();
   const { dto, mutate, pending, error } = useEditor();
+  const [ask, confirmDialog] = useConfirm();
   const v = dto.version;
   const isTemplate = dto.estimate.kind === "TEMPLATE";
   const [client, setClient] = useState<ComboOption | null>(clientOf(dto.estimate.client));
@@ -50,23 +52,35 @@ export function DetailsDialog({
           e.preventDefault();
           const f = new FormData(e.currentTarget);
           const s = (k: string) => String(f.get(k) ?? "");
+          const send = (keepWork?: true) =>
+            updateHeaderAction({
+              versionId: v.id,
+              expectedRevision: v.editRevision,
+              title: s("title"),
+              regionId: s("regionId"),
+              keepWork,
+              ...(isTemplate
+                ? {}
+                : {
+                    ...(clientChanged ? { clientId: client?.id ?? null } : {}),
+                    areaM2: s("areaM2"),
+                    validUntil: s("validUntil"),
+                    terms: s("terms"),
+                    notes: s("notes"),
+                  }),
+            });
           mutate(
-            () =>
-              updateHeaderAction({
-                versionId: v.id,
-                expectedRevision: v.editRevision,
-                title: s("title"),
-                regionId: s("regionId"),
-                ...(isTemplate
-                  ? {}
-                  : {
-                      ...(clientChanged ? { clientId: client?.id ?? null } : {}),
-                      areaM2: s("areaM2"),
-                      validUntil: s("validUntil"),
-                      terms: s("terms"),
-                      notes: s("notes"),
-                    }),
-              }),
+            async () => {
+              const r = await send();
+              // left without a client, there is nobody to say whose it is
+              if (r.ok || r.code !== "CLIENT_WORK_STAYS" || !client) return r;
+              const sure = await ask({
+                title: t("details.workStays"),
+                body: t("details.workStaysBody"),
+                action: t("details.keepWork"),
+              });
+              return sure ? send(true) : r;
+            },
             () => {
               toast.success(t("details.saved"));
               onDone();
@@ -140,6 +154,7 @@ export function DetailsDialog({
           </Button>
         </div>
       </form>
+      {confirmDialog}
     </DialogContent>
   );
 }

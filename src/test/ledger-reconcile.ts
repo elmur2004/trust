@@ -123,8 +123,17 @@ export async function reconcileLedgers(url: string): Promise<string[]> {
         ne(D(v.subtotalMaterials).plus(D(v.subtotalLabor)), v.directCost) &&
         `${v.id} ${v.status}: ${v.subtotalMaterials} + ${v.subtotalLabor} ≠ ${v.directCost}`,
     );
-    check("estimate: supervision = direct cost × % (2 dp)", vers, (v) => {
-      const e = r(D(v.directCost).times(D(v.supervisionPct)).div(100), 2);
+    const byBought = sumBy(lines, "versionId", "clientMaterialsCost");
+    check(
+      "estimate: client materials = Σ of the lines'",
+      vers,
+      (v) =>
+        ne(v.clientMaterialsTotal, byBought.get(v.id) ?? 0) &&
+        `${v.id} ${v.status}: stored ${v.clientMaterialsTotal}, expected ${byBought.get(v.id) ?? 0}`,
+    );
+    check("estimate: supervision = (direct cost + supervised client materials) × % (2 dp)", vers, (v) => {
+      const base = D(v.directCost).plus(v.superviseClientMaterials ? D(v.clientMaterialsTotal) : 0);
+      const e = r(base.times(D(v.supervisionPct)).div(100), 2);
       return ne(e, v.supervisionAmount) && `${v.id} ${v.status}: stored ${v.supervisionAmount}, expected ${e}`;
     });
     check("estimate: tax and grand total", vers, (v) => {
@@ -143,6 +152,29 @@ export async function reconcileLedgers(url: string): Promise<string[]> {
           D(v.grandTotal).lt(0) ||
           D(v.discountAmount).lt(0)) &&
         `${v.id}: discount ${v.discountAmount}, total ${v.grandTotal}`,
+    );
+    check(
+      "estimate: no empty line past draft",
+      await q(`select l.id, v.status::text status from "EstimateLine" l join "EstimateVersion" v on v.id = l."versionId"
+               where l.qty <= 0 and v.status <> 'DRAFT'`),
+      (l) => `${l.id} (${l.status})`,
+    );
+    // ── the client's own purchases
+    const papers = await q(`select * from "ClientPurchase"`);
+    const paperLines = await q(`select * from "ClientPurchaseLine"`);
+    const linesNet = sumBy(paperLines, "purchaseId", "netAmount");
+    const linesFull = sumBy(paperLines, "purchaseId", "amount");
+    check(
+      "client purchase: lines add up to the paper",
+      papers,
+      (p) =>
+        ne(p.linesTotal, linesFull.get(p.id) ?? 0) &&
+        `${p.id}: lines total ${p.linesTotal}, expected ${linesFull.get(p.id) ?? 0}`,
+    );
+    check(
+      "client purchase: the net is spread over the lines to the last piastre",
+      papers.filter((p) => !D(p.linesTotal).isZero()),
+      (p) => ne(p.netTotal, linesNet.get(p.id) ?? 0) && `${p.id}: net ${p.netTotal}, lines ${linesNet.get(p.id) ?? 0}`,
     );
     const terms = await q(`select "versionId", sum(percent) p, count(*) n from "EstimatePaymentTerm" group by 1`);
     check("estimate: payment terms add up to 100%", terms, (t) => ne(t.p, 100) && `${t.versionId}: ${t.p}`);
@@ -401,10 +433,13 @@ export async function reconcileLedgers(url: string): Promise<string[]> {
       `select l.*, i.total, i."voidedAt" bvoid, m."storeId", m."materialId", coalesce(m."totalCost",0) mcost, s."projectId" from "PurchaseInvoiceLine" l join "PurchaseInvoice" i on i.id=l."invoiceId" join "StockMovement" m on m.id=l."movementId" join "Store" s on s.id=m."storeId"`,
     );
     check(
-      "bill line: adjustment = amount − what the receipt cost after returns; void with its bill",
+      "bill line: adjustment = amount − receipt cost (credit note: what the return took off − amount); void with its bill",
       bl,
       (l) =>
-        (ne(D(l.amount).minus(D(l.mcost)).plus(D(l.returnedCost)), l.adjustment) ||
+        (ne(
+          l.credit ? D(l.mcost).minus(D(l.amount)) : D(l.amount).minus(D(l.mcost)).plus(D(l.returnedCost)),
+          l.adjustment,
+        ) ||
           ne(l.costBefore, l.mcost) ||
           !!l.voidedAt !== !!l.bvoid) &&
         `${l.id}: ${l.amount} − ${l.costBefore} (receipt ${l.mcost}, back ${l.returnedCost}) stored ${l.adjustment}`,

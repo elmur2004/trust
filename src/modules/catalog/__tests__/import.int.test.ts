@@ -87,6 +87,51 @@ describe("catalog import (real Postgres)", () => {
     expect(await db.laborRate.count({ where: { item: { code: "RE-1" } } })).toBe(1);
   });
 
+  it("two items of one name are told apart by their category; where it doesn't say which, the row is refused", async () => {
+    const header = ["الكود", "البند", "القسم", "الوحدة", "سعر مقطوع"];
+    const name = `نظافة ونقل ردش ${Date.now()}`;
+    const m2 = (await db.unit.findUniqueOrThrow({ where: { code: "m2" } })).id;
+    const make = async (section: string, price: string) => {
+      const c = await db.itemCategory.create({ data: { nameAr: section } });
+      const data = { nameAr: name, categoryId: c.id, unitId: m2, searchKey: name, fixedUnitPrice: price };
+      return db.catalogItem.create({ data: { ...data, pricingMode: "FIXED" } });
+    };
+    const [tiles, gypsum] = [`سيراميك ${name}`, `جبس ${name}`];
+    const a = await make(tiles, "3000");
+    await make(gypsum, "5000");
+    const prices = async () =>
+      (await db.catalogItem.findMany({ where: { nameAr: name }, orderBy: { createdAt: "asc" } })).map((i) =>
+        i.fixedUnitPrice!.toString(),
+      );
+
+    const elsewhere = [header, ["", name, `قسم تالت ${name}`, "م²", 3500]];
+    const which = await importRows(manager, "items", elsewhere, { commit: false });
+    expect(which.errors).toEqual([{ row: 2, column: "nameAr", code: "IMPORT_SAME_NAME" }]);
+    expect(await prices()).toEqual(["3000", "5000"]);
+
+    const both = [header, ["", name, gypsum, "م²", 5500], ["", name, tiles, "م²", 3500]];
+    const done = await importRows(manager, "items", both, { commit: true });
+    expect(done).toMatchObject({ update: 2, create: 0, errors: [] });
+    expect(await prices()).toEqual(["3500", "5500"]);
+    // a recipe says the item by its name alone
+    const bom = await importRows(
+      manager,
+      "bom",
+      [
+        ["البند", "الخامة", "الكمية"],
+        [name, "أي خامة", 1],
+      ],
+      {
+        commit: false,
+      },
+    );
+    expect(bom.errors[0]).toEqual({ row: 2, column: "item", code: "IMPORT_SAME_NAME" });
+    // a code settles it
+    await db.catalogItem.update({ where: { id: a.id }, data: { code: `CL-${a.id}` } });
+    await importRows(manager, "items", [header, [`CL-${a.id}`, name, tiles, "م²", 3600]], { commit: true });
+    expect(await prices()).toEqual(["3600", "5500"]);
+  });
+
   it("materials with prices, then a BOM import that refers to them", async () => {
     await importRows(
       manager,

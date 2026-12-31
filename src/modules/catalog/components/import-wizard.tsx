@@ -9,7 +9,8 @@ import { StatusChip } from "@/components/trust/status-chip";
 import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Field, Input, NativeSelect } from "@/components/ui/input";
+import { FileInput } from "@/components/ui/file-input";
+import { Field, NativeSelect } from "@/components/ui/input";
 import { Card } from "@/components/ui/skeleton";
 import { useErrorText } from "@/lib/actions/use-action";
 import type { ImportSummary } from "../import/service";
@@ -84,13 +85,12 @@ export function ImportWizard() {
             </NativeSelect>
           </Field>
           <Field id="imp-file" label={t("file")} hint={t("fileHint")}>
-            <Input
+            <FileInput
               id="imp-file"
-              type="file"
               accept=".xlsx,.csv"
-              className="py-2"
-              onChange={(e) => {
-                setFile(e.target.files?.[0] ?? null);
+              file={file}
+              onFile={(f) => {
+                setFile(f);
                 setRes(null);
                 setMapping(null);
               }}
@@ -184,7 +184,7 @@ export function ImportWizard() {
             <section>
               <h3 className="mb-2 text-sm font-medium text-danger-600">{t("errorsTitle", { n: s.errors.length })}</h3>
               <div
-                className="max-h-80 overflow-y-auto"
+                className="max-h-80 overflow-y-auto [--head-top:0px]"
                 tabIndex={0}
                 role="region"
                 aria-label={t("errorsTitle", { n: s.errors.length })}

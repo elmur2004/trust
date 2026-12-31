@@ -7,7 +7,7 @@ import { login, PASSWORD } from "./helpers";
  */
 test("owner resets a password, user is forced to change it; role change logs the user out", async ({ browser }) => {
   const owner = await browser.newPage();
-  await login(owner, "amr", undefined, /\/dashboard$/);
+  await login(owner, "amr", undefined, /\/home$/);
   await owner.goto("/settings/users");
   const row = owner.getByTestId("user-row-new.engineer");
   await expect(row).toBeVisible();

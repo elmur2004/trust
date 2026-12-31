@@ -1,7 +1,6 @@
 /** Payslip (قسيمة المرتب) PDF: employee, month, earnings and deductions with their basis, totals. */
-import { formatEGP } from "@/lib/money";
 import { dmy } from "@/lib/time";
-import { PdfLayout, type Company } from "../layout";
+import { Egp, PdfLayout, type Company } from "../layout";
 
 export interface PayslipPdfData {
   company: Company;
@@ -25,7 +24,7 @@ export function PayslipPdf({ d }: { d: PayslipPdfData }) {
     <div className="section">
       <h2>
         <span>{title}</span>
-        {n(formatEGP(total))}
+        <Egp value={total} />
       </h2>
       <table>
         <thead>
@@ -49,7 +48,9 @@ export function PayslipPdf({ d }: { d: PayslipPdfData }) {
                   {l.note ? <div className="muted small">{l.note}</div> : null}
                 </td>
                 <td className="n">{n(l.qty)}</td>
-                <td className="n">{n(formatEGP(l.amount))}</td>
+                <td className="n">
+                  <Egp value={l.amount} />
+                </td>
               </tr>
             ))}
         </tbody>
@@ -94,15 +95,15 @@ export function PayslipPdf({ d }: { d: PayslipPdfData }) {
       <div className="totals">
         <div>
           <span>الاستحقاقات</span>
-          {n(formatEGP(d.earnings))}
+          <Egp value={d.earnings} />
         </div>
         <div>
           <span>الخصومات</span>
-          {n(formatEGP(d.deductions))}
+          <Egp value={d.deductions} />
         </div>
         <div className="grand">
           <span>الصافي</span>
-          {n(formatEGP(d.net))}
+          <Egp value={d.net} />
         </div>
       </div>
       {d.adjusted ? <p className="muted small">عُدّلت هذه القسيمة بعد الاعتماد بناءً على اعتراض.</p> : null}

@@ -2,7 +2,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { defineAction } from "@/lib/actions/define-action";
-import { supplierReceipts } from "./repo";
+import { supplierReceipts, supplierReturns } from "./repo";
 import { attachScanInput, billInput, voidBillInput } from "./schema";
 import { attachScan, recordBill, voidBill } from "./service";
 
@@ -33,4 +33,8 @@ export const attachScanAction = defineAction(attachScanInput, async (ctx, i) => 
 
 export const supplierReceiptsAction = defineAction(z.object({ supplierId: z.string().min(1).max(64) }), (ctx, i) =>
   supplierReceipts(ctx, i.supplierId),
+);
+
+export const supplierReturnsAction = defineAction(z.object({ supplierId: z.string().min(1).max(64) }), (ctx, i) =>
+  supplierReturns(ctx, i.supplierId),
 );

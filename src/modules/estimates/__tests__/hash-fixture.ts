@@ -1,0 +1,57 @@
+import type { SnapshotInput } from "../hash";
+
+/** A version as it was hashed before rooms, basis and client materials existed. */
+export const oldShape: SnapshotInput = {
+  header: {
+    regionId: "r1",
+    priceListAsOf: "2026-06-01",
+    supervisionPct: "15",
+    discountAmount: "100",
+    discountReason: "خصم",
+    taxPct: "0",
+    subtotalMaterials: "1000",
+    subtotalLabor: "500",
+    directCost: "1500",
+    supervisionAmount: "225",
+    taxAmount: "0",
+    grandTotal: "1625",
+    notes: null,
+    terms: "الأسعار سارية 15 يوم",
+  },
+  sections: [{ id: "s1", titleAr: "محارة", sortOrder: 0, subtotal: "1500" }],
+  lines: [
+    {
+      id: "l1",
+      sectionId: "s1",
+      sortOrder: 0,
+      catalogItemId: "i1",
+      catalogItemRevision: 2,
+      descriptionSnapshotAr: "بياض محارة داخلي",
+      unitSnapshot: "m2",
+      pricingModeSnapshot: "BOM_PLUS_LABOR",
+      qty: "10",
+      contractorId: null,
+      laborRateId: "lr1",
+      laborUnitCostSnapshot: "50",
+      materialUnitCostSnapshot: "100",
+      computedUnitPrice: "150",
+      overrideUnitPrice: null,
+      overrideReason: null,
+      lineTotal: "1500",
+      clientSuppliedMaterials: false,
+      clientNote: "شامل التكسير",
+      components: [
+        {
+          id: "c1",
+          materialId: "m1",
+          qtyPerUnit: "0.012",
+          wastePct: "0",
+          unitPriceSnapshot: "4200",
+          materialPriceId: "p1",
+        },
+      ],
+    },
+  ],
+  terms: [{ id: "t1", label: "مقدم", percent: "50", sortOrder: 0 }],
+  document: { title: "شقة", areaM2: "150.00", region: "الشروق", billTo: null },
+};

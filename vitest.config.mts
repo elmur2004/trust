@@ -19,7 +19,7 @@ export default defineConfig({
         test: {
           name: "unit",
           include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
-          exclude: ["src/**/*.int.test.ts", "src/pdf/**"],
+          exclude: ["src/**/*.int.test.ts", "src/**/*.pdf.test.ts"],
           environment: "node",
         },
       },

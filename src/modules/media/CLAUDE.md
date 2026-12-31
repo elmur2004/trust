@@ -31,6 +31,9 @@ Spec: `docs/modules/10-chat-media.md` ("Media"); defaults `docs/plans/phase-6.md
   (`src/field/position.ts`); a `takenAt` in the future is replaced by the server's time.
 - `/api/media/:id` answers `X-Accel-Redirect` when `MEDIA_ACCEL=1`; nginx keeps the app's Cache-Control.
 - Not built (recorded decision): chunked upload — each photo is small and retried by the outbox.
+- **Pictures of an estimate** are PHOTO assets with no project, linked by `EstimatePhoto`: added in
+  `estimates/photo-service.ts`, opened by their uploader and the office roles, never in a gallery or the portal; the
+  client gets them inside the PDF.
 - Retention (`retention.ts`): selfies after `media.selfieRetentionMonths` → file deleted, `purgedAt` set.
 - DB: never deleted; file/capture/owner fixed; watermark key set once; CLIENT_APPROVED only for PHOTO with a
   publication of the same project; links (task, report, publication) stay inside the asset's project; selfies

@@ -32,7 +32,7 @@ export interface Sheet {
   notes?: string[];
 }
 
-const FORMATS: Partial<Record<ColumnType, string>> = {
+export const FORMATS: Partial<Record<ColumnType, string>> = {
   money: "#,##0.00",
   price: "#,##0.00##",
   qty: "#,##0.###",
@@ -41,6 +41,10 @@ const FORMATS: Partial<Record<ColumnType, string>> = {
   datetime: "yyyy-mm-dd hh:mm",
   text: "@",
 };
+
+/** "#,##0.###" leaves a bare point after a whole number ("12."). `value` null = a formula, which may come to anything. */
+export const formatFor = (type: ColumnType, value: number | null) =>
+  type !== "qty" ? FORMATS[type]! : value === null ? "#,##0.00#" : Number.isInteger(value) ? "#,##0" : FORMATS.qty!;
 
 /** Excel has no time zones: the cell holds what the clock in Cairo showed. */
 function cellValue(v: string | number, type: ColumnType): string | number | Date {
@@ -65,7 +69,7 @@ export async function toXlsx(sheet: Sheet): Promise<Buffer> {
       const type = sheet.columns[i]?.type ?? "text";
       const cell = row.getCell(i + 1);
       cell.value = cellValue(v, type);
-      cell.numFmt = FORMATS[type]!;
+      cell.numFmt = formatFor(type, Number(v));
     });
     return row;
   };

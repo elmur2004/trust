@@ -1,5 +1,5 @@
 "use client";
-/** The top bar's "جديد" menu: the same shortcuts Ctrl+K offers, only those the role may use. */
+/** The top bar's "جديد" menu: the shortcuts Ctrl+K offers, only those the role may use. On a phone they are in search. */
 import { Plus } from "lucide-react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
@@ -20,7 +20,7 @@ export function QuickNewMenu({ role }: { role: Role }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="secondary" size="sm" className="min-h-11">
+        <Button variant="secondary" size="sm" className="min-h-11 max-sm:hidden">
           <Plus aria-hidden />
           {t("new")}
         </Button>

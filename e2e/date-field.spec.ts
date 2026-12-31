@@ -6,7 +6,7 @@ test.use({ locale: "en-US" });
 
 test.describe("date field", () => {
   test("typed day first, a wrong date cannot be saved, the calendar works with the keyboard", async ({ page }) => {
-    await login(page, "amr", undefined, /\/dashboard$/);
+    await login(page, "amr", undefined, /\/home$/);
     await page.goto("/settings/calendar");
     const date = page.locator("#hol-date");
     const add = page.getByRole("button", { name: "إضافة", exact: true });
@@ -54,7 +54,7 @@ test.describe("date field", () => {
   });
 
   test("the day of the tasks page is typed or picked, and the address follows it", async ({ page }) => {
-    await login(page, "amr", undefined, /\/dashboard$/);
+    await login(page, "amr", undefined, /\/home$/);
     await page.goto("/tasks?date=2026-12-20");
     const day = page.getByRole("main").getByRole("textbox", { name: "اليوم" });
     await expect(day).toHaveValue("20/12/2026");
@@ -70,7 +70,7 @@ test.describe("date field", () => {
 
   test("on a phone the whole calendar is on screen, over the form it belongs to", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 740 });
-    await login(page, "amr", undefined, /\/dashboard$/);
+    await login(page, "amr", undefined, /\/home$/);
     await page.goto("/clients");
     await page.locator("main").getByRole("link", { name: "كريم سامي" }).first().click();
     await page.getByRole("button", { name: "حدد زيارة" }).click();

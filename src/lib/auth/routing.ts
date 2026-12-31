@@ -8,6 +8,7 @@ export type Shell = "staff" | "field" | "portal";
 export type PathKind = Shell | "auth" | "api" | "public";
 
 export const STAFF_PREFIXES = [
+  "/home",
   "/dashboard",
   "/approvals",
   "/clients",
@@ -49,7 +50,7 @@ export function homeFor(role: Role): string {
     case "OWNER":
     case "MANAGER":
     case "ACCOUNTANT":
-      return "/dashboard";
+      return "/home";
     case "SITE_ENGINEER":
     case "STOREKEEPER":
     case "DESIGNER":

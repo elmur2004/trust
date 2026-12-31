@@ -23,9 +23,13 @@ Guiding principles (stated in the meeting, they are product requirements):
 | مقايسة             | `Estimate` (BOQ)                     | Priced bill of quantities sent to the client                                  |
 | بند                | `CatalogItem` / `EstimateLine`       | A standard work item, e.g. "مباني طوب أحمر م²"                                |
 | مكونات البند / BOM | `ItemComponent`                      | Materials consumed per unit of an item (brick + cement + sand + water)        |
+| حصر                | `EstimateRoom`                       | Quantities taken off the drawing, room by room and floor by floor             |
+| كشف حصر            | `EstimateMeasureSheet`               | A list of measured pieces (walls, façades, doors) with their sizes and total  |
+| دور متكرر          | `EstimateRoom.floors` of a `level`   | A typical floor: measured once, counted as many times as it is built          |
 | خامة               | `Material`                           | A purchasable material with a unit and price history                          |
 | مصنعية             | `LaborRate`                          | Labour cost per unit of an item, per region, optionally per contractor        |
 | صنايعي / مقاول     | `Contractor`                         | A tradesperson or subcontractor (treated like a priced resource)              |
+| خصم لحين التسليم   | `ContractorAssignment.retentionPct`  | Share of a contractor's work held back until it is handed over                |
 | منطقة              | `Region`                             | Pricing region: الشروق، الزقازيق، القاهرة…                                    |
 | شركة / مورد        | `Supplier`                           | A company whose products are used (wallpaper, glass, شيش…)                    |
 | نسبة الإشراف       | `supervisionPct`                     | Office margin applied on the estimate total                                   |
@@ -405,9 +409,9 @@ Every gap left in the phase-1 specs was built. Where a spec was silent, the defa
 **Estimates and quotations**
 
 - A client is needed to send an estimate, not to draft it. Once a version was sent, its client never changes; for another client the estimate is copied, and the copy takes today's prices.
-- Staff record the client's decision (no acceptance in the portal). The acceptance note and file are kept on the version. An expired estimate is never extended; a new version is made. There is no version comparison screen.
+- Staff record the client's decision (no acceptance in the portal). The acceptance note and file are kept on the version. An expired estimate is never extended; a new version is made. A comparison of versions was added on 2026-12-27.
 - The reason of a discount is never on a quotation PDF. On an estimate PDF it shows only when ticked; versions sent before this change keep showing it.
-- With `crm.requirePaidEstimateQuotation` on, one paid invoice of an estimate-preparation quotation unlocks that client for good. A zero-price preparation quotation that was accepted counts as paid (**question**).
+- With `crm.requirePaidEstimateQuotation` on, one paid invoice of an estimate-preparation quotation unlocks that client for good. A zero-price preparation quotation is allowed and, once accepted, counts as paid (owner, 2026-12-27).
 - A new version of a sent quotation replaces it when it is sent. A cancelled draft frees its visit.
 
 **Stock, supplier bills and contractors**
@@ -415,7 +419,7 @@ Every gap left in the phase-1 specs was built. Where a spec was silent, the defa
 - A receipt needs a photo or a written reason; a write-off always does. The site engineer or storekeeper signs receipts and issues (`inventory.requireSignature`, on). Field roles never see or enter a price.
 - No purchase orders: an approved request leads straight to the receipt.
 - A supplier bill (`/finance/bills`) corrects the cost of receipts; paying suppliers and their balances are not tracked. Its lines may add up to less than its total, never more. It can be recorded on a handed-over or closed site.
-- When the supplier took goods back by the bill's date, the bill is taken to charge for what stayed (**question**: do suppliers bill the full delivery and give a separate credit note?).
+- A supplier's bill is recorded in full, and what the supplier took back is on a separate credit note (owner, 2026-12-27). Bills recorded before that date for "what stayed" keep their meaning; to add a credit note for such a return, void the bill and record it in full.
 - The store is valued at the moving average as if the billed price had been known from the first day. Goods given out without a price come back at 0 until they are billed.
 - A contractor payment that is not cash needs a receipt, and a receipt proves one payment only.
 - A project cannot be cancelled while it has a supplier delivery that was not reversed, an issued or draft invoice, stock, cost, or a pending request or spend. Cancelling closes its open tasks and change orders and removes its uninvoiced milestones.
@@ -426,7 +430,7 @@ Every gap left in the phase-1 specs was built. Where a spec was silent, the defa
 - Leave has types (annual, sick, unpaid, mission) and counts working days only; one record covers at most 92 days. A manual day needs a reason, and nobody but the owner corrects their own.
 - Only a person's first phone is approved by itself. Revoking a phone signs the person out everywhere.
 - Trust flags can still be decided after a payroll run is approved; they never touch a payslip.
-- Overtime after a corrected day is capped at the corrected time, measured against the employee's current schedule (**question**: a schedule changed before the run is computed changes past days too). Morning jobs follow the settings' hour.
+- Overtime after a corrected day is capped at the corrected time, measured and paid against the schedule the overtime was recorded under (owner, 2026-12-27); a schedule changed later changes nothing. Where the policy pays overtime without a request nothing is recorded, so the current schedule is still the one used. Morning jobs follow the settings' hour.
 - A payroll run that was never approved can be deleted, comments included. The owner sees their own payslip and cannot dispute it.
 - An employee who changes role leaves the sites of the old role; the last engineer of a running site must be replaced first.
 
@@ -442,6 +446,47 @@ Every gap left in the phase-1 specs was built. Where a spec was silent, the defa
 - Address search on the project map uses OpenStreetMap; only the typed text is sent. `GEOCODER_URL=off` switches it off.
 - The company logo is not editable in settings. Excel exports hold up to 5,000 rows and follow the page's permission and filters.
 
+### Fast estimate and the icon launcher (2026-12-27)
+
+The owner asked that everything in a revised-estimate workbook of a real apartment be possible in TRUST, "so the estimate comes out automatically or semi-automatically, as fast as possible, for any client", and that the office side open on icons, "like Odoo", instead of the long sidebar. The workbook itself is not in this repository (it holds a client's invoices). What was built is in `docs/modules/03-estimates-boq.md` "Fast estimate" and `design/DESIGN_SYSTEM.md` §5.
+
+**Owner decisions (2026-12-27)**: supplier bills in full with a credit note for returns; a preparation quotation may be zero; overtime follows the schedule it was recorded under; the GitHub repository stays public.
+
+**Defaults applied, owner to confirm**
+
+- Measuring: doors and windows are deducted in full and their reveals are not added; skirting is the perimeter less the doors; waterproofing goes 0.30 m up the walls; wall tiles go up to the ceiling unless a height is given.
+- A quantity typed beside a measured one is the person's own and is never overwritten. When rooms exist, an added related item takes its own rule rather than the ratio of its parent.
+- Supervision is not charged on materials the client buys, unless it is switched on for that version (**question**: is that how the office wants it for every client?). When it is on, returns are taken off and deposits count.
+- The client's PDF shows what the client buys as one total under the estimate; the register of papers stays internal and is not in the portal.
+- What the client buys is never invoiced or posted to the project's cost. Purchases recorded after a version was sent show on the next version only.
+- A line imported from Excel keeps the sheet's price as a hand-edited price, with the file's name as the reason. New lines can be added to the catalog at a fixed price; they have no materials, so they plan no stock. The estimates made from an imported template take its prices too, in any region, until an item's fixed price is changed in the catalog, and the screen says how many lines took the new one; only a price agreed with one client stays behind (a copy, or a template saved from an estimate).
+- Versions are compared line by line for staff; whether the client gets the comparison is up to them (it is a sheet of the Excel export). Alternatives ("cheaper options not taken") are a second version.
+- Only the owner and managers measure, import and record the client's purchases.
+
+### Take-off workbooks, pictures and the new estimate document (2026-12-31)
+
+The owner shared the folder a project is measured and priced in and asked that TRUST hold such a project, that the estimate use whatever helps in it, that it come out "as automatically as possible", and that its design be "very good, very modern, very creative". The files hold client names, prices and photos and are not in this repository. They are seven workbooks on one company template, from five sites: an apartment (its take-off and its estimate), an apartment's gypsum work, a villa (electricity and façades), a pair of villas with their fence, and a building of four typical floors with what was carried out and the contractors' accounts. What was built is in `docs/modules/03-estimates-boq.md` (floors, "Measure sheets", "From the office's take-off workbook", "Pictures", "PDF templates") and `docs/modules/05-projects-inventory.md` (retention).
+
+**How the office measures** (read in the files, followed by the take-off): walls are the way around the room × height, each opening taken away, a parapet added; insulation is the floor plus 0.30 m up the walls of bathrooms and balconies and 0.15 m in kitchens; thresholds are the width of the door × the depth of the wall; a typical floor is measured once and multiplied; 10 % of a contractor's work is held until the hand-over.
+
+**Defaults applied, owner to confirm**
+
+- _Measuring_: a typical floor multiplies its rooms, not the measure sheets; a room moved to a new floor counts once. A living room counts with the bedrooms (parquet), and a guests' bathroom like any other. A gap with neither door nor window comes off the walls and the skirting and is counted as nothing.
+- _Reading a take-off workbook_: our sum is used where the file's own total is wrong, and both are shown. English room names are translated. When the unit's cell is unclear, the unit is taken from the item's words. A room a line names and the take-off lacks measures zero, with a warning. A list in the file takes the place of a template's plain room measure, never of one with waste, or of a typed quantity.
+- _Which line has a surface_: a floor is tiled once, so the line that names only floors has it and "walls and floors" of the same room is left with the walls (the office's own estimates do this for the kitchen). Internal doors are counted from the list of the doors without the apartment's own. Gypsum boards are not hung on balconies, and there is no skirting where the walls are tiled. Tiles that name no floors go on the floors no other line lays. All of it is a first guess, shown to be changed; a floor in two lines or in none is pointed out and never corrected by itself.
+- _Starting from another estimate with a take-off file_: everything in metres, and whatever a rule measures, goes to zero until measured; other counts and lump sums keep the old quantity, so they are to be checked.
+- _Another client's estimate_: a copy for another client and a template saved from an estimate leave the rooms, the sheets' rows, the extras and the notes to the client behind, and every line they measured starts at zero, typed over by hand or not. An estimate that has no client yet counts as another client's. A template takes the rooms only when "with the rooms and their sizes" is ticked, for a typical apartment. The general terms, the payment schedule and the price of free lines go along to any client: they are the office's, to be looked at before sending. Changing the client of an estimate that holds pictures, rooms, materials, notes, a discount or edited prices is asked about first, for a client picked by mistake; clearing it is refused.
+- _A line whose rooms or sheet were removed_ comes to zero and cannot be sent, instead of keeping a quantity of what is not there.
+- _Limits_: 200 rooms, 60 sheets, 500 rows in a sheet and 3,000 in all; files up to 40 MB.
+- _An estimate's hidden rows in Excel_ are read, because the sheet's total holds them; they are marked, like repeated lines, and the person unticks what should not come in. Nothing is left out by itself.
+- _Files in .csv_ (all importers): a cell is read as it is written. Codes keep their zeros, and a date is never guessed: the price list takes yyyy-mm-dd only, a fingerprint file also takes the day first.
+- _The client's document_: the cover shows the names and areas of the rooms, under the words that it is an illustration; the last sheet has a box to sign for the client and one for the company; payments are drawn on one line when they are six or fewer. Versions already sent keep the file they were sent with.
+- _Pictures_: one for the cover (it replaces the drawn plan), three under a section, captions of 120 letters; never carried into another client's estimate.
+- _Excel_: the measure sheets are in the internal workbook only.
+- _Retention_: a percent on a per-unit assignment. It lowers what is shown as due and is released when the contractor's last assignment on the site ends; it is shown only when all of the contractor's assignments there agree on one percent, and it never stops or makes a payment.
+
+**Questions**: should a client be able to get the price analysis of an item (materials, labour, indirect costs), as one of the workbooks has? Not built: it would show the office's costs.
+
 ### Client estimate layout (2026-11-29) — from the company's current files, applied
 
-Source: the owner's current estimate files ("مقايسة سباكة وعزل - م احمد قمحاوي.pdf", "محارة.xlsx"), shared during phase 7. The client PDFs now follow that layout: landscape detailed sheet with the columns م · بيان الأعمال · الوحدة · الكمية · الفئة · إجمالي · ملاحظات; sections headed "أولاً : … / ثانياً : …" with lines numbered inside each section and a "إجمالي <القسم>" row; totals worded "الإجمالي العام للبنود" → "مستحق نسبة الإشراف (n%)" (hidden when the version charges 0 %) → "الإجمالي العام للمقايسة"; footer with "تاريخ تحرير المقايسة" (dd/mm/yyyy), "اسم العميل", "عنوان الموقع", "اشتراطات عامة" (one bullet per line of the version's terms) and the highlighted line "شركة TRUST For Construction & Decoration هي صاحبة الحق في تمديد صلاحية العرض أو تعديل الأسعار" (setting `estimate.pdfFooterNote`). The summary PDF adds "نسبة البند" per section (as in their "جدول إجمالى القيم"). New per-line **client note** (`EstimateLine.clientNote`, the "ملاحظات" column) with a one-tap insert of their usual sentence "السعر يختلف بناءً على تعديل اختيار الخامات من قبل العميل أو المهندس المسئول" (setting `estimate.materialsNote`). Defaults taken from the same files: `estimate.defaultTerms` = their three general terms; `estimate.validityDays` = 90 ("سارية لمدة 3 شهور"). Owner to confirm: the company name on PDFs (their files say "TRUST For Construction & Decoration"; the system setting `company.name` says "TRUST للمقاولات والتصميم الداخلي"), and whether the area-based cost-per-m² summary of their tower sheet ("تنسيب المساحات") is needed.
+Source: the owner's current estimate files (a plumbing and waterproofing estimate as a PDF, and "محارة.xlsx"), shared during phase 7. The client PDFs now follow that layout: landscape detailed sheet with the columns م · بيان الأعمال · الوحدة · الكمية · الفئة · إجمالي · ملاحظات; sections headed "أولاً : … / ثانياً : …" with lines numbered inside each section and a "إجمالي <القسم>" row; totals worded "الإجمالي العام للبنود" → "مستحق نسبة الإشراف (n%)" (hidden when the version charges 0 %) → "الإجمالي العام للمقايسة"; footer with "تاريخ تحرير المقايسة" (dd/mm/yyyy), "اسم العميل", "عنوان الموقع", "اشتراطات عامة" (one bullet per line of the version's terms) and the highlighted line "شركة TRUST For Construction & Decoration هي صاحبة الحق في تمديد صلاحية العرض أو تعديل الأسعار" (setting `estimate.pdfFooterNote`). The summary PDF adds "نسبة البند" per section (as in their "جدول إجمالى القيم"). New per-line **client note** (`EstimateLine.clientNote`, the "ملاحظات" column) with a one-tap insert of their usual sentence "السعر يختلف بناءً على تعديل اختيار الخامات من قبل العميل أو المهندس المسئول" (setting `estimate.materialsNote`). Defaults taken from the same files: `estimate.defaultTerms` = their three general terms; `estimate.validityDays` = 90 ("سارية لمدة 3 شهور"). Owner to confirm: the company name on PDFs (their files say "TRUST For Construction & Decoration"; the system setting `company.name` says "TRUST للمقاولات والتصميم الداخلي"), and whether the area-based cost-per-m² summary of their tower sheet ("تنسيب المساحات") is needed.

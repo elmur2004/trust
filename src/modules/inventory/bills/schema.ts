@@ -1,6 +1,6 @@
 /** Zod schemas of supplier bills (فواتير الموردين). Amounts are decimal strings; only money.ts rounds. */
 import { z } from "zod";
-import { zMoney, zMoneyPositive, zQty } from "@/lib/money";
+import { zMoney, zMoneyPositive } from "@/lib/money";
 
 const id = z.string().min(1).max(64);
 const optText = (max: number) =>
@@ -14,6 +14,8 @@ const optText = (max: number) =>
 
 export const billInput = z.object({
   supplierId: id,
+  /** A credit note (إشعار خصم) for goods the supplier took back: its lines name returns, not receipts. */
+  credit: z.boolean().default(false),
   /** The supplier's own number, as printed. */
   number: optText(60),
   date: z.iso.date(),
@@ -27,8 +29,6 @@ export const billInput = z.object({
       z.object({
         movementId: id,
         amount: zMoney,
-        /** What the form said the supplier had taken back of it (base units): refused when that changed meanwhile. */
-        returnedSeen: zQty.default("0"),
       }),
     )
     .max(200)

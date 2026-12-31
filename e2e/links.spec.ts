@@ -7,9 +7,9 @@ import { login } from "./helpers";
  * download answers.
  */
 const ROLES = [
-  { who: "owner", user: "amr", home: /\/dashboard$/, width: 1440 },
-  { who: "manager", user: "mahmoud", home: /\/dashboard$/, width: 1440 },
-  { who: "accountant", user: "ahmed.acc", home: /\/dashboard$/, width: 1440 },
+  { who: "owner", user: "amr", home: /\/home$/, width: 1440 },
+  { who: "manager", user: "mahmoud", home: /\/home$/, width: 1440 },
+  { who: "accountant", user: "ahmed.acc", home: /\/home$/, width: 1440 },
   { who: "site engineer", user: "shaimaa", home: /\/field$/, width: 390 },
   { who: "storekeeper", user: "hassan.store", home: /\/field$/, width: 390 },
   { who: "designer", user: "nour", home: /\/field$/, width: 390 },

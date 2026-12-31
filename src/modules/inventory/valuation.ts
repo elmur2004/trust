@@ -38,7 +38,10 @@ export interface LedgerRow {
   /** The Cairo day it happened on. */
   day: string;
   postedAt: Date;
-  /** The live supplier bill line of a receipt: what was billed for what stayed of it. */
+  /**
+   * The live supplier document line: what was billed for a receipt, or credited for a return to the supplier.
+   * `returnedQty` > 0 only on bills recorded net of a return, before credit notes (2026-12-27).
+   */
   bill: { amount: Decimal; returnedQty: Decimal; day: string; at: Date } | null;
 }
 
@@ -101,11 +104,12 @@ export function worthOf(rows: LedgerRow[]): Worth {
     const stays = covered.gt(0) ? moneyDiff(cost, shareByQty(covered, qty, cost)) : cost;
     value = onHand.gt(0) ? sum([value, stays]) : ZERO;
   };
-  const take = (qty: Decimal, workers: boolean) => {
-    const worth = onHand.gt(0) ? outflowValue(qty, onHand, value) : ZERO;
+  const take = (qty: Decimal, workers: boolean, credited?: Decimal) => {
+    // what the supplier credited for goods they took back is what those goods were worth
+    const worth = onHand.gt(0) ? (credited ?? outflowValue(qty, onHand, value)) : ZERO;
     const missing = onHand.gt(0) ? clampQtyAtZero(qtyBalance([qty], [onHand])) : qty;
     onHand = qtyBalance([onHand], [qty]);
-    value = onHand.gt(0) ? moneyDiff(value, worth) : ZERO;
+    value = onHand.gt(0) && worth.lt(value) ? moneyDiff(value, worth) : ZERO;
     if (workers) {
       outQty = addQty(outQty, qty);
       outValue = sum([outValue, worth]);
@@ -147,6 +151,9 @@ export function worthOf(rows: LedgerRow[]): Worth {
       }
       case "ISSUE":
         take(qty, true);
+        break;
+      case "RETURN_TO_SUPPLIER":
+        take(qty, false, r.bill?.amount);
         break;
       default:
         take(qty, false);

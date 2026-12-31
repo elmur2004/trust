@@ -8,6 +8,7 @@ import { db } from "@/lib/db";
 import type { Prisma } from "@/generated/prisma/client";
 import { D } from "@/lib/money";
 import { dateOnly, todayCairo } from "@/lib/time";
+import type { Measure } from "@/modules/estimates/takeoff";
 import { costKey, resolveItemCosts } from "./resolve";
 import type { ItemFilter } from "./schema";
 import { itemSearchWhere, itemWhere, searchWhere, subtreeIds } from "./filters";
@@ -438,6 +439,9 @@ export async function getItem(
       fixedUnitPrice: true,
       revision: true,
       isActive: true,
+      takeoffMeasure: true,
+      takeoffRooms: true,
+      takeoffFactor: true,
       bundleFrom: {
         orderBy: { child: { nameAr: "asc" } },
         select: {
@@ -499,6 +503,12 @@ export async function getItem(
     fixedUnitPrice: item.fixedUnitPrice?.toString() ?? null,
     revision: item.revision,
     isActive: item.isActive,
+    // an item never names a measure sheet (CHECK catalog_item_measure): sheets belong to one estimate
+    takeoff: {
+      measure: item.takeoffMeasure as Measure | null,
+      rooms: item.takeoffRooms,
+      factor: item.takeoffFactor.toString(),
+    },
     bundles: item.bundleFrom.map((b) => ({
       childItemId: b.childItemId,
       childName: b.child.nameAr,

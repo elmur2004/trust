@@ -38,7 +38,8 @@ Spec: `docs/modules/02-catalog-pricing.md`; plan and defaults: `docs/plans/phase
   price is FIXED, an existing one keeps its mode. A fixed price on a non-FIXED row is an error. An import clears a
   fixed price only when the mode cell says materials + labour.
 - **Export** `export.ts`, `GET /api/catalog/export?kind=materials|items` (`catalog.view`): the import's columns, date left
-  empty so an edited price starts today. Gotcha: two items with the same name and no code can't round-trip.
+  empty so an edited price starts today. Two items of one name (the estimate import makes one for each section that
+  prices the work differently) are matched by code, else by category; of one category too: `IMPORT_SAME_NAME`.
 - `contractorsFor` / `components/contractor-select.tsx`: contractors with their own rate for item + region first.
 - Reads (`repo.ts`) assert `catalog.view` [O, M, A]. Catalog data never reaches portal DTOs.
 - Tests: `__tests__/pricing.test.ts`, `parse.test.ts`, `catalog.int.test.ts`, `import.int.test.ts`,

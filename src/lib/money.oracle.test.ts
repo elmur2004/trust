@@ -66,10 +66,13 @@ describe("money.ts against a whole-number calculator", () => {
         pct3,
         pct3,
         fc.bigInt({ min: 0n, max: 100n }),
-        (ls, sup, tax, discShare) => {
+        fc.bigInt({ min: 0n, max: 500_000_000n }),
+        fc.boolean(),
+        (ls, sup, tax, discShare, bought, supervised) => {
           const totals = ls.map((l) => div(l.q * (l.over ?? (l.client ? 0n : l.mat) + l.lab), P(5)));
           const direct = totals.reduce((a, b) => a + b, 0n);
-          const supervision = div(direct * sup, P(5));
+          // what the client buys himself is supervised only when the estimate says so, and never enters the total
+          const supervision = div((direct + (supervised ? bought : 0n)) * sup, P(5));
           const discount = ((direct + supervision) * discShare) / 100n; // never above what is charged
           const taxable = direct + supervision - discount;
           const taxAmount = div(taxable * tax, P(5));
@@ -82,7 +85,13 @@ describe("money.ts against a whole-number calculator", () => {
               overrideUnitPrice: l.over === null ? null : txt(l.over, 4),
               clientSuppliedMaterials: l.client,
             })),
-            { supervisionPct: txt(sup, 3), discount: txt(discount, 2), taxPct: txt(tax, 3) },
+            {
+              supervisionPct: txt(sup, 3),
+              discount: txt(discount, 2),
+              taxPct: txt(tax, 3),
+              clientMaterials: txt(bought, 2),
+              superviseClientMaterials: supervised,
+            },
           );
           r.lineTotals.forEach((t, i) => same(t, totals[i]!, 2));
           same(r.directCost, direct, 2);

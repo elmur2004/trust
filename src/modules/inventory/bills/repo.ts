@@ -36,10 +36,10 @@ const skip = (page: number | undefined) => ({
 
 const siteSelect = { select: { id: true, code: true, name: true } } as const;
 
-// ───────────────────────── receipts without a bill ─────────────────────────
+// ───────────────────────── receipts without a bill, returns without a credit note ─────────────────────────
 
-const unbilledWhere = (f: Filters): Prisma.StockMovementWhereInput => ({
-  type: "RECEIPT",
+const waitingWhere = (type: "RECEIPT" | "RETURN_TO_SUPPLIER", f: Filters): Prisma.StockMovementWhereInput => ({
+  type,
   status: "POSTED",
   clientSupplied: false,
   supplierId: f.supplierId ? f.supplierId : { not: null },
@@ -73,9 +73,9 @@ const receiptRow = (m: Prisma.StockMovementGetPayload<{ select: typeof receiptSe
 });
 export type ReceiptRow = ReturnType<typeof receiptRow>;
 
-export async function unbilledReceipts(ctx: Ctx, f: Filters) {
+async function waiting(ctx: Ctx, type: "RECEIPT" | "RETURN_TO_SUPPLIER", f: Filters) {
   assertCan(ctx, "finance.view");
-  const where = unbilledWhere(f);
+  const where = waitingWhere(type, f);
   const [rows, total] = await Promise.all([
     db.stockMovement.findMany({
       where,
@@ -88,11 +88,27 @@ export async function unbilledReceipts(ctx: Ctx, f: Filters) {
   return { total, pageSize: PAGE_SIZE, rows: rows.map(receiptRow) };
 }
 
+export const unbilledReceipts = (ctx: Ctx, f: Filters) => waiting(ctx, "RECEIPT", f);
+/** Goods a supplier took back that no credit note covers yet. */
+export const uncreditedReturns = (ctx: Ctx, f: Filters) => waiting(ctx, "RETURN_TO_SUPPLIER", f);
+
+/** Everything of one supplier a new credit note can pick from, oldest first. */
+export async function supplierReturns(ctx: Ctx, supplierId: string): Promise<SupplierReceipt[]> {
+  assertCan(ctx, "finance.view");
+  const rows = await db.stockMovement.findMany({
+    where: waitingWhere("RETURN_TO_SUPPLIER", { supplierId }),
+    orderBy: [{ occurredAt: "asc" }, { id: "asc" }],
+    take: 500,
+    select: receiptSelect,
+  });
+  return rows.map((r) => ({ ...receiptRow(r), baseUnit: r.material.baseUnit.nameAr, takenBack: [] }));
+}
+
 /** Everything of one supplier a new bill can pick from, oldest first. */
 export async function supplierReceipts(ctx: Ctx, supplierId: string) {
   assertCan(ctx, "finance.view");
   const rows = await db.stockMovement.findMany({
-    where: unbilledWhere({ supplierId }),
+    where: waitingWhere("RECEIPT", { supplierId }),
     orderBy: [{ occurredAt: "asc" }, { id: "asc" }],
     take: 500,
     select: { ...receiptSelect, storeId: true, materialId: true },
@@ -139,6 +155,7 @@ export async function listBills(ctx: Ctx, f: Filters) {
       ...skip(f.page),
       select: {
         id: true,
+        credit: true,
         number: true,
         date: true,
         total: true,
@@ -157,6 +174,7 @@ export async function listBills(ctx: Ctx, f: Filters) {
     pageSize: PAGE_SIZE,
     rows: rows.map((b) => ({
       id: b.id,
+      credit: b.credit,
       number: b.number,
       date: dateOnly(b.date),
       supplier: b.supplier,
@@ -176,6 +194,7 @@ export async function billDetail(ctx: Ctx, billId: string) {
     where: { id: billId },
     select: {
       id: true,
+      credit: true,
       number: true,
       date: true,
       total: true,
@@ -216,6 +235,7 @@ export async function billDetail(ctx: Ctx, billId: string) {
   }
   return {
     id: b.id,
+    credit: b.credit,
     number: b.number,
     date: dateOnly(b.date),
     supplier: b.supplier,
@@ -231,7 +251,7 @@ export async function billDetail(ctx: Ctx, billId: string) {
       ...receiptRow(l.movement),
       lineId: l.id,
       amount: l.amount.toFixed(2),
-      /** What the bill is compared with: the receipt less what the supplier had already taken back. */
+      /** What the paper is compared with: the receipt (or the return) as posted, less a return an old bill was net of. */
       costBefore: moneyDiff(l.costBefore, l.returnedCost).toFixed(2),
       returned: l.returnedQty.gt(0)
         ? { qty: l.returnedQty.toFixed(3), unit: l.movement.material.baseUnit.nameAr }
@@ -250,17 +270,15 @@ export async function billDetail(ctx: Ctx, billId: string) {
 }
 export type BillDetail = Awaited<ReturnType<typeof billDetail>>;
 
-/** For the store history: the live bill of each of these receipts, for who sees costs. */
+/** For the store history: the live bill (or credit note) of each of these movements, for who sees costs. */
 export async function billedReceipts(ctx: Ctx, movementIds: string[]) {
   if (!can(ctx, "finance.view") || movementIds.length === 0)
-    return new Map<string, { id: string; number: string | null; cost: string }>();
+    return new Map<string, { id: string; credit: boolean; number: string | null; cost: string }>();
   const lines = await db.purchaseInvoiceLine.findMany({
     where: { movementId: { in: movementIds }, voidedAt: null },
-    select: { movementId: true, amount: true, invoice: { select: { id: true, number: true } } },
+    select: { movementId: true, amount: true, invoice: { select: { id: true, credit: true, number: true } } },
   });
-  return new Map(
-    lines.map((l) => [l.movementId, { id: l.invoice.id, number: l.invoice.number, cost: l.amount.toFixed(2) }]),
-  );
+  return new Map(lines.map((l) => [l.movementId, { ...l.invoice, cost: l.amount.toFixed(2) }]));
 }
 
 // ───────────────────────── filter choices ─────────────────────────

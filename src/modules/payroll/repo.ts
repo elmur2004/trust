@@ -597,16 +597,17 @@ export async function evidenceDetail(ctx: Ctx, type: EvidenceType, id: string) {
         reason: true,
         status: true,
         decisionNote: true,
+        scheduleEnd: true,
       },
     });
     if (!r) throw NotFound("الطلب");
-    const { employeeId, ...request } = r;
+    const { employeeId, scheduleEnd, ...request } = r;
     const emp = await db.employee.findUniqueOrThrow({
       where: { id: employeeId },
-      select: { id: true, userId: true, schedule: { select: { endTime: true } } },
+      select: { id: true, userId: true },
     });
     // what the day shows now, which is the most that is paid for this request
-    const measured = await measuredNow(db, emp, dateOnly(r.workDate));
+    const measured = await measuredNow(db, emp, dateOnly(r.workDate), scheduleEnd);
     return {
       type: "overtime" as const,
       ...request,

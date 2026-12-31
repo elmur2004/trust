@@ -4,7 +4,7 @@ import { login } from "./helpers";
 /** Phase 5 staff side: today's board, the exceptions queue (map + photo evidence), confirming one, the month sheet. */
 test.describe("attendance (staff)", () => {
   test("board → exceptions → confirm the missed ping; month sheet renders", async ({ page }) => {
-    await login(page, "mahmoud", undefined, /\/dashboard$/);
+    await login(page, "mahmoud", undefined, /\/home$/);
     await page.goto("/attendance");
     await expect(page.getByRole("heading", { level: 1, name: "الحضور والانصراف" })).toBeVisible();
     await expect(page.getByText("حالة المواقع الصبح")).toBeVisible();

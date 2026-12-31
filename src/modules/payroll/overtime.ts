@@ -2,6 +2,7 @@
  * Overtime (phase 8 Q9): HR/the manager records overtime for an employee and day (capped at the minutes measured
  * after the schedule end when the day has a check-out); the manager or owner approves it — never their own, never
  * one they recorded (the owner excepted). Only APPROVED requests reach payroll. Frozen with the payroll period (DB).
+ * The request keeps the schedule it was recorded under: a schedule changed later never changes its limit or its rate.
  */
 import "server-only";
 import { z } from "zod";
@@ -23,10 +24,15 @@ const requestInput = z.object({
   clientMutationId: z.string().uuid().optional().nullable(),
 });
 
-type MeasuredEmployee = { id: string; userId: string | null; schedule: { endTime: string } | null };
+type MeasuredEmployee = { id: string; userId: string | null };
 
-/** Reads the day as it stands now and measures it (see measured.ts). */
-export async function measuredNow(client: Tx | typeof db, emp: MeasuredEmployee, workDate: string) {
+/** Reads the day as it stands now and measures it after `scheduleEnd` (see measured.ts). */
+export async function measuredNow(
+  client: Tx | typeof db,
+  emp: MeasuredEmployee,
+  workDate: string,
+  scheduleEnd: string | null,
+) {
   const where = { employeeId: emp.id, workDate: asDbDate(workDate) };
   const day = await client.attendanceDay.findUnique({
     where: { employeeId_workDate: where },
@@ -49,7 +55,7 @@ export async function measuredNow(client: Tx | typeof db, emp: MeasuredEmployee,
   return measuredOvertime({
     workDate,
     hasUser: !!emp.userId,
-    scheduleEnd: emp.schedule?.endTime ?? null,
+    scheduleEnd,
     manual,
     lastOut: day?.lastOut ?? null,
     autoClosed: autoClosed > 0,
@@ -57,11 +63,15 @@ export async function measuredNow(client: Tx | typeof db, emp: MeasuredEmployee,
 }
 
 /** Refuses minutes the day does not show, or a day with no usable departure (checked again at approval). */
-async function assertMeasured(client: Tx | typeof db, emp: MeasuredEmployee, workDate: string, minutes: number) {
-  const measured = await measuredNow(client, emp, workDate);
+async function assertMeasured(
+  client: Tx | typeof db,
+  emp: MeasuredEmployee,
+  r: { workDate: string; minutes: number; scheduleEnd: string | null },
+) {
+  const measured = await measuredNow(client, emp, r.workDate, r.scheduleEnd);
   if (measured === "unverified")
     throw Validation("مفيش تشيك أوت متسجل اليوم ده", [{ path: ["workDate"], message: "OVERTIME_NO_CHECKOUT" }]);
-  if (measured !== null && minutes > measured)
+  if (measured !== null && r.minutes > measured)
     throw Validation("الدقايق أكتر من اللي اتسجل بعد نهاية الدوام", [
       { path: ["minutes"], message: "OVERTIME_OVER_MEASURED", measured },
     ]);
@@ -87,13 +97,14 @@ export async function requestOvertime(ctx: Ctx, raw: unknown) {
       userId: true,
       hireDate: true,
       endDate: true,
-      schedule: { select: { endTime: true } },
+      schedule: { select: { startTime: true, endTime: true } },
     },
   });
   if (!emp) throw NotFound("الموظف");
   if (i.workDate < dateOnly(emp.hireDate) || (emp.endDate && i.workDate > dateOnly(emp.endDate)))
     throw Validation("التاريخ بره مدة شغل الموظف", [{ path: ["workDate"], message: "OUTSIDE_EMPLOYMENT" }]);
-  await assertMeasured(db, emp, i.workDate, i.minutes);
+  const scheduleEnd = emp.schedule?.endTime ?? null;
+  await assertMeasured(db, emp, { workDate: i.workDate, minutes: i.minutes, scheduleEnd });
   return db
     .$transaction(async (tx) => {
       const r = await tx.overtimeRequest.create({
@@ -102,6 +113,8 @@ export async function requestOvertime(ctx: Ctx, raw: unknown) {
           workDate: asDbDate(i.workDate),
           minutes: i.minutes,
           reason: i.reason,
+          scheduleStart: emp.schedule?.startTime ?? null,
+          scheduleEnd,
           createdById: ctx.userId,
           clientMutationId: i.clientMutationId ?? null,
         },
@@ -159,14 +172,15 @@ export async function decideOvertime(ctx: Ctx, raw: unknown) {
         createdById: true,
         workDate: true,
         minutes: true,
-        employee: { select: { id: true, userId: true, schedule: { select: { endTime: true } } } },
+        scheduleEnd: true,
+        employee: { select: { id: true, userId: true } },
       },
     });
     if (r.status !== "PENDING") throw Conflict("OVERTIME_DECIDED", "الطلب اتقرر قبل كده");
     if (r.employee.userId === ctx.userId) throw Forbidden();
     if (r.createdById === ctx.userId && ctx.role !== "OWNER") throw Forbidden(); // four eyes
     // the day may have been corrected since the request was recorded
-    if (i.decision === "APPROVED") await assertMeasured(tx, r.employee, dateOnly(r.workDate), r.minutes);
+    if (i.decision === "APPROVED") await assertMeasured(tx, r.employee, { ...r, workDate: dateOnly(r.workDate) });
     await tx.overtimeRequest.update({
       where: { id: i.requestId },
       data: { status: i.decision, decidedById: ctx.userId, decidedAt: new Date(), decisionNote: i.note ?? null },

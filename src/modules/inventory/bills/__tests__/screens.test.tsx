@@ -50,13 +50,13 @@ const form = (picked: string | null, cost = "500.00", takenBack: SupplierReceipt
     />,
   );
 
-const screen = (canManage: boolean) =>
+const screen = (canManage: boolean, tab: "receipts" | "returns" = "receipts") =>
   render(
     <BillsScreen
-      tab="receipts"
+      tab={tab}
       bills={null}
       receipts={{ rows: [receipt], total: 1, pageSize: 30 }}
-      waiting={1}
+      waiting={{ receipts: 1, returns: 0 }}
       page={1}
       choices={{ suppliers: [], sites: [], months: ["2026-12"] }}
       query=""
@@ -71,14 +71,25 @@ describe("new bill", () => {
     expect(form(null)).not.toContain('id="amount-mv1"');
   });
 
-  it("proposes the price of what stayed after a supplier return, and says what went back", () => {
+  it("charges for the whole delivery and says what belongs on the credit note", () => {
     const back = form("mv1", "500.00", [{ day: "2026-12-21", qty: "50.000", cost: "100.00" }]);
-    expect(back).toMatch(/id="amount-mv1"[^>]*value="400.00"/);
+    expect(back).toMatch(/id="amount-mv1"[^>]*value="500.00"/);
     expect(back).toContain("المورد خد منه 50 كيلو مرتجع");
-    // a return after the bill's day is not on the paper
-    const later = form("mv1", "500.00", [{ day: "2026-12-24", qty: "50.000", cost: "100.00" }]);
-    expect(later).toMatch(/id="amount-mv1"[^>]*value="500.00"/);
-    expect(later).not.toContain("المورد خد منه");
+    expect(back).toContain("إشعار خصم");
+  });
+
+  it("the credit note is the same paper over the returns", () => {
+    const note = render(
+      <BillForm
+        credit
+        suppliers={[{ id: "s1", name: "مورد الأمل" }]}
+        today="2026-12-27"
+        initial={{ supplierId: "s1", receipts: [receipt], picked: "mv1" }}
+      />,
+    );
+    expect(note).toContain(ar.supplierBills.creditNote.linesTitle);
+    expect(note).toContain(ar.supplierBills.creditNote.save);
+    expect(note).toMatch(/id="amount-mv1"[^>]*value="500.00"/);
   });
 });
 
@@ -87,6 +98,7 @@ describe("receipts without a bill", () => {
     expect(screen(true)).toContain("/finance/bills/new?supplier=s1&amp;receipt=mv1");
     expect(screen(false)).not.toContain("/finance/bills/new");
     expect(screen(false)).toContain(ar.supplierBills.tabReceipts);
+    expect(screen(true, "returns")).toContain("/finance/bills/new?supplier=s1&amp;receipt=mv1&amp;credit=1");
     expect(monthName("2026-12")).toContain("2026");
   });
 });

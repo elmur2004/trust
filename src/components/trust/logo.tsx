@@ -1,7 +1,7 @@
 import Image from "next/image";
 import { cn } from "@/lib/utils";
 
-/** TRUST mark on an ink tile + wordmark. `compact` hides the wordmark (collapsed sidebar, field header). */
+/** TRUST mark on an ink tile + wordmark. `compact` hides the wordmark (field header). */
 export function Logo({ compact, tagline, className }: { compact?: boolean; tagline?: string; className?: string }) {
   return (
     <div className={cn("flex max-w-full min-w-0 items-center gap-3", className)}>

@@ -4,7 +4,7 @@ import { login } from "./helpers";
 /** Phase 4 demo (docs/demos/phase-4.md): projects, the site store, change orders and over-plan approvals. */
 test.describe("projects and site stores", () => {
   test("villa workspace: overview with milestones, store with plan bars, approved change order", async ({ page }) => {
-    await login(page, "mahmoud", undefined, /\/dashboard$/);
+    await login(page, "mahmoud", undefined, /\/home$/);
     await page.goto("/projects");
     await expect(page.getByRole("link", { name: "PRJ-2026-0001" })).toBeVisible();
     await page.getByRole("link", { name: "PRJ-2026-0001" }).click();
@@ -29,7 +29,7 @@ test.describe("projects and site stores", () => {
 
   test("manual project: geofence + site engineer, then start it", async ({ page }) => {
     const name = `موقع تجربة ${Date.now() % 100000}`;
-    await login(page, "mahmoud", undefined, /\/dashboard$/);
+    await login(page, "mahmoud", undefined, /\/home$/);
     await page.goto("/projects");
     await page.getByRole("button", { name: "مشروع جديد" }).click();
     const dlg = page.getByRole("dialog");
@@ -62,7 +62,7 @@ test.describe("projects and site stores", () => {
   });
 
   test("change order: free line, send to the client, record approval", async ({ page }) => {
-    await login(page, "mahmoud", undefined, /\/dashboard$/);
+    await login(page, "mahmoud", undefined, /\/home$/);
     await page.goto("/projects");
     await page.getByRole("link", { name: "PRJ-2026-0001" }).click();
     await page
@@ -91,7 +91,7 @@ test.describe("projects and site stores", () => {
   });
 
   test("over-plan receipt waits in the inbox; the manager approves it", async ({ page }) => {
-    await login(page, "mahmoud", undefined, /\/dashboard$/);
+    await login(page, "mahmoud", undefined, /\/home$/);
     await page.goto("/projects");
     await page.getByRole("link", { name: "PRJ-2026-0001" }).click();
     await page.getByRole("navigation", { name: "أقسام المشروع" }).getByRole("link", { name: "المخزن" }).click();

@@ -4445,3 +4445,203 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$ LANGUAGE plpgsql;
+
+-- ── A supplier's credit note is recorded next to the bill (owner, 2026-12-27) ──
+-- The bill charges for the whole delivery; the note credits what the supplier took back. Same document, same rules.
+DROP INDEX purchase_invoice_one_live_number;
+CREATE UNIQUE INDEX purchase_invoice_one_live_number ON "PurchaseInvoice" ("supplierId", "credit", lower(btrim("number")))
+  WHERE "number" IS NOT NULL AND "voidedAt" IS NULL;
+ALTER TABLE "PurchaseInvoiceLine" DROP CONSTRAINT purchase_invoice_line_money;
+ALTER TABLE "PurchaseInvoiceLine" ADD CONSTRAINT purchase_invoice_line_money
+  CHECK ("amount" >= 0 AND "costBefore" >= 0 AND "returnedQty" >= 0 AND "returnedCost" >= 0
+         AND ("returnedQty" > 0 OR "returnedCost" = 0)
+         AND (NOT "credit" OR "returnedQty" = 0)
+         AND "adjustment" = CASE WHEN "credit" THEN "costBefore" - "amount"
+                                 ELSE "amount" - "costBefore" + "returnedCost" END);
+CREATE OR REPLACE FUNCTION guard_purchase_invoice_line() RETURNS trigger AS $$
+DECLARE
+  inv RECORD;
+  mv  RECORD;
+  used numeric;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'immutable: supplier bill line % cannot be deleted; void the bill', OLD."id";
+  END IF;
+  SELECT i."credit", i."supplierId", i."total", i."voidedAt", i."recordedXid" INTO inv
+  FROM "PurchaseInvoice" i WHERE i."id" = NEW."invoiceId" FOR NO KEY UPDATE;
+  IF TG_OP = 'UPDATE' THEN
+    IF OLD."voidedAt" IS NOT NULL OR NEW."voidedAt" IS NULL OR inv."voidedAt" IS NULL
+       OR (to_jsonb(NEW) - 'voidedAt' - 'voidValueDelta') <> (to_jsonb(OLD) - 'voidedAt' - 'voidValueDelta') THEN
+      RAISE EXCEPTION 'immutable: supplier bill line % : it changes only when its bill is voided', OLD."id";
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'immutable: supplier bill lines must be written in a READ COMMITTED transaction (this one is %)',
+      current_setting('transaction_isolation');
+  END IF;
+  IF inv."voidedAt" IS NOT NULL OR NEW."voidedAt" IS NOT NULL THEN
+    RAISE EXCEPTION 'immutable: supplier bill % is void', NEW."invoiceId";
+  END IF;
+  -- a bill is written once, with its lines, in one transaction (adding its scan later does not open it again)
+  IF inv."recordedXid" <> pg_current_xact_id() THEN
+    RAISE EXCEPTION 'immutable: supplier bill % is already recorded; void it and record it again', NEW."invoiceId";
+  END IF;
+  IF NEW."credit" <> inv."credit" THEN
+    RAISE EXCEPTION 'immutable: supplier bill line % : a bill and a credit note do not mix', NEW."id";
+  END IF;
+  -- the same lock a reversal takes: a receipt is either billed or reversed
+  SELECT m."type"::text AS type, m."status"::text AS status, m."supplierId", m."clientSupplied",
+         COALESCE(m."totalCost", 0) AS cost INTO mv
+  FROM "StockMovement" m WHERE m."id" = NEW."movementId" FOR NO KEY UPDATE;
+  IF NEW."credit" AND (NOT FOUND OR mv.type <> 'RETURN_TO_SUPPLIER' OR mv.status <> 'POSTED' OR mv."clientSupplied") THEN
+    RAISE EXCEPTION 'immutable: credit note line % needs a posted return to the supplier', NEW."id";
+  END IF;
+  IF NOT NEW."credit" AND (NOT FOUND OR mv.type <> 'RECEIPT' OR mv.status <> 'POSTED' OR mv."clientSupplied") THEN
+    RAISE EXCEPTION 'immutable: supplier bill line % needs a posted receipt the company bought', NEW."id";
+  END IF;
+  IF mv."supplierId" IS DISTINCT FROM inv."supplierId" THEN
+    RAISE EXCEPTION 'immutable: supplier bill line % : receipt % came from another supplier', NEW."id", NEW."movementId";
+  END IF;
+  IF EXISTS (SELECT 1 FROM "StockMovement" r WHERE r."reversesMovementId" = NEW."movementId") THEN
+    RAISE EXCEPTION 'immutable: supplier bill line % : receipt % was reversed', NEW."id", NEW."movementId";
+  END IF;
+  IF NEW."costBefore" <> mv.cost THEN
+    RAISE EXCEPTION 'immutable: supplier bill line % : receipt % was posted at %, not %', NEW."id", NEW."movementId", mv.cost, NEW."costBefore";
+  END IF;
+  SELECT COALESCE(sum(l."amount"), 0) INTO used FROM "PurchaseInvoiceLine" l WHERE l."invoiceId" = NEW."invoiceId";
+  IF used + NEW."amount" > inv."total" THEN
+    RAISE EXCEPTION 'immutable: supplier bill % : its lines (% + %) exceed its total %', NEW."invoiceId", used, NEW."amount", inv."total";
+  END IF;
+  RETURN NEW;
+END $$ LANGUAGE plpgsql;
+
+-- ── Overtime keeps the schedule it was recorded under (owner, 2026-12-27) ──
+ALTER TABLE "OvertimeRequest" ADD CONSTRAINT overtime_request_schedule CHECK (
+  ("scheduleStart" IS NULL) = ("scheduleEnd" IS NULL)
+  AND ("scheduleStart" IS NULL OR ("scheduleStart" ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' AND "scheduleEnd" ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$')));
+
+-- ═════════════════════════════ fast_estimate (20261227150000) ═════════════════════════════
+-- Supersedes estimate_line_qty_positive.
+
+-- ── Take-off (الحصر) ──
+-- A quantity measured from the rooms may be zero while drafting (this apartment has no balcony); a version with such
+-- a line cannot leave its draft.
+ALTER TABLE "EstimateLine" DROP CONSTRAINT estimate_line_qty_positive;
+ALTER TABLE "EstimateLine" ADD CONSTRAINT estimate_line_qty_non_negative CHECK ("qty" >= 0);
+ALTER TABLE "EstimateLine" ADD CONSTRAINT estimate_line_takeoff CHECK (
+  "takeoffFactor" > 0 AND "clientMaterialsCost" >= 0
+  AND ("basis" IS NULL OR btrim("basis") <> '') AND ("lineKey" IS NULL OR btrim("lineKey") <> ''));
+-- one line per key in a version: the comparison of versions pairs lines by it
+CREATE UNIQUE INDEX estimate_line_key_once ON "EstimateLine" ("versionId", "lineKey") WHERE "lineKey" IS NOT NULL;
+ALTER TABLE "CatalogItem" ADD CONSTRAINT catalog_item_takeoff_factor CHECK ("takeoffFactor" > 0);
+ALTER TABLE "EstimateVersion" ADD CONSTRAINT estimate_version_client_materials CHECK (
+  "clientMaterialsTotal" >= 0 AND "waterproofUpstand" >= 0 AND "waterproofUpstand" <= 5);
+
+ALTER TABLE "EstimateRoom" ADD CONSTRAINT estimate_room_values CHECK (
+  btrim("nameAr") <> '' AND "count" BETWEEN 1 AND 500
+  AND COALESCE("length", 0) >= 0 AND COALESCE("width", 0) >= 0 AND COALESCE("height", 0) >= 0
+  AND COALESCE("tileHeight", 0) >= 0
+  AND COALESCE("floorArea", 0) >= 0 AND COALESCE("perimeter", 0) >= 0 AND "ceilingDrop" >= 0
+  AND "doorCount" >= 0 AND "doorWidth" >= 0 AND "doorHeight" >= 0
+  AND "windowCount" >= 0 AND "windowWidth" >= 0 AND "windowHeight" >= 0
+  AND "lightPoints" >= 0 AND "socketPoints" >= 0 AND "waterPoints" >= 0 AND "acUnits" >= 0);
+-- frozen with its version, like the sections
+CREATE TRIGGER estimate_room_sent_guard
+  BEFORE INSERT OR UPDATE OR DELETE ON "EstimateRoom"
+  FOR EACH ROW EXECUTE FUNCTION forbid_sent_estimate_child_change();
+
+CREATE OR REPLACE FUNCTION forbid_zero_estimate_lines() RETURNS trigger AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM "EstimateLine" l WHERE l."versionId" = NEW."id" AND l."qty" = 0) THEN
+    RAISE EXCEPTION 'immutable: estimate version % has lines with no quantity; it stays a draft', NEW."id";
+  END IF;
+  RETURN NEW;
+END $$ LANGUAGE plpgsql;
+CREATE TRIGGER estimate_version_no_zero_lines
+  BEFORE UPDATE OF "status" ON "EstimateVersion"
+  FOR EACH ROW WHEN (OLD."status" = 'DRAFT' AND NEW."status" <> 'DRAFT')
+  EXECUTE FUNCTION forbid_zero_estimate_lines();
+
+-- ── What the client buys himself ──
+ALTER TABLE "ClientPurchase" ADD CONSTRAINT client_purchase_values CHECK (
+  btrim("supplierName") <> '' AND "linesTotal" >= 0 AND "netTotal" >= 0
+  AND ("state" <> 'NO_VALUE' OR "netTotal" = 0));
+ALTER TABLE "ClientPurchaseLine" ADD CONSTRAINT client_purchase_line_values CHECK (
+  btrim("descriptionAr") <> '' AND "qty" > 0 AND "unitPrice" >= 0 AND "amount" >= 0 AND "netAmount" >= 0);
+ALTER TABLE "ClientPurchasePayment" ADD CONSTRAINT client_purchase_payment_amount CHECK ("amount" > 0);
+
+-- ═════════════════════════════ measure_sheets (20261231090000) ═════════════════════════════
+
+-- ── Measure sheets (كشوف الحصر) ──
+-- a line is measured from a sheet exactly when it names one; a catalog item can't: a sheet belongs to one version
+ALTER TABLE "EstimateLine" ADD CONSTRAINT estimate_line_measure_sheet CHECK (
+  ("takeoffMeasure" IS NOT DISTINCT FROM 'SHEET') = ("measureSheetId" IS NOT NULL));
+ALTER TABLE "CatalogItem" ADD CONSTRAINT catalog_item_measure CHECK ("takeoffMeasure" IS DISTINCT FROM 'SHEET');
+ALTER TABLE "EstimateMeasureSheet" ADD CONSTRAINT estimate_measure_sheet_values CHECK (
+  btrim("nameAr") <> '' AND btrim("unitCode") <> '');
+ALTER TABLE "EstimateMeasureRow" ADD CONSTRAINT estimate_measure_row_values CHECK (
+  COALESCE("count", "length", "width", "height") IS NOT NULL
+  AND COALESCE("count", 0) >= 0 AND COALESCE("length", 0) >= 0
+  AND COALESCE("width", 0) >= 0 AND COALESCE("height", 0) >= 0
+  AND ("place" IS NULL OR btrim("place") <> '') AND ("label" IS NULL OR btrim("label") <> ''));
+ALTER TABLE "EstimateRoomOpening" ADD CONSTRAINT estimate_room_opening_values CHECK (
+  "count" BETWEEN 1 AND 999 AND "width" > 0 AND "height" > 0);
+ALTER TABLE "EstimateRoom" ADD CONSTRAINT estimate_room_more CHECK (
+  ("level" IS NULL OR btrim("level") <> '') AND "floors" BETWEEN 1 AND 99
+  AND COALESCE("waterproofHeight", 0) BETWEEN 0 AND 5);
+
+-- ── Pictures printed in the estimate ──
+CREATE UNIQUE INDEX estimate_photo_one_cover ON "EstimatePhoto" ("versionId") WHERE "sectionId" IS NULL;
+ALTER TABLE "EstimatePhoto" ADD CONSTRAINT estimate_photo_caption CHECK (
+  "captionAr" IS NULL OR btrim("captionAr") <> '');
+
+-- frozen with their version, like the sections
+CREATE TRIGGER estimate_measure_sheet_sent_guard
+  BEFORE INSERT OR UPDATE OR DELETE ON "EstimateMeasureSheet"
+  FOR EACH ROW EXECUTE FUNCTION forbid_sent_estimate_child_change();
+CREATE TRIGGER estimate_photo_sent_guard
+  BEFORE INSERT OR UPDATE OR DELETE ON "EstimatePhoto"
+  FOR EACH ROW EXECUTE FUNCTION forbid_sent_estimate_child_change();
+
+-- EstimateMeasureRow: never moves to another sheet; frozen with the version of its sheet.
+CREATE OR REPLACE FUNCTION forbid_sent_estimate_measure_row_change() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' AND NEW."sheetId" IS DISTINCT FROM OLD."sheetId" THEN
+    RAISE EXCEPTION 'immutable: measure row % cannot move to another sheet', OLD."id";
+  END IF;
+  IF TG_OP IN ('UPDATE', 'DELETE') THEN
+    PERFORM assert_estimate_version_editable((SELECT s."versionId" FROM "EstimateMeasureSheet" s WHERE s."id" = OLD."sheetId"));
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    PERFORM assert_estimate_version_editable((SELECT s."versionId" FROM "EstimateMeasureSheet" s WHERE s."id" = NEW."sheetId"));
+  END IF;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END $$ LANGUAGE plpgsql;
+CREATE TRIGGER estimate_measure_row_sent_guard
+  BEFORE INSERT OR UPDATE OR DELETE ON "EstimateMeasureRow"
+  FOR EACH ROW EXECUTE FUNCTION forbid_sent_estimate_measure_row_change();
+
+-- EstimateRoomOpening: never moves to another room; frozen with the version of its room.
+CREATE OR REPLACE FUNCTION forbid_sent_estimate_room_opening_change() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' AND NEW."roomId" IS DISTINCT FROM OLD."roomId" THEN
+    RAISE EXCEPTION 'immutable: room opening % cannot move to another room', OLD."id";
+  END IF;
+  IF TG_OP IN ('UPDATE', 'DELETE') THEN
+    PERFORM assert_estimate_version_editable((SELECT r."versionId" FROM "EstimateRoom" r WHERE r."id" = OLD."roomId"));
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    PERFORM assert_estimate_version_editable((SELECT r."versionId" FROM "EstimateRoom" r WHERE r."id" = NEW."roomId"));
+  END IF;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END $$ LANGUAGE plpgsql;
+CREATE TRIGGER estimate_room_opening_sent_guard
+  BEFORE INSERT OR UPDATE OR DELETE ON "EstimateRoomOpening"
+  FOR EACH ROW EXECUTE FUNCTION forbid_sent_estimate_room_opening_change();
+
+-- ── What is held back from a contractor until hand-over ──
+ALTER TABLE "ContractorAssignment" ADD CONSTRAINT contractor_assignment_retention CHECK (
+  "retentionPct" >= 0 AND "retentionPct" <= 100);

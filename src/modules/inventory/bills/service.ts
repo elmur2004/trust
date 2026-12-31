@@ -2,8 +2,9 @@
  * Supplier bills (docs/modules/05-projects-inventory.md "Purchasing"). finance.manage records and voids. A bill is
  * written once with its lines; each line names a posted receipt and what the bill charges for it. The receipt never
  * changes: the difference is a new project cost entry, and the store's value moves by the share still in the store
- * (`valuation.ts` replays the store with the billed price). A bill dated after the supplier took goods back charges
- * for what stayed, so it is compared with the receipt less what that return already took off.
+ * (`valuation.ts` replays the store with the billed price). The bill charges for the whole delivery; what the supplier
+ * took back is on their credit note (`credit`), the same document over posted returns: a return already took its cost
+ * off the site, so the note adds the difference between that and what the supplier credited.
  *
  * Lock order (the same as inventory's postInTx): the bill row, then the receipts sorted by id, then the stock
  * balances sorted by (store, material), then the projects (FOR SHARE) sorted by id.
@@ -13,10 +14,10 @@ import { audit } from "@/lib/audit";
 import { assertCan, type Ctx } from "@/lib/auth/permissions";
 import { db, type Tx } from "@/lib/db";
 import { Conflict, NotFound, Validation } from "@/lib/errors";
-import { D, moneyDiff, nextStockValue, signedMoney, sum, type Decimal } from "@/lib/money";
+import { D, moneyDiff, nextStockValue, signedMoney, sum, ZERO, type Decimal } from "@/lib/money";
 import { cairoTimeToUtc, asDbDate, todayCairo } from "@/lib/time";
-import { ledgerRows, lockBalance, shareProject, type LockedBalance } from "../core";
-import { takenBackBy, takenBackByReceipt, valueMove, type LedgerRow } from "../valuation";
+import { billedNetOf, ledgerRows, lockBalance, shareProject, type LockedBalance } from "../core";
+import { valueMove, type LedgerRow } from "../valuation";
 import { attachScanInput, billInput, voidBillInput, type BillInput } from "./schema";
 
 /** The paper's scan or photo: the recorder's own RECEIPT upload that belongs to nothing else yet. */
@@ -35,6 +36,7 @@ async function checkScan(tx: Tx, ctx: Ctx, assetId: string) {
     throw Validation("ملف الفاتورة مش صالح", [{ path: ["assetId"], message: "BILL_SCAN_INVALID" }]);
 }
 
+/** What a line stands on: a receipt, or a return to the supplier on a credit note. */
 interface Receipt {
   id: string;
   storeId: string;
@@ -80,7 +82,7 @@ async function loadLedgers(tx: Tx, keys: Iterable<string>) {
   return out;
 }
 
-async function receiptsOf(tx: Tx, supplierId: string, ids: string[]): Promise<Map<string, Receipt>> {
+async function receiptsOf(tx: Tx, supplierId: string, ids: string[], credit: boolean): Promise<Map<string, Receipt>> {
   const rows = await tx.stockMovement.findMany({
     where: { id: { in: ids } },
     select: {
@@ -102,11 +104,17 @@ async function receiptsOf(tx: Tx, supplierId: string, ids: string[]): Promise<Ma
   for (const id of ids) {
     const m = rows.find((x) => x.id === id);
     const project = m?.store.project;
-    if (!m || !project || m.type !== "RECEIPT" || m.status !== "POSTED" || m.clientSupplied)
+    if (credit && (!m || !project || m.type !== "RETURN_TO_SUPPLIER" || m.status !== "POSTED"))
+      throw Validation("السطر ده مش مرتجع للمورد", [{ message: "CREDIT_NOT_A_RETURN" }]);
+    if (!m || !project || (!credit && m.type !== "RECEIPT") || m.status !== "POSTED" || m.clientSupplied)
       throw Validation("السطر ده مش استلام اتشرى على الشركة", [{ message: "BILL_NOT_A_RECEIPT" }]);
-    if (m.supplierId !== supplierId) throw Validation("الاستلام ده من مورد تاني", [{ message: "BILL_OTHER_SUPPLIER" }]);
-    if (m.reversedBy) throw Conflict("BILL_RECEIPT_REVERSED", "الاستلام ده اتعكس");
-    if (m.billLines.length) throw Conflict("BILL_RECEIPT_TAKEN", "الاستلام ده على فاتورة تانية");
+    if (m.supplierId !== supplierId)
+      throw Validation(credit ? "المرتجع ده لمورد تاني" : "الاستلام ده من مورد تاني", [
+        { message: "BILL_OTHER_SUPPLIER" },
+      ]);
+    if (m.reversedBy) throw Conflict("BILL_RECEIPT_REVERSED", credit ? "المرتجع ده اتعكس" : "الاستلام ده اتعكس");
+    if (m.billLines.length)
+      throw Conflict("BILL_RECEIPT_TAKEN", credit ? "المرتجع ده على إشعار خصم تاني" : "الاستلام ده على فاتورة تانية");
     if (project.status === "CANCELLED") throw Conflict("PROJECT_CLOSED", "المشروع ملغي");
     out.set(id, {
       id,
@@ -130,16 +138,22 @@ export async function recordBill(ctx: Ctx, raw: BillInput) {
   const replay = async () => {
     const b = await db.purchaseInvoice.findUnique({
       where: { clientMutationId: i.clientMutationId },
-      select: { id: true, createdById: true, supplierId: true, total: true },
+      select: { id: true, createdById: true, supplierId: true, total: true, credit: true },
     });
     if (!b) return null;
-    if (b.createdById !== ctx.userId || b.supplierId !== i.supplierId || !D(b.total).eq(D(i.total)))
+    if (
+      b.createdById !== ctx.userId ||
+      b.supplierId !== i.supplierId ||
+      b.credit !== i.credit ||
+      !D(b.total).eq(D(i.total))
+    )
       throw Conflict("DUPLICATE_MUTATION", "رقم العملية ده مستخدم قبل كده");
     return { billId: b.id, replay: true };
   };
   const previous = await replay();
   if (previous) return previous;
-  const numberTaken = () => Conflict("BILL_NUMBER_USED", "المورد ده ليه فاتورة بنفس الرقم");
+  const numberTaken = () =>
+    Conflict("BILL_NUMBER_USED", i.credit ? "المورد ده ليه إشعار خصم بنفس الرقم" : "المورد ده ليه فاتورة بنفس الرقم");
 
   return db
     .$transaction(async (tx) => {
@@ -147,7 +161,7 @@ export async function recordBill(ctx: Ctx, raw: BillInput) {
       if (!supplier) throw NotFound("المورد");
       if (i.number) {
         const same = await tx.$queryRaw<{ id: string }[]>`
-          SELECT "id" FROM "PurchaseInvoice" WHERE "supplierId" = ${i.supplierId} AND "voidedAt" IS NULL
+          SELECT "id" FROM "PurchaseInvoice" WHERE "supplierId" = ${i.supplierId} AND "credit" = ${i.credit} AND "voidedAt" IS NULL
             AND lower(btrim("number")) = lower(btrim(${i.number})) AND "clientMutationId" <> ${i.clientMutationId}`;
         if (same.length) throw numberTaken();
       }
@@ -155,6 +169,7 @@ export async function recordBill(ctx: Ctx, raw: BillInput) {
       const bill = await tx.purchaseInvoice.create({
         data: {
           supplierId: i.supplierId,
+          credit: i.credit,
           number: i.number,
           date: asDbDate(i.date),
           total: D(i.total),
@@ -168,7 +183,7 @@ export async function recordBill(ctx: Ctx, raw: BillInput) {
 
       const ids = i.lines.map((l) => l.movementId);
       await lockMovements(tx, ids);
-      const receipts = await receiptsOf(tx, i.supplierId, ids);
+      const receipts = await receiptsOf(tx, i.supplierId, ids, i.credit);
       const balances = await lockBalances(tx, [...receipts.values()]);
       const ledgers = await loadLedgers(tx, balances.keys());
       for (const projectId of [...new Set([...receipts.values()].map((r) => r.projectId))].sort())
@@ -181,25 +196,25 @@ export async function recordBill(ctx: Ctx, raw: BillInput) {
         const key = `${r.storeId}|${r.materialId}`;
         const balance = balances.get(key)!;
         const rows = ledgers.get(key)!;
-        const back = takenBackBy(takenBackByReceipt(rows).get(r.id), i.date);
-        // goods that went back while the form was open: the amount was typed for another quantity
-        if (!back.qty.eq(D(l.returnedSeen)))
-          throw Conflict("BILL_RETURN_CHANGED", "المورد خد مرتجع من الاستلام ده بعد ما فتحت الصفحة؛ راجع المبلغ");
-        const adjustment = moneyDiff(l.amount, moneyDiff(r.cost, back.cost));
+        if (i.credit && billedNetOf(rows, { id: r.id, supplierId: i.supplierId }))
+          throw Conflict(
+            "CREDIT_ALREADY_NET",
+            "المرتجع ده مخصوم من فاتورة متسجلة بالصافي؛ الغيها وسجلها بالكامل الأول",
+          );
+        const adjustment = i.credit ? moneyDiff(r.cost, l.amount) : moneyDiff(l.amount, r.cost);
         // after the locks, on the movements' clock: it says which goods had left when the bill arrived
         const createdAt = new Date();
-        const line = { amount: D(l.amount), returnedQty: back.qty, day: i.date, at: createdAt };
+        const line = { amount: D(l.amount), returnedQty: ZERO, day: i.date, at: createdAt };
         const billed = rows.map((x) => (x.id === r.id ? { ...x, bill: line } : x));
         const value = nextStockValue(balance.value, valueMove(rows, billed), balance.onHand);
         ledgers.set(key, billed);
         const { id: lineId } = await tx.purchaseInvoiceLine.create({
           data: {
             invoiceId: bill.id,
+            credit: i.credit,
             movementId: r.id,
             amount: D(l.amount),
             costBefore: r.cost,
-            returnedQty: back.qty,
-            returnedCost: back.cost,
             adjustment,
             stockValueDelta: moneyDiff(value, balance.value),
             createdAt,
@@ -224,7 +239,14 @@ export async function recordBill(ctx: Ctx, raw: BillInput) {
         action: "purchase.bill.record",
         entityType: "PurchaseInvoice",
         entityId: bill.id,
-        after: { supplierId: i.supplierId, number: i.number, date: i.date, total: i.total, lines: i.lines },
+        after: {
+          supplierId: i.supplierId,
+          credit: i.credit,
+          number: i.number,
+          date: i.date,
+          total: i.total,
+          lines: i.lines,
+        },
       });
       return { billId: bill.id, replay: false };
     })
@@ -261,7 +283,7 @@ export async function voidBill(ctx: Ctx, raw: { billId: string; reason: string }
       },
     });
     if (!bill) throw NotFound("الفاتورة");
-    if (bill.voidedAt) throw Conflict("BILL_VOIDED", "الفاتورة دي اتلغت قبل كده");
+    if (bill.voidedAt) throw Conflict("BILL_VOIDED", "المستند ده اتلغى قبل كده");
     await lockMovements(
       tx,
       bill.lines.map((l) => l.movementId),
@@ -329,8 +351,8 @@ export async function attachScan(ctx: Ctx, raw: { billId: string; assetId: strin
       select: { voidedAt: true, assetId: true },
     });
     if (!bill) throw NotFound("الفاتورة");
-    if (bill.voidedAt) throw Conflict("BILL_VOIDED", "الفاتورة دي اتلغت");
-    if (bill.assetId) throw Conflict("BILL_HAS_SCAN", "الفاتورة دي ليها صورة بالفعل");
+    if (bill.voidedAt) throw Conflict("BILL_VOIDED", "المستند ده اتلغى");
+    if (bill.assetId) throw Conflict("BILL_HAS_SCAN", "المستند ده ليه صورة بالفعل");
     await checkScan(tx, ctx, i.assetId);
     await tx.purchaseInvoice.update({ where: { id: i.billId }, data: { assetId: i.assetId } });
     await audit(tx, {

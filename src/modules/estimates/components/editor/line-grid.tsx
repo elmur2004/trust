@@ -4,10 +4,13 @@ import {
   ArrowUp,
   Copy,
   CornerDownLeft,
+  ImagePlus,
   MessageSquareText,
   MoreHorizontal,
   Pencil,
   Plus,
+  Ruler,
+  ShoppingBag,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -23,6 +26,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { useConfirm } from "@/components/trust/confirm";
+import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText, QtyText } from "@/components/trust/money-text";
 import { StatusChip } from "@/components/trust/status-chip";
 import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
@@ -38,6 +42,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input, NativeSelect } from "@/components/ui/input";
 import { normalizeNumberInput } from "@/lib/digits";
+import { D } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import { searchItemsAction } from "@/modules/catalog/actions";
 import { ContractorSelect } from "@/modules/catalog/components/contractor-select";
@@ -49,6 +54,8 @@ import {
   duplicateLineAction,
   renameSectionAction,
   reorderSectionsAction,
+  setClientMaterialsAction,
+  setLineBasisAction,
   setLineNoteAction,
   setQuantitiesAction,
   updateLineAction,
@@ -58,9 +65,12 @@ import { Field, Textarea } from "@/components/ui/input";
 import type { EditorDto, EditorLine } from "../../repo";
 import { useEditor } from "./context";
 import { moveId, planPaste, qtyCommit } from "./grid-logic";
+import { SectionPictures } from "./photos";
 
 type ItemOption = ComboOption & { unitCode: string };
 type Section = EditorDto["sections"][number];
+/** What is typed for a line in a dialog of its own. */
+type LineText = "note" | "basis" | "materials";
 type Ask = ReturnType<typeof useConfirm>[0];
 
 /** Focus registry: qty inputs by "sectionId:index"; the add-row combobox per section. */
@@ -71,9 +81,11 @@ const focusById = (id: string) => requestAnimationFrame(() => document.getElemen
 export function LineGrid({
   onOverride,
   onCustomLine,
+  onPictures,
 }: {
   onOverride: (l: EditorLine) => void;
   onCustomLine: (sectionId: string) => void;
+  onPictures: (sectionId: string) => void;
 }) {
   const { dto } = useEditor();
   const all = dto.sections.flatMap((s) => s.lines);
@@ -87,6 +99,7 @@ export function LineGrid({
           allLines={all}
           onOverride={onOverride}
           onCustomLine={onCustomLine}
+          onPictures={onPictures}
           ask={ask}
         />
       ))}
@@ -100,6 +113,7 @@ function SectionBlock({
   allLines,
   onOverride,
   onCustomLine,
+  onPictures,
   ask,
 }: {
   ask: Ask;
@@ -107,8 +121,10 @@ function SectionBlock({
   allLines: EditorLine[];
   onOverride: (l: EditorLine) => void;
   onCustomLine: (sectionId: string) => void;
+  onPictures: (sectionId: string) => void;
 }) {
   const t = useTranslations("estimates.grid");
+  const tp = useTranslations("estimates.photos");
   const tc = useTranslations("common");
   const { dto, mutate, editable, internal } = useEditor();
   const [renaming, setRenaming] = useState(false);
@@ -153,7 +169,7 @@ function SectionBlock({
         ) : (
           <h2 className="font-display text-base text-ink-900">{section.titleAr}</h2>
         )}
-        <div className="flex items-center gap-2 max-sm:w-full max-sm:justify-between">
+        <div className="flex flex-wrap items-center gap-x-2 max-sm:w-full max-sm:justify-between">
           <span className="text-sm text-ink-500">{t("subtotal")}</span>
           <MoneyText value={section.subtotal} className="font-medium text-ink-900" />
           {editable ? (
@@ -184,6 +200,10 @@ function SectionBlock({
                   <Plus aria-hidden />
                   {t("customLine")}
                 </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => onPictures(section.id)}>
+                  <ImagePlus aria-hidden />
+                  {tp("menu")}
+                </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   className="text-danger-600"
@@ -207,6 +227,7 @@ function SectionBlock({
           ) : null}
         </div>
       </header>
+      <SectionPictures sectionId={section.id} onOpen={() => onPictures(section.id)} />
       {section.lines.length === 0 ? (
         editable ? null : (
           <p className="px-4 py-6 text-center text-sm text-ink-500">{t("emptySection")}</p>
@@ -279,6 +300,23 @@ function SectionBlock({
   );
 }
 
+/** Wording longer than this is a specification: the row shows its first lines, a press shows the rest. */
+const LONG_WORDING = 140;
+function Wording({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  if (text.length <= LONG_WORDING) return <span className="text-ink-900">{text}</span>;
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      onClick={() => setOpen(!open)}
+      className="block w-full cursor-pointer rounded-control text-start text-ink-900 focus-visible:outline-2 focus-visible:outline-gold-500"
+    >
+      <span className={cn("block", !open && "line-clamp-3")}>{text}</span>
+    </button>
+  );
+}
+
 function LineRow({
   line,
   index,
@@ -299,7 +337,7 @@ function LineRow({
   const tc = useTranslations("common");
   const { dto, mutate, editable, internal, contractors, unsaved } = useEditor();
   const [qty, setQty] = useState(line.qty);
-  const [noting, setNoting] = useState(false);
+  const [typing, setTyping] = useState<LineText | null>(null);
   const remove = async () => {
     const ok = await ask({
       title: t("confirmDeleteLine", { name: line.description }),
@@ -317,6 +355,8 @@ function LineRow({
     setFailed(null);
   }
   const pos = allLines.findIndex((x) => x.id === line.id);
+  // a template may keep lines without a quantity; an estimate cannot be sent with them
+  const empty = dto.estimate.kind === "ESTIMATE" && D(line.qty).isZero();
 
   // the value sent and not answered yet: leaving the field again (the blur after Enter) must not send it twice
   const inflight = useRef<string | null>(null);
@@ -402,25 +442,44 @@ function LineRow({
   };
 
   return (
-    <Tr className={cn("[&>td]:px-2 [&>td]:py-1.5", line.missingPrice && "bg-danger-50/40")} data-testid="estimate-line">
+    <Tr
+      className={cn("[&>td]:px-2 [&>td]:py-1.5", (line.missingPrice || empty) && "bg-danger-50/40")}
+      data-testid="estimate-line"
+    >
       <Td className="text-ink-500 tabular" wideOnly>
         {index + 1}
       </Td>
       <Td lead>
-        <span className="text-ink-900">{line.description}</span>
+        <Wording text={line.description} />
         {line.overridden && line.overrideReason ? (
           <span className="mt-0.5 block text-xs text-warning-700">
             {t("overrideReason", { reason: line.overrideReason })}
           </span>
         ) : null}
         {line.clientNote ? <span className="mt-0.5 block text-xs text-ink-500">{line.clientNote}</span> : null}
-        {noting ? <NoteDialog line={line} onClose={() => setNoting(false)} /> : null}
+        {line.basis ? <span className="mt-0.5 block text-xs text-ink-700">{line.basis}</span> : null}
+        {D(line.clientMaterialsCost).gt(0) ? (
+          <span className="mt-0.5 block text-xs text-ink-500">
+            {t.rich("clientMaterialsOf", {
+              value: () => <MoneyText value={line.clientMaterialsCost} />,
+            })}
+          </span>
+        ) : null}
+        {typing === "note" ? <NoteDialog line={line} onClose={() => setTyping(null)} /> : null}
+        {typing === "basis" ? <BasisDialog line={line} onClose={() => setTyping(null)} /> : null}
+        {typing === "materials" ? <ClientMaterialsDialog line={line} onClose={() => setTyping(null)} /> : null}
         <span className="mt-0.5 flex flex-wrap gap-1">
+          {empty ? <StatusChip tone="danger">{t("zeroQty")}</StatusChip> : null}
           {line.missingLabor && !line.overridden ? <StatusChip tone="danger">{tf("missingLabor")}</StatusChip> : null}
           {line.missingPrice && !line.missingLabor ? <StatusChip tone="danger">{tf("missingPrice")}</StatusChip> : null}
           {line.overridden ? <StatusChip tone="warning">{tf("edited")}</StatusChip> : null}
           {line.clientSuppliedMaterials ? <StatusChip tone="info">{tf("clientSupplied")}</StatusChip> : null}
           {line.isCustom ? <StatusChip tone="neutral">{tf("custom")}</StatusChip> : null}
+          {line.measured ? (
+            <StatusChip tone={line.qtyManual ? "warning" : "gold"}>
+              {line.qtyManual ? t("manualQty") : t("fromTakeoff")}
+            </StatusChip>
+          ) : null}
         </span>
       </Td>
       <Td className="text-ink-500" wideOnly>
@@ -466,7 +525,7 @@ function LineRow({
         {editable ? (
           <button
             type="button"
-            className="-mx-1.5 rounded-lg px-1.5 py-1 underline decoration-ink-300 decoration-dotted underline-offset-4 hover:bg-gold-50 focus-visible:outline-2 focus-visible:outline-gold-500 pointer-coarse:min-h-11"
+            className="-mx-1.5 rounded-lg px-1.5 py-1 underline decoration-ink-300 decoration-dotted underline-offset-4 hover:bg-gold-50 focus-visible:outline-2 focus-visible:outline-gold-500 pointer-coarse:-my-2 pointer-coarse:py-3"
             aria-label={`${t("overridePrice")} — ${line.description}`}
             onClick={() => onOverride(line)}
           >
@@ -539,10 +598,22 @@ function LineRow({
                   {line.clientSuppliedMaterials ? t("officeSupplies") : t("clientSupplies")}
                 </DropdownMenuItem>
               ) : null}
-              <DropdownMenuItem onSelect={() => setNoting(true)}>
+              <DropdownMenuItem onSelect={() => setTyping("note")}>
                 <MessageSquareText aria-hidden />
                 {t("clientNote")}
               </DropdownMenuItem>
+              {internal ? (
+                <DropdownMenuItem onSelect={() => setTyping("basis")}>
+                  <Ruler aria-hidden />
+                  {t("basis")}
+                </DropdownMenuItem>
+              ) : null}
+              {dto.estimate.kind === "ESTIMATE" ? (
+                <DropdownMenuItem onSelect={() => setTyping("materials")}>
+                  <ShoppingBag aria-hidden />
+                  {t("clientMaterials")}
+                </DropdownMenuItem>
+              ) : null}
               <DropdownMenuItem onSelect={() => mutate(() => duplicateLineAction({ lineId: line.id }))}>
                 <Copy aria-hidden />
                 {t("duplicate")}
@@ -600,14 +671,15 @@ function AddLineRow({ sectionId }: { sectionId: string }) {
 
   const add = () => {
     const v = normalizeNumberInput(qty);
-    if (!item || !v) return;
+    // with rooms in the estimate the item's usual take-off can give the quantity
+    if (!item || (!v && !dto.version.hasRooms)) return;
     mutate(
       () =>
         addLineAction({
           versionId: dto.version.id,
           sectionId,
           catalogItemId: item.id,
-          qty: v,
+          ...(v ? { qty: v } : {}),
           clientSuppliedMaterials: false,
         }),
       (r) => {
@@ -624,7 +696,7 @@ function AddLineRow({ sectionId }: { sectionId: string }) {
       <div className="flex flex-wrap items-center gap-2">
         <Combobox<ItemOption>
           id={addId(sectionId)}
-          className="min-w-64 flex-1"
+          className="min-w-[min(100%,16rem)] flex-1"
           inputClassName="h-10"
           aria-label={t("addItem")}
           placeholder={`+ ${t("addItem")}`}
@@ -671,11 +743,12 @@ function AddLineRow({ sectionId }: { sectionId: string }) {
             }
           }}
         />
-        <Button variant="secondary" disabled={!item || !qty} onClick={add}>
+        <Button variant="secondary" disabled={!item || (!qty && !dto.version.hasRooms)} onClick={add}>
           <Plus aria-hidden />
           {t("add")}
         </Button>
       </div>
+      {item && !qty && dto.version.hasRooms ? <p className="mt-1.5 text-xs text-ink-500">{t("addMeasured")}</p> : null}
       {bundles ? (
         <div className="mt-3 flex flex-wrap items-center gap-2" role="status">
           <Sparkles className="size-4 text-gold-700" aria-hidden />
@@ -747,6 +820,87 @@ function NoteDialog({ line, onClose }: { line: EditorLine; onClose: () => void }
               {tc("save")}
             </Button>
           </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Why the quantity or the price is what it is ("حوائط 128 م² بخصم الفتحات"): for the office, never for the client. */
+function BasisDialog({ line, onClose }: { line: EditorLine; onClose: () => void }) {
+  const t = useTranslations("estimates.grid");
+  const tc = useTranslations("common");
+  const { mutate, pending, error } = useEditor();
+  return (
+    <Dialog open onOpenChange={(v) => !v && onClose()}>
+      <DialogContent closeLabel={tc("close")}>
+        <DialogTitle>{t("basis")}</DialogTitle>
+        <DialogDescription>{line.description}</DialogDescription>
+        <form
+          className="mt-4 space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const basis = String(new FormData(e.currentTarget).get("basis") ?? "");
+            mutate(() => setLineBasisAction({ lineId: line.id, basis }), onClose, { inline: true });
+          }}
+        >
+          <Field id={`basis-${line.id}`} label={t("basis")} hint={t("basisHint")}>
+            <Textarea id={`basis-${line.id}`} name="basis" rows={3} maxLength={300} defaultValue={line.basis ?? ""} />
+          </Field>
+          <InlineError error={error} />
+          <div className="flex justify-end">
+            <Button type="submit" loading={pending}>
+              {tc("save")}
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** What the client is expected to pay for this line's materials, before his papers say it. */
+function ClientMaterialsDialog({ line, onClose }: { line: EditorLine; onClose: () => void }) {
+  const t = useTranslations("estimates.grid");
+  const tc = useTranslations("common");
+  const { mutate, pending, error } = useEditor();
+  const fixed = line.materialsFromPapers;
+  return (
+    <Dialog open onOpenChange={(v) => !v && onClose()}>
+      <DialogContent closeLabel={tc("close")}>
+        <DialogTitle>{t("clientMaterials")}</DialogTitle>
+        <DialogDescription>{line.description}</DialogDescription>
+        <form
+          className="mt-4 space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const amount = normalizeNumberInput(String(new FormData(e.currentTarget).get("amount") ?? "")) || "0";
+            mutate(() => setClientMaterialsAction({ lineId: line.id, amount }), onClose, { inline: true });
+          }}
+        >
+          <Field
+            id={`cm-${line.id}`}
+            label={t("clientMaterials")}
+            hint={fixed ? t("fromPurchases") : t("clientMaterialsHint")}
+          >
+            <Input
+              id={`cm-${line.id}`}
+              name="amount"
+              inputMode="decimal"
+              dir="ltr"
+              className="tabular"
+              readOnly={fixed}
+              defaultValue={D(line.clientMaterialsCost).isZero() ? "" : line.clientMaterialsCost}
+            />
+          </Field>
+          <InlineError error={error} />
+          {fixed ? null : (
+            <div className="flex justify-end">
+              <Button type="submit" loading={pending}>
+                {tc("save")}
+              </Button>
+            </div>
+          )}
         </form>
       </DialogContent>
     </Dialog>

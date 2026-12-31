@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { assertCan } from "@/lib/auth/permissions";
 import { requireCtx } from "@/lib/auth/session";
-import { Validation } from "@/lib/errors";
+import { isDomainError, Validation } from "@/lib/errors";
 import { ok, route } from "@/lib/http/route";
 import { autoMap, FIELDS, IMPORT_KINDS, mapRows, readSheet, type Mapping } from "@/modules/catalog/import/parse";
 import { runImport } from "@/modules/catalog/import/service";
@@ -48,6 +48,7 @@ export const POST = route(async (req) => {
   try {
     sheet = await readSheet(buf, name);
   } catch (e) {
+    if (isDomainError(e)) throw e;
     if (e instanceof Error && e.message === "TOO_MANY_ROWS")
       throw Validation("الملف فيه أكتر من 5000 صف", [{ message: "IMPORT_TOO_MANY_ROWS" }]);
     throw Validation("مش قادر أقرا الملف", [{ message: "IMPORT_UNREADABLE" }]);

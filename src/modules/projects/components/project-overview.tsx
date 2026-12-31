@@ -333,7 +333,7 @@ function EditSheet({
               </NativeSelect>
             </Field>
             <GeofencePicker value={f} onChange={(patch) => setF((x) => ({ ...x, ...patch }))} />
-            <div className="grid grid-cols-2 gap-3">
+            <div className="phone-pair gap-3 sm:grid-cols-2">
               <Field id="pe-start" label={tp("startDate")}>
                 <DateInput id="pe-start" value={f.startDate} onValueChange={(v) => setF({ ...f, startDate: v })} />
               </Field>

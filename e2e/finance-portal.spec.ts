@@ -49,7 +49,7 @@ test.describe("custody, finance, portal lock and chat (phase 7)", () => {
     expect(r.status()).toBe(201);
     await eng.context().close();
 
-    await login(page, "ahmed.acc", undefined, /\/dashboard$/);
+    await login(page, "ahmed.acc", undefined, /\/home$/);
     await page.goto("/custody");
     await page.getByRole("link", { name: "م. شيماء علي" }).click();
     await expect(page.getByRole("heading", { name: /مستني مراجعة/ })).toBeVisible();
@@ -67,7 +67,7 @@ test.describe("custody, finance, portal lock and chat (phase 7)", () => {
   }) => {
     const villa = await projectId("PRJ-2026-0001");
     test.skip(await activeLock(villa), "the villa portal is already locked on this DB");
-    await login(page, "ahmed.acc", undefined, /\/dashboard$/);
+    await login(page, "ahmed.acc", undefined, /\/home$/);
     await page.goto("/finance/locks");
     await page.getByRole("button", { name: "راجع القواعد دلوقتي" }).click();
     await expect(page.getByText("اتراجعت القواعد")).toBeVisible({ timeout: 20_000 });
@@ -120,7 +120,7 @@ test.describe("custody, finance, portal lock and chat (phase 7)", () => {
        WHERE "clientId" = (SELECT "clientId" FROM "Project" WHERE "id" = $1) AND "status" IN ('ISSUED', 'PARTIALLY_PAID')`,
       [flat],
     )) as [{ open: string }];
-    await login(page, "ahmed.acc", undefined, /\/dashboard$/);
+    await login(page, "ahmed.acc", undefined, /\/home$/);
     await page.goto("/finance/payments");
     await page.getByRole("button", { name: "تسجيل دفعة" }).click();
     const dlg = page.getByRole("dialog", { name: "تسجيل دفعة" });
@@ -149,7 +149,7 @@ test.describe("custody, finance, portal lock and chat (phase 7)", () => {
   }) => {
     const villa = await projectId("PRJ-2026-0001");
     test.skip(await activeLock(villa), "the villa portal is locked on this DB");
-    await login(page, "mahmoud", undefined, /\/dashboard$/);
+    await login(page, "mahmoud", undefined, /\/home$/);
     await page.goto(`/projects/${villa}/chat?kind=CLIENT`);
     const client = await as(browser, "karim.villa", /\/portal/);
     await client.goto(`/portal/${villa}/chat`);

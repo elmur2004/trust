@@ -10,6 +10,7 @@ import type { PdfVariant } from "@/modules/estimates/schema";
 import { buildPayslipPdfData } from "@/modules/payroll/pdf-data";
 import { buildInvoicePdfData, buildQuotationPdfData } from "@/modules/quotations/pdf-data";
 import { estimatePdfKey, pdfKeyFor, type PdfKind } from "./keys";
+import { withPhotos } from "./photos";
 import { htmlToPdf, toHtml } from "./render";
 import { DocumentPdf } from "./templates/document";
 import { PayslipPdf } from "./templates/payslip";
@@ -47,7 +48,9 @@ export async function renderEstimatePdf(
   const key = await estimatePdfKey(client, input.versionId, input.variant);
   if (!key) return null;
   const assetId = await store(client, key, input.requestedById, async () =>
-    createElement(EstimatePdf, { d: await buildEstimatePdfData(client, input.versionId, input.variant) }),
+    createElement(EstimatePdf, {
+      d: await withPhotos(await buildEstimatePdfData(client, input.versionId, input.variant)),
+    }),
   );
   await client.$transaction(async (tx) => {
     const v = await tx.estimateVersion.findUniqueOrThrow({

@@ -20,6 +20,8 @@ Spec: `docs/modules/05-projects-inventory.md`; plan/defaults: `docs/plans/phase-
   typed values) and `geofence-map.tsx` (follows the pin).
 - Work per contractor: `projectContractors().work` from `ContractorWorkLog`; a value (qty × rate) only when all of
   that contractor's assignments are PER_UNIT at one rate and all lines share a unit. Never pays anything.
+- Retention (`ContractorAssignment.retentionPct`, PER_UNIT): `heldBack` in money.ts; due = value − held − paid, for
+  display only. Known when all of the contractor's assignments here agree on one percent; released when the last ends.
 - A non-cash contractor payment needs a RECEIPT upload of the payer (one receipt, one live payment).
 - `contractors.ts`: assignments; payments post LABOR cost; a void posts the cancelling entry (`reversesEntryId`).
 - Reads: `repo.ts` (scoped project list/header/options), `work-repo.ts` (change orders, contractors; prices need

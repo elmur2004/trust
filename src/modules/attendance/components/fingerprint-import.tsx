@@ -8,7 +8,8 @@ import { EmptyState } from "@/components/trust/empty-state";
 import { InlineError } from "@/components/trust/inline-error";
 import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { Button } from "@/components/ui/button";
-import { Field, Input, NativeSelect } from "@/components/ui/input";
+import { FileInput } from "@/components/ui/file-input";
+import { Field, NativeSelect } from "@/components/ui/input";
 import { Card } from "@/components/ui/skeleton";
 import { useErrorText } from "@/lib/actions/use-action";
 import { dmy } from "@/lib/time";
@@ -69,12 +70,12 @@ export function FingerprintImport() {
     <div className="space-y-4">
       <Card className="space-y-3">
         <Field id="fp-file" label={t("file")} hint={t("fileHint")}>
-          <Input
+          <FileInput
             id="fp-file"
-            type="file"
             accept=".xlsx,.csv"
-            onChange={(e) => {
-              setFile(e.target.files?.[0] ?? null);
+            file={file}
+            onFile={(f) => {
+              setFile(f);
               setPreview(null);
               setMapping(null);
               setError(null);

@@ -67,7 +67,14 @@ export interface PayslipInputs {
   leaves: { id: string; from: string; to: string; type: "ANNUAL" | "SICK" | "MISSION" | "UNPAID" }[];
   reports: { id: string; workDate: string; status: "MISSING" | "REJECTED" | "SUBMITTED" | "INCOMPLETE" }[];
   /** `measured`: what the day shows now, set only when it is less than the approved `minutes`. */
-  overtime: { id: string; workDate: string; minutes: number; measured?: number }[];
+  overtime: {
+    id: string;
+    workDate: string;
+    minutes: number;
+    measured?: number;
+    /** The schedule it was recorded under, set only when it is not the employee's present one. */
+    schedule?: { startTime: string; endTime: string } | null;
+  }[];
   manual: {
     lineKey: string;
     kind: LineKind;
@@ -132,7 +139,7 @@ const dm = (ymd: string) => `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}`;
 const maxD = (a: string, b: string) => (a > b ? a : b);
 const minD = (a: string, b: string) => (a < b ? a : b);
 
-const scheduledMinutes = (s: PayslipInputs["schedule"]) => {
+const scheduledMinutes = (s: { startTime: string; endTime: string } | null) => {
   if (!s) return 480;
   const m = (hhmm: string) => +hhmm.slice(0, 2) * 60 + +hhmm.slice(3, 5);
   const v = m(s.endTime) - m(s.startTime);
@@ -340,6 +347,7 @@ export function computePayslip(i: PayslipInputs, policy: Policy): ComputedPaysli
           date: o.workDate,
           minutes: Math.min(o.minutes, o.measured ?? o.minutes),
           approved: o.minutes,
+          schedule: o.schedule === undefined ? i.schedule : o.schedule,
           type: "OvertimeRequest",
         }))
       : i.days
@@ -349,6 +357,7 @@ export function computePayslip(i: PayslipInputs, policy: Policy): ComputedPaysli
             date: x.workDate,
             minutes: x.overtimeMinutes,
             approved: x.overtimeMinutes,
+            schedule: i.schedule,
             type: "AttendanceDay",
           }));
     for (const o of items.sort((a, b) => a.date.localeCompare(b.date) || a.key.localeCompare(b.key))) {
@@ -356,7 +365,7 @@ export function computePayslip(i: PayslipInputs, policy: Policy): ComputedPaysli
       if (!seg || !inPeriod(o.date) || o.approved <= 0) continue;
       const capped = o.minutes < o.approved;
       if (capped) anomalies.add("OVERTIME_OVER_MEASURED");
-      const rate = overtimeRate(seg.base, policy.daysPerMonth, scheduledMinutes(i.schedule), ot.multiplier);
+      const rate = overtimeRate(seg.base, policy.daysPerMonth, scheduledMinutes(o.schedule), ot.multiplier);
       const qty = round3(D(String(o.minutes)).div(60));
       lines.push(
         line(

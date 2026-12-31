@@ -137,7 +137,11 @@ describe("store tab", () => {
   });
 
   it("shows a billed receipt's bill number and final cost", () => {
-    const billed = { ...movement, status: "POSTED" as const, bill: { id: "b1", number: "77", cost: "1234.00" } };
+    const billed = {
+      ...movement,
+      status: "POSTED" as const,
+      bill: { id: "b1", credit: false, number: "77", cost: "1234.00" },
+    };
     const html = tab({ history: { rows: [billed], total: 1, pageSize: 50 } });
     expect(html).toContain('href="/finance/bills/b1"');
     expect(html).toContain("على فاتورة مورد رقم 77");

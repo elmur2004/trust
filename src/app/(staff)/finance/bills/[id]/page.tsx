@@ -9,7 +9,7 @@ import { BillView } from "@/modules/inventory/bills/components/bill-view";
 import { VoidBillButton } from "@/modules/inventory/bills/components/void-bill";
 import { billDetail } from "@/modules/inventory/bills/repo";
 
-export const generateMetadata = titleFrom("supplierBills", "one");
+export const generateMetadata = titleFrom("supplierBills.bill", "one");
 
 export default async function BillPage({ params }: { params: Promise<{ id: string }> }) {
   const ctx = await requirePermission("finance.view");
@@ -23,8 +23,10 @@ export default async function BillPage({ params }: { params: Promise<{ id: strin
   return (
     <>
       <PageHeader
-        title={t("billOf", { supplier: bill.supplier.name })}
-        actions={manage && !bill.voided ? <VoidBillButton billId={bill.id} name={name} size="md" /> : null}
+        title={t(bill.credit ? "creditNote.billOf" : "bill.billOf", { supplier: bill.supplier.name })}
+        actions={
+          manage && !bill.voided ? <VoidBillButton billId={bill.id} credit={bill.credit} name={name} size="md" /> : null
+        }
       />
       <BillView bill={bill} canManage={manage} />
     </>

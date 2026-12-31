@@ -1,9 +1,16 @@
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
-/** Dot + label on the -50 fill with -600 text. Never colour alone (design system §2). */
-const chip = cva("inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap", {
+/**
+ * Dot + label on the -50 fill with -600 text. Never colour alone (design system §2). `wrap`: it holds a sentence, which
+ * takes as many lines as it needs, in a box whose corners don't cut into them.
+ */
+const chip = cva("inline-flex gap-1.5 px-2.5 text-xs font-medium", {
   variants: {
+    wrap: {
+      true: "items-start rounded-control py-1 [&>:first-child]:mt-1.25",
+      false: "items-center rounded-full py-0.5 whitespace-nowrap",
+    },
     tone: {
       success: "bg-success-50 text-success-600",
       warning: "bg-warning-50 text-warning-700",
@@ -13,7 +20,7 @@ const chip = cva("inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 te
       neutral: "bg-ink-100 text-ink-700",
     },
   },
-  defaultVariants: { tone: "neutral" },
+  defaultVariants: { tone: "neutral", wrap: false },
 });
 
 const dot: Record<NonNullable<VariantProps<typeof chip>["tone"]>, string> = {
@@ -27,12 +34,13 @@ const dot: Record<NonNullable<VariantProps<typeof chip>["tone"]>, string> = {
 
 export function StatusChip({
   tone,
+  wrap,
   children,
   className,
 }: VariantProps<typeof chip> & { children: React.ReactNode; className?: string }) {
   return (
-    <span className={cn(chip({ tone }), className)}>
-      <span aria-hidden className={cn("size-1.5 rounded-full", dot[tone ?? "neutral"])} />
+    <span className={cn(chip({ tone, wrap }), className)}>
+      <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", dot[tone ?? "neutral"])} />
       {children}
     </span>
   );

@@ -577,6 +577,14 @@ export async function saveItem(ctx: Ctx, input: ItemInput) {
       pricingMode: input.pricingMode,
       fixedUnitPrice: fixed,
       searchKey: searchKeyOf(input.code, input.nameAr, input.nameEn),
+      // only what the next line starts from: no price moved, so `revision` stays
+      ...(input.takeoff
+        ? {
+            takeoffMeasure: input.takeoff.measure,
+            takeoffRooms: input.takeoff.measure ? input.takeoff.rooms : [],
+            takeoffFactor: D(input.takeoff.measure ? input.takeoff.factor : "1"),
+          }
+        : {}),
     };
     const after = input.id
       ? await tx.catalogItem.update({

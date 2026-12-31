@@ -24,6 +24,7 @@ import {
   listBills,
   supplierReceipts,
   unbilledReceipts,
+  uncreditedReturns,
 } from "../repo";
 import { attachScan, recordBill, voidBill } from "../service";
 
@@ -88,7 +89,7 @@ describe("supplier bills (real Postgres)", () => {
   const bill = (
     supplierId: string,
     total: string,
-    lines: { movementId: string; amount: string; returnedSeen?: string }[],
+    lines: { movementId: string; amount: string }[],
     extra: Partial<Parameters<typeof recordBill>[1]> = {},
   ) =>
     recordBill(accountant, {
@@ -385,7 +386,12 @@ describe("supplier bills (real Postgres)", () => {
     expect(options.months).toContain(month);
     expect((await paymentFilterOptions(accountant)).months).toContain(month);
     const history = await movementHistory(manager, s.projectId);
-    expect(history.rows.find((x) => x.id === a)!.bill).toEqual({ id: billId, number: "H-1", cost: "1100.00" });
+    expect(history.rows.find((x) => x.id === a)!.bill).toEqual({
+      id: billId,
+      credit: false,
+      number: "H-1",
+      cost: "1100.00",
+    });
     const eng: Ctx = { userId: s.engineerId, role: "SITE_ENGINEER", projectIds: [s.projectId] };
     const theirs = await movementHistory(eng, s.projectId);
     expect(theirs.rows.find((x) => x.id === a)!.bill).toBeNull();
@@ -492,33 +498,81 @@ describe("supplier bills (real Postgres)", () => {
       reason: "مكسور",
     });
 
-  it("goods the supplier took back before the bill are not taken off twice", async () => {
+  const credit = (supplierId: string, total: string, lines: { movementId: string; amount: string }[], extra = {}) =>
+    bill(supplierId, total, lines, { credit: true, ...extra });
+
+  it("the bill charges for the whole delivery and the credit note takes off what went back", async () => {
     const [s, sup] = [await site(), await newSupplier()];
     const r = await receive(s, sup, "10", "100");
-    const back = await giveBack(s, sup, "2");
+    const back = (await giveBack(s, sup, "2")).movementId; // left at 200
     expect((await supplierReceipts(accountant, sup))[0]!.takenBack).toEqual([
       { day: todayCairo(), qty: "2.000", cost: "200.00" },
     ]);
-    // the form was open while the goods went back: the amount was typed for all ten
-    expect((await problem(bill(sup, "1000", [{ movementId: r, amount: "1000" }]))).code).toBe("BILL_RETURN_CHANGED");
-    const { billId } = await bill(sup, "800", [{ movementId: r, amount: "800", returnedSeen: "2" }]);
-    expect([await cost(s), await value(s)]).toEqual(["800.00", "800.00"]);
-    const [line] = (await billDetail(accountant, billId)).lines;
-    expect(line).toMatchObject({ costBefore: "800.00", adjustment: "0.00", returned: { qty: "2.000" } });
-    // the bill was recorded net of this return: it goes first
-    const undo = () => stock.reverseMovement(manager, { movementId: back.movementId, reason: "مارجعش" });
-    expect((await problem(undo())).code).toBe("RECEIPT_BILLED");
+    expect((await uncreditedReturns(accountant, { supplierId: sup })).rows).toMatchObject([
+      { id: back, qty: "2.000", cost: "200.00" },
+    ]);
+    // the paper says 1200 for all ten
+    await bill(sup, "1200", [{ movementId: r, amount: "1200" }], { number: "55" });
+    expect([await cost(s), await value(s)]).toEqual(["1000.00", "960.00"]);
+    // and the note gives back 240 for two; it may carry the bill's own number
+    const { billId } = await credit(sup, "240", [{ movementId: back, amount: "240" }], { number: "55" });
+    expect([await cost(s), await value(s)]).toEqual(["960.00", "960.00"]);
+    const d = await billDetail(accountant, billId);
+    expect(d).toMatchObject({ credit: true, total: "240.00", remaining: "0.00" });
+    expect(d.lines[0]).toMatchObject({ costBefore: "200.00", amount: "240.00", adjustment: "-40.00" });
+    expect((await uncreditedReturns(accountant, { supplierId: sup })).total).toBe(0);
+    const list = await listBills(accountant, { supplierId: sup });
+    expect(list.rows.map((x) => [x.credit, x.total]).sort()).toEqual([
+      [false, "1200.00"],
+      [true, "240.00"],
+    ]);
+  });
+
+  it("the order of the bill and the credit note does not matter, and voiding the note leaves no trace", async () => {
+    const [s, sup] = [await site(), await newSupplier()];
+    const r = await receive(s, sup, "10", "100");
+    const back = (await giveBack(s, sup, "2")).movementId;
+    const note = await credit(sup, "180", [{ movementId: back, amount: "180" }]); // credited less than it left at
+    expect([await cost(s), await value(s)]).toEqual(["820.00", "820.00"]);
+    await bill(sup, "1200", [{ movementId: r, amount: "1200" }]);
+    expect([await cost(s), await value(s)]).toEqual(["1020.00", "1020.00"]);
+    await voidBill(accountant, { billId: note.billId, reason: "رقم غلط" });
+    expect([await cost(s), await value(s)]).toEqual(["1000.00", "960.00"]);
+    await credit(sup, "180", [{ movementId: back, amount: "180" }]);
+    expect([await cost(s), await value(s)]).toEqual(["1020.00", "1020.00"]);
+  });
+
+  it("a return on a credit note is not reversed until the note is void", async () => {
+    const [s, sup] = [await site(), await newSupplier()];
+    await receive(s, sup, "10", "100");
+    const back = (await giveBack(s, sup, "2")).movementId;
+    const { billId } = await credit(sup, "200", [{ movementId: back, amount: "200" }], { number: "C-9" });
+    const undo = () => stock.reverseMovement(manager, { movementId: back, reason: "مارجعش" });
+    const refused = await problem(undo());
+    expect(refused.code).toBe("RETURN_CREDITED");
+    expect(refused.message).toContain("C-9");
     await voidBill(accountant, { billId, reason: "المرتجع غلط" });
     await undo();
     expect([await cost(s), await value(s)]).toEqual(["1000.00", "1000.00"]);
   });
 
-  it("goods taken back after the bill's day were on the paper: only the return takes them off", async () => {
-    const [s, sup] = [await site(), await newSupplier()];
+  it("a bill takes receipts and a credit note takes returns, each once and from its supplier", async () => {
+    const [s, sup, other] = [await site(), await newSupplier(), await newSupplier()];
     const r = await receive(s, sup, "10", "100");
-    await giveBack(s, sup, "2");
-    await bill(sup, "1000", [{ movementId: r, amount: "1000" }], { date: addDays(todayCairo(), -1) });
-    expect([await cost(s), await value(s)]).toEqual(["800.00", "800.00"]);
+    const back = (await giveBack(s, sup, "2")).movementId;
+    expect((await problem(bill(sup, "200", [{ movementId: back, amount: "200" }]))).field).toBe("BILL_NOT_A_RECEIPT");
+    expect((await problem(credit(sup, "1000", [{ movementId: r, amount: "1000" }]))).field).toBe("CREDIT_NOT_A_RETURN");
+    expect((await problem(credit(other, "200", [{ movementId: back, amount: "200" }]))).field).toBe(
+      "BILL_OTHER_SUPPLIER",
+    );
+    await credit(sup, "200", [{ movementId: back, amount: "200" }]);
+    expect((await problem(credit(sup, "200", [{ movementId: back, amount: "200" }]))).code).toBe("BILL_RECEIPT_TAKEN");
+  });
+
+  it("nobody without finance.manage records a credit note, and field roles do not see the returns waiting", async () => {
+    const input = { supplierId: await newSupplier(), date: todayCairo(), total: "10", lines: [], credit: true };
+    expect((await problem(recordBill(manager, { ...input, clientMutationId: randomUUID() }))).status).toBe(403);
+    expect((await problem(uncreditedReturns(engineer, {}))).status).toBe(403);
   });
 
   it("a bill typed wrong and voided after goods left leaves nothing in them", async () => {

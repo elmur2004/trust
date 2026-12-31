@@ -90,7 +90,7 @@ export function UserMenu({
       <DropdownMenu>
         <DropdownMenuTrigger
           className={cn(
-            "flex items-center gap-2 rounded-full ps-1 pe-3 text-start hover:bg-ink-100 focus-visible:outline-2 focus-visible:outline-gold-500",
+            "flex items-center gap-2 rounded-full ps-1 pe-1 text-start hover:bg-ink-100 focus-visible:outline-2 focus-visible:outline-gold-500 sm:pe-3",
             compact ? "h-12 min-w-12" : "h-10",
           )}
           aria-label={t("shell.userMenu")}
@@ -107,7 +107,7 @@ export function UserMenu({
               <span className="block text-xs text-ink-500">{t(`roles.${role}`)}</span>
             </span>
           )}
-          <ChevronDown className="size-4 text-ink-400" aria-hidden />
+          <ChevronDown className="size-4 text-ink-400 max-sm:hidden" aria-hidden />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           <DropdownMenuLabel>

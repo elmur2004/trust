@@ -107,6 +107,11 @@ describe("formatting", () => {
 });
 
 describe("zod money helpers", () => {
+  it("heldBack rounds what is kept until hand-over to the piastre", () => {
+    expect(m.heldBack("1239.75", "10").toFixed(2)).toBe("123.98");
+    expect(m.heldBack("1000", "0").toFixed(2)).toBe("0.00");
+    expect(m.heldBack("1000", "12.5").toFixed(2)).toBe("125.00");
+  });
   it("zPct returns a validation error (never throws) for garbage", () => {
     for (const v of ["abc", "1,2,3x", "", "-5", "100.0001", "101"]) expect(zPct.safeParse(v).success, v).toBe(false);
     expect(zPct.parse("15")).toBe("15");

@@ -19,7 +19,9 @@ import { Sheet, SheetBody, SheetContent, SheetFooter, SheetHeader, SheetTitle } 
 import { Card, Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useActionRunner } from "@/lib/actions/use-action";
+import { normalizeNumberInput } from "@/lib/digits";
 import { cn } from "@/lib/utils";
+import { MEASURES, ROOM_KINDS, type Measure, type RoomKind } from "@/modules/estimates/takeoff";
 import {
   getItemAction,
   saveItemAction,
@@ -476,6 +478,8 @@ function DetailsForm({
   const [revision, setRevision] = useState(item?.revision);
   const [stale, setStale] = useState(false);
   const [mode, setMode] = useState<"BOM_PLUS_LABOR" | "FIXED">(item?.pricingMode ?? "BOM_PLUS_LABOR");
+  const tk = useTranslations("estimates.takeoff");
+  const [measure, setMeasure] = useState<Measure | null>(item?.takeoff.measure ?? null);
   return (
     <form
       className="flex min-h-0 flex-1 flex-col"
@@ -499,6 +503,11 @@ function DetailsForm({
               supplierId: s("supplierId"),
               pricingMode: mode,
               fixedUnitPrice: mode === "FIXED" ? s("fixedUnitPrice") : "",
+              takeoff: {
+                measure,
+                rooms: f.getAll("takeoffRooms") as RoomKind[],
+                factor: normalizeNumberInput(s("takeoffFactor")) || "1",
+              },
             });
             setStale(!r.ok && r.code === "STALE");
             return r;
@@ -590,10 +599,51 @@ function DetailsForm({
               </Field>
             ) : null}
           </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field id="i-measure" label={t("items.takeoff")} hint={t("items.takeoffHint")}>
+              <NativeSelect
+                id="i-measure"
+                value={measure ?? ""}
+                onChange={(e) => setMeasure((e.target.value || null) as Measure | null)}
+              >
+                <option value="">{tk("notLinked")}</option>
+                {MEASURES.map((m) => (
+                  <option key={m} value={m}>
+                    {tk(`measures.${m}`)}
+                  </option>
+                ))}
+              </NativeSelect>
+            </Field>
+            {measure ? (
+              <Field id="i-factor" label={t("items.takeoffFactor")} hint={tk("factorHint")}>
+                <Input
+                  id="i-factor"
+                  name="takeoffFactor"
+                  inputMode="decimal"
+                  dir="ltr"
+                  className="text-start tabular"
+                  defaultValue={item?.takeoff.factor ?? "1"}
+                />
+              </Field>
+            ) : null}
+          </div>
+          {measure && measure !== "UNIT_AREA" ? (
+            <fieldset>
+              <legend className="text-sm font-medium text-ink-900">{t("items.takeoffRooms")}</legend>
+              <div className="mt-1 flex flex-wrap gap-x-5">
+                {ROOM_KINDS.map((k) => (
+                  <label key={k} className="flex min-h-11 items-center gap-2 text-sm text-ink-700">
+                    <Checkbox name="takeoffRooms" value={k} defaultChecked={item?.takeoff.rooms.includes(k)} />
+                    {tk(`kinds.${k}`)}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          ) : null}
           <Field id="i-client" label={t("items.clientLabel")} hint={t("items.clientLabelHint")}>
             <Input id="i-client" name="clientLabelAr" defaultValue={item?.clientLabelAr ?? ""} />
           </Field>
-          <Field id="i-desc" label={t("items.description")}>
+          <Field id="i-desc" label={t("items.description")} hint={t("items.descriptionHint")}>
             <Textarea id="i-desc" name="descriptionAr" defaultValue={item?.descriptionAr ?? ""} />
           </Field>
           <Field id="i-desc-en" label={t("items.descriptionEn")}>

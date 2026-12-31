@@ -5,6 +5,8 @@ import { canOpenPath, decideRoute, homeFor, loginUrl, safeNext, shellOf } from "
 
 describe("shellOf", () => {
   it.each([
+    ["/home", "staff"],
+    ["/home/sales", "staff"],
     ["/dashboard", "staff"],
     ["/settings/users", "staff"],
     ["/inventory", "staff"],
@@ -135,7 +137,7 @@ describe("decideRoute", () => {
     ).toEqual({ kind: "redirect", to: "/field" });
     expect(decideRoute({ pathname: "/field", hasSession: true, role: "MANAGER" })).toEqual({
       kind: "redirect",
-      to: "/dashboard",
+      to: "/home",
     });
   });
 });

@@ -18,13 +18,14 @@ const base: EstimatePdfData = {
     validUntil: "2026-12-13",
     region: "الشروق",
     areaM2: "320",
-    client: { name: "م - احمد قمحاوي", phone: "01287654321", address: "العبور" },
+    client: { name: "م. كريم السعدني", phone: "01000000000", address: "العبور" },
   },
   // the company's own "مقايسة تأسيس لأعمال السباكة والعزل" (their current PDF), plus filler sections for page breaks
   sections: [
     {
       titleAr: "أعمال العزل",
       subtotal: "64480.00",
+      photos: [],
       lines: [
         {
           n: 1,
@@ -63,6 +64,7 @@ const base: EstimatePdfData = {
     {
       titleAr: "أعمال تأسيس السباكة",
       subtotal: "155000.00",
+      photos: [],
       lines: [
         {
           n: 1,
@@ -112,6 +114,7 @@ const base: EstimatePdfData = {
     ...Array.from({ length: 3 }, (_, s) => ({
       titleAr: ["أعمال البياض ( المحارة )", "أعمال الكهرباء", "أعمال الدهانات"][s]!,
       subtotal: "125430.50",
+      photos: [],
       lines: Array.from({ length: 6 }, (_, i) => ({
         n: i + 1,
         description: `بالمتر المسطح – توريد وعمل بند رقم ${i + 1} مع نهو وتشطيب الأعمال طبقاً لأصول الصناعة وتعليمات المهندس المشرف كاملاً من جميعه.`,
@@ -137,6 +140,7 @@ const base: EstimatePdfData = {
     discountReason: "عميل قديم",
     taxAmount: "0.00",
     grandTotal: "863470.45",
+    clientMaterials: { total: "195000.00", finishingCost: "1058470.45", supervised: false },
     internal: {
       subtotalMaterials: "580000.00",
       subtotalLabor: "172583.00",
@@ -145,6 +149,8 @@ const base: EstimatePdfData = {
       marginPct: "12.84",
     },
   },
+  plan: [],
+  cover: null,
   paymentTerms: [
     { label: "دفعة مقدمة عند التعاقد", percent: "30", amount: "259041.14" },
     { label: "بعد أعمال التأسيس", percent: "30", amount: "259041.14" },
@@ -198,6 +204,8 @@ describe("estimate PDFs (Chromium)", () => {
       expect(pdf.length).toBeGreaterThan(20_000);
       // embedded font subsets
       expect(pdf.toString("latin1")).toMatch(/Alexandria|IBMPlexSansArabic/);
+      // letters are letters: a font Chromium cannot embed comes out as Type 3, one drawing per letter
+      expect(pdf.toString("latin1")).not.toContain("/Type3");
       mkdirSync(out, { recursive: true });
       writeFileSync(path.join(out, `${variant}.pdf`), pdf);
       writeFileSync(path.join(out, `${variant}.png`), await htmlToPng(html));

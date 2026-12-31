@@ -15,6 +15,7 @@ import {
   type EstimateLineInput,
 } from "@/lib/money";
 import { contentHashOf, type SnapshotInput } from "../hash";
+import { oldShape } from "./hash-fixture";
 
 // decimal-string arbitraries (never JS floats for money)
 const dec = (maxInt: number, dp: number, min = 0) =>
@@ -234,5 +235,99 @@ describe("contentHash", () => {
     const c = snap();
     c.lines[0]!.qty = "1.001";
     expect(contentHashOf(c)).not.toBe(contentHashOf(a));
+  });
+
+  it("a version sent before rooms, basis and client materials existed keeps the hash it was sent with", () => {
+    const sent = "3452b85934aa87900e668de708f4fbf7dc10dc4688d46188f6dd445836f7b6ed"; // written by the code of that time
+    expect(contentHashOf(oldShape)).toBe(sent);
+    // the columns those versions got since then, at their defaults
+    const now: SnapshotInput = {
+      ...oldShape,
+      header: {
+        ...oldShape.header,
+        clientMaterialsTotal: "0",
+        superviseClientMaterials: false,
+        waterproofUpstand: "0.3",
+      },
+      lines: oldShape.lines.map((l) => ({
+        ...l,
+        basis: null,
+        takeoffMeasure: null,
+        measureSheetId: null,
+        takeoffRooms: [],
+        takeoffRoomNames: [],
+        takeoffFactor: "1",
+        takeoffExtra: "0",
+        qtyManual: false,
+        clientMaterialsCost: "0",
+      })),
+      rooms: [],
+      sheets: [],
+      photos: [],
+    };
+    expect(contentHashOf(now)).toBe(sent);
+    // and each of them counts once it is set
+    const line = now.lines[0]!;
+    for (const changed of [
+      { ...now, header: { ...now.header, clientMaterialsTotal: "10" } },
+      { ...now, header: { ...now.header, superviseClientMaterials: true } },
+      { ...now, lines: [{ ...line, basis: "من اللوحة" }] },
+      { ...now, lines: [{ ...line, takeoffMeasure: "WALL_AREA" }] },
+      { ...now, lines: [{ ...line, clientMaterialsCost: "10" }] },
+      { ...now, sheets: [{ id: "s", sortOrder: 0, nameAr: "مباني", unitCode: "m2", rows: [] }] },
+      { ...now, photos: [{ id: "p", sortOrder: 0, sectionId: null, assetId: "a", captionAr: null }] },
+    ])
+      expect(contentHashOf(changed)).not.toBe(sent);
+  });
+
+  it("follows every figure a quantity is measured from", () => {
+    const line = {
+      ...oldShape.lines[0]!,
+      takeoffMeasure: "SHEET",
+      measureSheetId: "s1",
+      takeoffRooms: [],
+      takeoffFactor: "1",
+      takeoffExtra: "0",
+    };
+    const room = {
+      id: "r1",
+      sortOrder: 0,
+      nameAr: "حمام الماستر",
+      kind: "BATHROOM",
+      count: 1,
+      ...{ length: "2", width: "2", height: "2.8", tileHeight: null, floorArea: null, perimeter: null },
+      ...{ ceilingDrop: "0", doorCount: 0, doorWidth: "0", doorHeight: "0" },
+      ...{ windowCount: 0, windowWidth: "0", windowHeight: "0" },
+      ...{ lightPoints: 0, socketPoints: 0, waterPoints: 0, acUnits: 0 },
+      level: null as string | null,
+      waterproofHeight: null as string | null,
+      wallExtra: "0",
+      floors: 1,
+      openings: [{ id: "o1", sortOrder: 0, kind: "DOOR", count: 1, width: "0.8", height: "2.2" }],
+    };
+    const row = { id: "x1", sortOrder: 0, place: "الريسبشن", label: null, deduct: false };
+    const sheet = {
+      id: "s1",
+      sortOrder: 0,
+      nameAr: "مباني",
+      unitCode: "m2",
+      rows: [{ ...row, count: null, length: "3", width: "2.8", height: null }],
+    };
+    const of = (over: Partial<SnapshotInput> = {}) =>
+      contentHashOf({ ...oldShape, lines: [line], rooms: [room], sheets: [sheet], ...over });
+    const base = of();
+    expect(of({ rooms: [{ ...room, wallExtra: "0.000" }] })).toBe(base);
+    const changed = [
+      of({ rooms: [{ ...room, level: "الأول" }] }),
+      of({ rooms: [{ ...room, floors: 4 }] }),
+      of({ rooms: [{ ...room, waterproofHeight: "0.15" }] }),
+      of({ rooms: [{ ...room, wallExtra: "1" }] }),
+      of({ rooms: [{ ...room, openings: [{ ...room.openings[0]!, width: "0.9" }] }] }),
+      of({ sheets: [{ ...sheet, rows: [{ ...sheet.rows[0]!, deduct: true }] }] }),
+      of({ sheets: [{ ...sheet, unitCode: "lm" }] }),
+      of({ lines: [{ ...line, measureSheetId: "s2" }] }),
+      of({ lines: [{ ...line, takeoffRoomNames: ["حمام الماستر"] }] }),
+    ];
+    expect(new Set([base, ...changed]).size).toBe(changed.length + 1);
   });
 });

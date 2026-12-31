@@ -13,7 +13,8 @@ export function Textarea({ className, ...props }: ComponentProps<"textarea">) {
 }
 
 export function NativeSelect({ className, ...props }: ComponentProps<"select">) {
-  return <select className={cn(controlClass, "h-11 select-chevron", className)} {...props} />;
+  // the chevron's own room: a long option must not run under it (pe-9 comes after the control's px-4 in the CSS)
+  return <select className={cn(controlClass, "h-11 select-chevron pe-9 text-ellipsis", className)} {...props} />;
 }
 
 export function Label({ className, ...props }: ComponentProps<"label">) {

@@ -6,7 +6,7 @@ import { toProblem } from "@/lib/http/problem";
 import { todayCairo } from "@/lib/time";
 import { buildBrickCatalog } from "@/test/fixtures/catalog";
 import { buildUser } from "@/test/fixtures/users";
-import { listItems, searchItems } from "../repo";
+import { getItem, listItems, searchItems } from "../repo";
 import { costKey, resolveItemCosts } from "../resolve";
 import * as svc from "../service";
 
@@ -203,6 +203,35 @@ describe("catalog service + resolver (real Postgres)", () => {
         }),
       ),
     ).toBe(422);
+  });
+
+  it("an item's usual take-off is saved without counting as a price change", async () => {
+    const base = {
+      nameAr: `نعلات بورسلين ${cat.tag}`,
+      categoryId: cat.category.id,
+      unitId: cat.units.m2!,
+      pricingMode: "FIXED" as const,
+      fixedUnitPrice: "90",
+    };
+    const { id } = await svc.saveItem(manager, base);
+    const read = async () => (await getItem(manager, id, {}))!;
+    expect((await read()).takeoff).toEqual({ measure: null, rooms: [], factor: "1" });
+    const { revision } = await read();
+    await svc.saveItem(manager, {
+      ...base,
+      id,
+      revision,
+      takeoff: { measure: "SKIRTING", rooms: ["BEDROOM", "RECEPTION"], factor: "1.05" },
+    });
+    expect(await read()).toMatchObject({
+      revision,
+      takeoff: { measure: "SKIRTING", rooms: ["BEDROOM", "RECEPTION"], factor: "1.05" },
+    });
+    // a form that doesn't know about it (the Excel import) leaves it alone; turning it off clears the rest
+    await svc.saveItem(manager, { ...base, id, revision });
+    expect((await read()).takeoff.measure).toBe("SKIRTING");
+    await svc.saveItem(manager, { ...base, id, revision, takeoff: { measure: null, rooms: ["BEDROOM"], factor: "2" } });
+    expect((await read()).takeoff).toEqual({ measure: null, rooms: [], factor: "1" });
   });
 
   it("Arabic spelling variants find the item (أ/ا، ة/ه)", async () => {

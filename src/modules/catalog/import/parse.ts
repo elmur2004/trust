@@ -7,6 +7,7 @@ import { normalizeArabic } from "@/lib/arabic";
 import { normalizeNumberInput } from "@/lib/digits";
 import { fromSpreadsheetNumber, fromSpreadsheetPercent, zBomQty, zPct, zRate } from "@/lib/money";
 import { asDbDate, dateOnly } from "@/lib/time";
+import { loadSheets } from "@/lib/xlsx-read";
 
 export const IMPORT_KINDS = ["materials", "items", "bom"] as const;
 export type ImportKind = (typeof IMPORT_KINDS)[number];
@@ -64,7 +65,7 @@ export interface Sheet {
 
 export const MAX_ROWS = 5000;
 
-function cellText(v: ExcelJS.CellValue, numFmt?: string): string {
+export function cellText(v: ExcelJS.CellValue, numFmt?: string): string {
   if (v === null || v === undefined) return "";
   // "5%" is stored as 0.05: a percent-formatted number becomes "5", not "0.05"
   if (typeof v === "number") return numFmt?.includes("%") ? fromSpreadsheetPercent(v) : fromSpreadsheetNumber(v);
@@ -73,6 +74,8 @@ function cellText(v: ExcelJS.CellValue, numFmt?: string): string {
   if (v instanceof Date) return dateOnly(v);
   if (typeof v === "object") {
     if ("result" in v) return cellText(v.result as ExcelJS.CellValue, numFmt);
+    // exceljs leaves out a result of 0 (and an empty one): see textOf
+    if ("formula" in v || "sharedFormula" in v) return "";
     if ("richText" in v)
       return v.richText
         .map((r) => r.text)
@@ -84,23 +87,20 @@ function cellText(v: ExcelJS.CellValue, numFmt?: string): string {
   return String(v).trim();
 }
 
+/** The text of a cell; of one with a formula, its result, 0 included. */
+export const textOf = (cell: ExcelJS.Cell) =>
+  cellText(cell.type === ExcelJS.ValueType.Formula ? (cell.result as ExcelJS.CellValue) : cell.value, cell.numFmt);
+
 /** First worksheet → header row + string cells. Throws on more than MAX_ROWS data rows. */
 export async function readSheet(buf: ArrayBuffer, filename = "file.xlsx"): Promise<Sheet> {
-  const wb = new ExcelJS.Workbook();
-  if (filename.toLowerCase().endsWith(".csv")) {
-    const { Readable } = await import("node:stream");
-    await wb.csv.read(Readable.from(Buffer.from(buf)));
-  } else {
-    await wb.xlsx.load(buf);
-  }
-  const ws = wb.worksheets[0];
+  const ws = (await loadSheets(buf, filename)).worksheets[0];
   if (!ws) return { headers: [], rows: [] };
   if (ws.rowCount > MAX_ROWS + 1 || ws.columnCount > 200) throw new Error("TOO_MANY_ROWS");
   const all: string[][] = [];
   ws.eachRow({ includeEmpty: false }, (row) => {
     const cells: string[] = [];
-    row.eachCell({ includeEmpty: true }, (cell, col) => {
-      cells[col - 1] = cellText(cell.value, cell.numFmt);
+    row.eachCell({ includeEmpty: false }, (cell, col) => {
+      cells[col - 1] = textOf(cell);
     });
     all.push(Array.from({ length: cells.length }, (_, i) => cells[i] ?? ""));
   });

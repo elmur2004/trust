@@ -22,6 +22,7 @@ import {
 } from "@/lib/money";
 import { nextNumber } from "@/lib/sequence";
 import { todayCairo } from "@/lib/time";
+import { itemText } from "@/modules/catalog/item-text";
 import { resolveItemCost } from "@/modules/catalog/resolve";
 import { addPlanRevision, createPlanRow } from "@/modules/inventory/core";
 import { postCardInTx } from "@/modules/chat/service";
@@ -225,7 +226,7 @@ async function pricedLine(tx: Tx, projectId: string, i: ReturnType<typeof change
   if (i.catalogItemId) {
     const item = await tx.catalogItem.findUnique({
       where: { id: i.catalogItemId },
-      select: { nameAr: true, isActive: true, unit: { select: { code: true } } },
+      select: { nameAr: true, descriptionAr: true, isActive: true, unit: { select: { code: true } } },
     });
     if (!item) throw NotFound("البند");
     if (!item.isActive) throw Validation("البند ده مؤرشف", [{ message: "INACTIVE_REFERENCE" }]);
@@ -246,7 +247,7 @@ async function pricedLine(tx: Tx, projectId: string, i: ReturnType<typeof change
     return {
       estimateLineId: null,
       catalogItemId: i.catalogItemId,
-      descriptionAr: i.descriptionAr ?? item.nameAr,
+      descriptionAr: i.descriptionAr ?? itemText(item),
       unitSnapshot: item.unit.code,
       qtyDelta,
       unitPrice: i.unitPrice ? D(i.unitPrice) : computed,

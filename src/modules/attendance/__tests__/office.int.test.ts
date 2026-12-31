@@ -457,6 +457,16 @@ describe("attendance office (real Postgres)", () => {
     expect((await status(commitFingerprint(manager, file, "again.csv"))).code).toBe("ALREADY_IMPORTED");
   });
 
+  it("a small file with a cell at the far end of the sheet is refused, not spread over its columns", async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("punches");
+    ws.addRow(["رقم", "تاريخ"]);
+    ws.getCell("XFD2").value = 1;
+    const file = Buffer.from((await wb.xlsx.writeBuffer()) as ArrayBuffer);
+    const said = previewFingerprint(manager, file, "wide.xlsx").catch((e) => toProblem(e).body.details);
+    expect(await said).toEqual([{ message: "TOO_MANY_ROWS" }]);
+  });
+
   it("a file with unknown headers is mapped by the user, for preview and commit", async () => {
     const e = await employee({ fingerprintId: ref() });
     const d = addDays(todayCairo(), -3);

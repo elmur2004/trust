@@ -132,7 +132,7 @@ export function GeofencePicker({
         <Crosshair aria-hidden />
         {busy === "locate" ? t("locating") : t("useMyLocation")}
       </Button>
-      <div className="grid grid-cols-2 gap-3">
+      <div className="phone-pair gap-3 sm:grid-cols-2">
         <Field id="pe-lat" label={t("lat")}>
           <Input
             id="pe-lat"

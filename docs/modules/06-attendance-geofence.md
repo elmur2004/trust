@@ -55,7 +55,7 @@ A status written without signal keeps the day it was written on: delivered the f
 
 ## Office staff (fingerprint device)
 
-- Upload the device Excel/CSV export (`FingerprintImport`). Keep raw rows.
+- Upload the device Excel/CSV export (`FingerprintImport`). Keep raw rows. A date written as text is read day first (29/11/2026) or as 2026-11-29.
 - Normalize per employee per workDate (Africa/Cairo): first in, last out, punches list.
 - Detect and show **only problems**: missing in, missing out, duplicate punches within 2 min (merged, info only), out without in, late beyond grace, early leave, absence on a working day.
 - HR (accountant/manager) resolves each problem: accept, mark as leave, mark as mission, or confirm as violation.

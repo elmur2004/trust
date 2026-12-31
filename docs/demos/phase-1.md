@@ -6,7 +6,7 @@ Setup and logins: as in `docs/demos/phase-0.md` (`pnpm db:migrate && pnpm db:see
 
 ## Script
 
-1. Sign in as `mahmoud` (manager) → sidebar **البنود والأسعار** → `/catalog/items`. Search `طوب احمر ٢٥` (no hamza — Arabic spelling variants match). "مباني طوب أحمر ٢٥ سم" shows materials/unit 320.30, labour 85.00, unit cost **405.30 ج.م**.
+1. Sign in as `mahmoud` (manager) → **البنود والأسعار** → **البنود** (`/catalog/items`). Search `طوب احمر ٢٥` (no hamza — Arabic spelling variants match). "مباني طوب أحمر ٢٥ سم" shows materials/unit 320.30, labour 85.00, unit cost **405.30 ج.م**.
 2. Click it → drawer → **مكونات البند**: طوب 55 (default waste 5%), أسمنت 0.03 طن (waste 0), رمل 0.06 م³ (10%), مياه 0.02 م³.
 3. **تفصيل التكلفة** → "معاينة في منطقة" = الشروق → 422.83 (regional brick/cement/sand prices and labour 95). Pick contractor أحمد عبد الحميد → labour 80 (his override wins).
 4. Filter **ناقص سعر** → "تركيب كرانيش فوم" with a red "مفيش سعر مصنعية" chip. Open **المصنعيات**, add a global rate → it leaves the filter.

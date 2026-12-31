@@ -142,7 +142,14 @@ export async function loadRunInputs(tx: Tx, run: RunRow): Promise<EmployeeInputs
       : Promise.resolve([]),
     tx.overtimeRequest.findMany({
       where: { employeeId: { in: ids }, workDate: { gte: from, lte: to }, status: "APPROVED" },
-      select: { id: true, employeeId: true, workDate: true, minutes: true },
+      select: {
+        id: true,
+        employeeId: true,
+        workDate: true,
+        minutes: true,
+        scheduleStart: true,
+        scheduleEnd: true,
+      },
     }),
     tx.payslipLine.findMany({
       where: { isManual: true, payslip: { runId: run.id, employeeId: { in: ids } } },
@@ -235,7 +242,7 @@ export async function loadRunInputs(tx: Tx, run: RunRow): Promise<EmployeeInputs
           const measured = measuredOvertime({
             workDate,
             hasUser: !!e.userId,
-            scheduleEnd: sched?.endTime ?? null,
+            scheduleEnd: o.scheduleEnd,
             manual: live.get(key) ?? null,
             lastOut: days.find((d) => d.employeeId === e.id && dateOnly(d.workDate) === workDate)?.lastOut ?? null,
             autoClosed: systemClosed.has(key),
@@ -243,7 +250,13 @@ export async function loadRunInputs(tx: Tx, run: RunRow): Promise<EmployeeInputs
           const limit = measured === "unverified" ? 0 : measured;
           // only when the day now shows less than was approved, so other runs keep their hash
           const capped = limit !== null && limit < o.minutes ? { measured: limit } : {};
-          return { id: o.id, workDate, minutes: o.minutes, ...capped };
+          // only when it is not today's schedule, for the same reason
+          const recorded = o.scheduleEnd ? { startTime: o.scheduleStart!, endTime: o.scheduleEnd } : null;
+          const moved =
+            recorded?.startTime !== sched?.startTime || recorded?.endTime !== sched?.endTime
+              ? { schedule: recorded }
+              : {};
+          return { id: o.id, workDate, minutes: o.minutes, ...capped, ...moved };
         }),
       manual: manual
         .filter((m) => m.payslip.employeeId === e.id)

@@ -1,4 +1,4 @@
-/** Browser side of `POST /api/media/upload`: one attachment, shrunk first when it is a big photo. Browser-only. */
+/** Browser side of the routes that take a file (`POST /api/media/upload` first), a big photo shrunk first. Browser-only. */
 import type { ActionResult } from "@/lib/actions/define-action";
 
 export type UploadKind = "PHOTO" | "RECEIPT" | "DOCUMENT";
@@ -33,22 +33,32 @@ export async function shrinkImage(file: File): Promise<Blob> {
   }
 }
 
-export async function uploadMedia(
-  file: File,
-  opts: { kind: UploadKind; target?: UploadTarget; clientMutationId: string; fromLibrary?: boolean },
-): Promise<ActionResult<{ mediaId: string; kind: UploadKind }>> {
-  const blob = await shrinkImage(file);
-  const form = new FormData();
-  form.set("file", new File([blob], file.name, { type: blob.type || file.type }));
-  form.set("kind", opts.kind);
-  for (const [k, v] of Object.entries(opts.target ?? {})) if (v) form.set(k, v);
-  form.set("clientMutationId", opts.clientMutationId);
-  if (opts.fromLibrary !== undefined) form.set("fromLibrary", String(opts.fromLibrary));
+/** Posts a form with a file to one of the app's own routes. */
+export async function sendForm<T>(url: string, form: FormData): Promise<ActionResult<T>> {
   try {
-    const res = await fetch("/api/media/upload", { method: "POST", body: form });
-    const body = (await res.json().catch(() => null)) as ActionResult<{ mediaId: string; kind: UploadKind }> | null;
+    const res = await fetch(url, { method: "POST", body: form });
+    const body = (await res.json().catch(() => null)) as ActionResult<T> | null;
     return body ?? { ok: false, code: res.status === 413 ? "FILE_TOO_LARGE" : "INTERNAL", messageAr: "" };
   } catch {
     return { ok: false, code: "OFFLINE", messageAr: "" };
   }
+}
+
+/** The picture of a form, no larger than what the server keeps of it. */
+export async function setImage(form: FormData, file: File) {
+  const blob = await shrinkImage(file);
+  form.set("file", new File([blob], file.name, { type: blob.type || file.type }));
+}
+
+export async function uploadMedia(
+  file: File,
+  opts: { kind: UploadKind; target?: UploadTarget; clientMutationId: string; fromLibrary?: boolean },
+): Promise<ActionResult<{ mediaId: string; kind: UploadKind }>> {
+  const form = new FormData();
+  await setImage(form, file);
+  form.set("kind", opts.kind);
+  for (const [k, v] of Object.entries(opts.target ?? {})) if (v) form.set(k, v);
+  form.set("clientMutationId", opts.clientMutationId);
+  if (opts.fromLibrary !== undefined) form.set("fromLibrary", String(opts.fromLibrary));
+  return sendForm("/api/media/upload", form);
 }

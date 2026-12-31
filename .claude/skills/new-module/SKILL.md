@@ -21,11 +21,12 @@ src/modules/$module/
 ```
 
 Rules:
+
 - Service functions signature: `fn(ctx: Ctx, input: Parsed<...>, tx?: Tx)`; they throw typed errors from `src/lib/errors.ts` (`NotFound`, `Forbidden`, `Conflict`, `Validation`, `Locked`) — never return error strings.
 - Money/qty fields: accept strings in zod (`zMoney`, `zQty` from `src/lib/money.ts`), convert to Decimal in the service.
 - Use `src/lib/sequence.ts` for human numbers (EST-2026-0001).
 - Add permission actions to `src/lib/auth/permissions.ts` and its table-driven test.
 - Add i18n keys under `$module.*` in both `ar.json` and `en.json`.
-- Add the module to the sidebar config `src/app/(staff)/_nav.ts` with the right roles.
+- Add the module's pages to the launcher, `src/app/(staff)/_nav.ts`, under the right app, with their icon and actions; their names go in `nav.*`.
 - Field-facing writes also get an idempotent endpoint (see `field-mutation` skill).
 - Server components fetch through `repo.ts`; never import `db` in components.

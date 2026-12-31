@@ -25,7 +25,7 @@ const octoberRun = async () =>
 
 async function as(browser: Browser, username: string): Promise<Page> {
   const page = await (await browser.newContext()).newPage();
-  await login(page, username, undefined, /\/dashboard$/);
+  await login(page, username, undefined, /\/home$/);
   return page;
 }
 
@@ -39,7 +39,7 @@ test.describe("payroll review chain (phase 8)", () => {
   }) => {
     const run = await octoberRun();
     test.skip(!run || run.status !== "COMPUTED", "the seeded October run is past review on this DB");
-    await login(page, "ahmed.acc", undefined, /\/dashboard$/);
+    await login(page, "ahmed.acc", undefined, /\/home$/);
     await page.goto("/payroll");
     await page.getByRole("link", { name: "مرتبات 10/2026" }).click();
     await expect(page.getByRole("heading", { name: /محتاجين نظرة/ })).toBeVisible();
@@ -83,7 +83,7 @@ test.describe("payroll review chain (phase 8)", () => {
       !run || !["DISPUTE_WINDOW", "LOCKED", "PAID"].includes(run.status),
       "the October run is not approved yet",
     );
-    await login(page, "ahmed.acc", undefined, /\/dashboard$/);
+    await login(page, "ahmed.acc", undefined, /\/home$/);
     await page.goto(`/payroll/${run!.id}`);
     await page
       .getByRole("link", { name: /م\. شيماء علي/ })

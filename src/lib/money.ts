@@ -82,7 +82,14 @@ export const lineUnitPrice = (l: EstimateLineInput) => {
 
 export function estimateTotals(
   lines: EstimateLineInput[],
-  opts: { supervisionPct: DecimalLike; discount?: DecimalLike; taxPct?: DecimalLike },
+  opts: {
+    supervisionPct: DecimalLike;
+    discount?: DecimalLike;
+    taxPct?: DecimalLike;
+    /** What the client pays for materials himself, and whether the supervision % is also taken on it. */
+    clientMaterials?: DecimalLike;
+    superviseClientMaterials?: boolean;
+  },
 ) {
   let subtotalMaterials = ZERO;
   let subtotalLabor = ZERO;
@@ -102,7 +109,9 @@ export function estimateTotals(
     subtotalLabor = subtotalLabor.plus(total.minus(matShare));
   }
 
-  const supervisionAmount = round2(directCost.times(D(opts.supervisionPct)).div(100));
+  const clientMaterialsTotal = round2(opts.clientMaterials ?? ZERO);
+  const supervised = opts.superviseClientMaterials ? directCost.plus(clientMaterialsTotal) : directCost;
+  const supervisionAmount = round2(supervised.times(D(opts.supervisionPct)).div(100));
   const discount = round2(opts.discount ?? ZERO);
   const taxable = directCost.plus(supervisionAmount).minus(discount);
   const taxAmount = round2(taxable.times(D(opts.taxPct ?? ZERO)).div(100));
@@ -117,8 +126,46 @@ export function estimateTotals(
     discount,
     taxAmount,
     grandTotal,
+    clientMaterialsTotal,
+    /** What the whole finishing costs the client: what he owes the company plus what he buys himself. */
+    finishingCost: finishingCost(grandTotal, clientMaterialsTotal),
   };
 }
+
+export const finishingCost = (grandTotal: DecimalLike, clientMaterialsTotal: DecimalLike) =>
+  round2(D(grandTotal).plus(D(clientMaterialsTotal)));
+
+/** A quantity measured from the rooms: Σ measure × factor + extra, never below zero (3 dp). */
+export const measuredQty = (measured: DecimalLike, factor: DecimalLike, extra: DecimalLike) =>
+  clampQtyAtZero(D(measured).times(D(factor)).plus(D(extra)));
+
+/** What a measure sheet comes to: its rows are added exact and rounded once, never below zero (3 dp). */
+export const measureSheetQty = (rows: DecimalLike[]) => clampQtyAtZero(sum(rows));
+
+/**
+ * Splits a paper's net total over its lines in proportion to their printed amounts (2 dp each, Σ = net): what the
+ * discount of an invoice does to every line. All amounts zero: equal shares.
+ */
+export function splitByAmounts(net: DecimalLike, amounts: DecimalLike[]): Decimal[] {
+  if (amounts.length === 0) return [];
+  const total = sum(amounts);
+  const parts = amounts.map((a) => (total.isZero() ? D(net).div(amounts.length) : D(net).times(D(a)).div(total)));
+  const out = parts.map((p) => p.toDecimalPlaces(2, Decimal.ROUND_DOWN));
+  // the piastres left over go one by one to the lines that lost the most, so no share is ever negative
+  let left = round2(net).minus(sum(out)).times(100).toNumber();
+  const order = parts
+    .map((p, i) => ({ i, lost: p.minus(out[i]!) }))
+    .sort((a, b) => b.lost.cmp(a.lost) || a.i - b.i)
+    .map((x) => x.i);
+  for (let k = 0; left > 0; k = (k + 1) % order.length, left--) out[order[k]!] = out[order[k]!]!.plus("0.01");
+  return out;
+}
+
+/** What a paper of the client's comes to once its payments are in: open amount, and what was paid above it. */
+export const purchaseBalance = (net: DecimalLike, paid: DecimalLike) => {
+  const diff = round2(D(net).minus(D(paid)));
+  return { open: diff.isNegative() ? ZERO : diff, over: diff.isNegative() ? diff.negated() : ZERO };
+};
 
 /** One BOM row of an estimate line: total quantity (3 dp, display) and cost (2 dp). */
 export const componentLine = (
@@ -380,11 +427,15 @@ export const nextStockValue = (value: DecimalLike, delta: DecimalLike, onHandAft
 /** a − b on money (2 dp). */
 export const moneyDiff = (a: DecimalLike, b: DecimalLike) => round2(D(a).minus(D(b)));
 
+/** What stays with the company of a contractor's work until he hands it over (خصم لحين التسليم). */
+export const heldBack = (value: DecimalLike, pct: DecimalLike) => round2(D(value).times(D(pct)).div(100));
+
 /** x < pct % of `of` (low on-hand: under 10 % of the revised plan). */
 export const belowPercentOf = (x: DecimalLike, of: DecimalLike, pct: DecimalLike) =>
   D(x).lt(D(of).times(D(pct)).div(100));
 
 /** max(0, x) on quantities (3 dp): a plan row never goes below zero when a change order removes work. */
+export const clampMoneyAtZero = (x: DecimalLike) => (D(x).isNegative() ? ZERO : round2(x));
 export const clampQtyAtZero = (x: DecimalLike) => (D(x).isNegative() ? ZERO : round3(x));
 
 // ───────────── client finance and custody (phase 7) ─────────────
@@ -526,6 +577,8 @@ export const zSignedMoney = decimalString(2, { intDigits: 12, signed: true });
 export const zRate = decimalString(4, { intDigits: 10 });
 /** Non-negative quantity, Decimal(14,3). */
 export const zQty = decimalString(3, { intDigits: 11 });
+/** A quantity added or taken away, Decimal(14,3). */
+export const zSignedQty = decimalString(3, { intDigits: 11, signed: true });
 /** Quantity > 0 (lines), Decimal(14,3). */
 export const zQtyPositive = zQty.superRefine((v, ctx) => {
   if (/^[0-9]+([.][0-9]+)?$/.test(v) && new Decimal(v).lte(0))

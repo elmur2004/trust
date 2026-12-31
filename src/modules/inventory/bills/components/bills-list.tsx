@@ -1,5 +1,5 @@
 "use client";
-/** /finance/bills: the bills, and the receipts still waiting for one. */
+/** /finance/bills: the bills and credit notes, the receipts waiting for a bill and the returns waiting for a note. */
 import { FileText, Plus } from "lucide-react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
@@ -11,6 +11,7 @@ import { RowLink, Table, TBody, Td, Th, THead, Tr } from "@/components/trust/tab
 import { FilterBar, ListEmpty, Pager, SelectFilter } from "@/components/trust/url-filters";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/skeleton";
+import { D } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import type { BillRow, ReceiptRow } from "../repo";
 import { VoidBillButton } from "./void-bill";
@@ -34,7 +35,7 @@ export const monthName = (m: string) =>
     new Date(`${m}-01T00:00:00Z`),
   );
 
-export type BillsTab = "bills" | "receipts";
+export type BillsTab = "bills" | "receipts" | "returns";
 
 export function BillsScreen({
   tab,
@@ -49,8 +50,8 @@ export function BillsScreen({
   tab: BillsTab;
   bills: { rows: BillRow[]; total: number; pageSize: number } | null;
   receipts: { rows: ReceiptRow[]; total: number; pageSize: number } | null;
-  /** How many receipts (under the same filters) have no bill. */
-  waiting: number;
+  /** How many receipts have no bill and how many returns no credit note, under the same filters. */
+  waiting: { receipts: number; returns: number };
   page: number;
   choices: FilterChoices;
   /** The filters as a query string, kept when changing tab. */
@@ -63,25 +64,26 @@ export function BillsScreen({
   const tabs = [
     { id: "bills", label: t("tabBills"), href: `/finance/bills${query ? `?${query}` : ""}` },
     { id: "receipts", label: t("tabReceipts"), href: `/finance/bills?tab=receipts${query ? `&${query}` : ""}` },
-  ];
+    { id: "returns", label: t("tabReturns"), href: `/finance/bills?tab=returns${query ? `&${query}` : ""}` },
+  ] as const;
   return (
     <>
-      <nav aria-label={t("tabsLabel")} className="mb-4 flex gap-1 border-b border-ink-200">
+      <nav aria-label={t("tabsLabel")} className="mb-4 flex gap-1 overflow-x-auto border-b border-ink-200">
         {tabs.map((x) => (
           <Link
             key={x.id}
             href={x.href}
             aria-current={x.id === tab ? "page" : undefined}
             className={cn(
-              "-mb-px inline-flex h-11 items-center gap-2 border-b-2 px-3 text-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gold-500",
+              "-mb-px inline-flex h-11 shrink-0 items-center gap-2 border-b-2 px-3 text-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gold-500",
               x.id === tab
                 ? "border-ink-950 font-medium text-ink-900"
                 : "border-transparent text-ink-500 hover:text-ink-900",
             )}
           >
             {x.label}
-            {x.id === "receipts" ? (
-              <span className="rounded-full bg-ink-100 px-2 text-xs text-ink-700 tabular">{waiting}</span>
+            {x.id !== "bills" ? (
+              <span className="rounded-full bg-ink-100 px-2 text-xs text-ink-700 tabular">{waiting[x.id]}</span>
             ) : null}
           </Link>
         ))}
@@ -110,14 +112,14 @@ export function BillsScreen({
         {list.rows.length === 0 ? (
           <ListEmpty ignore={["tab"]}>
             <EmptyState
-              title={tab === "bills" ? t("empty") : t("emptyReceipts")}
+              title={tab === "bills" ? t("empty") : tab === "receipts" ? t("emptyReceipts") : t("emptyReturns")}
               body={tab === "bills" ? t("emptyBody") : undefined}
             />
           </ListEmpty>
         ) : tab === "bills" ? (
           <BillsTable rows={bills!.rows} canManage={canManage} />
         ) : (
-          <ReceiptsTable rows={receipts!.rows} canManage={canManage} />
+          <ReceiptsTable rows={receipts!.rows} credit={tab === "returns"} canManage={canManage} />
         )}
         <Pager
           total={list.total}
@@ -132,6 +134,7 @@ export function BillsScreen({
 
 function BillsTable({ rows, canManage }: { rows: BillRow[]; canManage: boolean }) {
   const t = useTranslations("supplierBills");
+  const tc = useTranslations("common");
   return (
     <Table stack caption={t("tabBills")}>
       <THead>
@@ -144,7 +147,7 @@ function BillsTable({ rows, canManage }: { rows: BillRow[]; canManage: boolean }
           <Th>{t("sites")}</Th>
           <Th>{t("scan")}</Th>
           <Th>
-            <span className="sr-only">{t("void")}</span>
+            <span className="sr-only">{tc("actions")}</span>
           </Th>
         </tr>
       </THead>
@@ -155,6 +158,11 @@ function BillsTable({ rows, canManage }: { rows: BillRow[]; canManage: boolean }
             <Tr key={b.id}>
               <Td lead>
                 <RowLink href={`/finance/bills/${b.id}`}>{b.supplier.name}</RowLink>
+                {b.credit ? (
+                  <StatusChip tone="info" className="ms-2">
+                    {t("creditNote.one")}
+                  </StatusChip>
+                ) : null}
                 {b.voided ? (
                   <StatusChip tone="neutral" className="ms-2">
                     {t("voided")}
@@ -166,7 +174,10 @@ function BillsTable({ rows, canManage }: { rows: BillRow[]; canManage: boolean }
               </Td>
               <Td label={t("number")}>{b.number ? <bdi>{b.number}</bdi> : "—"}</Td>
               <Td numeric label={t("total")}>
-                <MoneyText value={b.total} className={b.voided ? "line-through opacity-60" : ""} />
+                <MoneyText
+                  value={b.credit ? D(b.total).neg() : b.total}
+                  className={b.voided ? "line-through opacity-60" : ""}
+                />
               </Td>
               <Td numeric label={t("distributed")}>
                 <MoneyText value={b.distributed} />
@@ -192,7 +203,7 @@ function BillsTable({ rows, canManage }: { rows: BillRow[]; canManage: boolean }
                   "—"
                 )}
               </Td>
-              <Td>{canManage && !b.voided ? <VoidBillButton billId={b.id} name={name} /> : null}</Td>
+              <Td>{canManage && !b.voided ? <VoidBillButton billId={b.id} credit={b.credit} name={name} /> : null}</Td>
             </Tr>
           );
         })}
@@ -201,20 +212,21 @@ function BillsTable({ rows, canManage }: { rows: BillRow[]; canManage: boolean }
   );
 }
 
-function ReceiptsTable({ rows, canManage }: { rows: ReceiptRow[]; canManage: boolean }) {
+function ReceiptsTable({ rows, credit, canManage }: { rows: ReceiptRow[]; credit: boolean; canManage: boolean }) {
   const t = useTranslations("supplierBills");
+  const w = useTranslations(credit ? "supplierBills.creditNote" : "supplierBills.bill");
   return (
-    <Table stack caption={t("tabReceipts")}>
+    <Table stack caption={credit ? t("tabReturns") : t("tabReceipts")}>
       <THead>
         <tr>
           <Th>{t("material")}</Th>
           <Th>{t("supplier")}</Th>
           <Th numeric>{t("qty")}</Th>
           <Th>{t("site")}</Th>
-          <Th>{t("receivedOn")}</Th>
-          <Th numeric>{t("postedCost")}</Th>
+          <Th>{w("receivedOn")}</Th>
+          <Th numeric>{w("postedCost")}</Th>
           <Th>
-            <span className="sr-only">{t("billIt")}</span>
+            <span className="sr-only">{w("billIt")}</span>
           </Th>
         </tr>
       </THead>
@@ -233,21 +245,21 @@ function ReceiptsTable({ rows, canManage }: { rows: ReceiptRow[]; canManage: boo
                 {r.site.name}
               </Link>
             </Td>
-            <Td label={t("receivedOn")}>
+            <Td label={w("receivedOn")}>
               <DateText value={r.date} />
             </Td>
-            <Td numeric label={t("postedCost")}>
+            <Td numeric label={w("postedCost")}>
               <MoneyText value={r.cost} />
             </Td>
             <Td>
               {canManage ? (
                 <Button asChild size="sm" variant="secondary">
                   <Link
-                    href={`/finance/bills/new?supplier=${r.supplier.id}&receipt=${r.id}`}
-                    aria-label={`${t("billIt")}: ${r.material}`}
+                    href={`/finance/bills/new?supplier=${r.supplier.id}&receipt=${r.id}${credit ? "&credit=1" : ""}`}
+                    aria-label={`${w("billIt")}: ${r.material}`}
                   >
                     <Plus aria-hidden />
-                    {t("billIt")}
+                    {w("billIt")}
                   </Link>
                 </Button>
               ) : null}

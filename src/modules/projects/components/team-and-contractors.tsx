@@ -19,7 +19,7 @@ import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Card } from "@/components/ui/skeleton";
 import { useActionRunner } from "@/lib/actions/use-action";
 import { normalizeNumberInput } from "@/lib/digits";
-import { formatRate } from "@/lib/money";
+import { D, formatRate } from "@/lib/money";
 import { todayCairo } from "@/lib/time";
 import {
   addMemberAction,
@@ -188,6 +188,7 @@ type Assignments = {
   basis: string;
   agreedRate: string | null;
   agreedTotal: string | null;
+  retentionPct: string | null;
   startedAt: string | null;
   endedAt: string | null;
   note: string | null;
@@ -278,6 +279,9 @@ export function ContractorsTab({
                     ) : (
                       "—"
                     )}
+                    {D(a.retentionPct ?? "0").gt(0) ? (
+                      <span className="block text-xs text-ink-500">{t("retentionOf", { pct: a.retentionPct! })}</span>
+                    ) : null}
                   </Td>
                   <Td className="tabular" label={t("startedAt")}>
                     <DateText value={a.startedAt} />
@@ -448,6 +452,7 @@ function AssignDialog({
     basis: "PER_UNIT",
     agreedRate: "",
     agreedTotal: "",
+    retentionPct: "",
     startedAt: "",
     note: "",
   });
@@ -469,6 +474,7 @@ function AssignDialog({
                   basis: f.basis as "PER_UNIT",
                   agreedRate: f.basis === "LUMPSUM" ? null : f.agreedRate,
                   agreedTotal: f.basis === "LUMPSUM" ? f.agreedTotal : null,
+                  retentionPct: f.basis === "PER_UNIT" ? f.retentionPct : "",
                   startedAt: f.startedAt || null,
                   note: f.note || null,
                 }),
@@ -498,7 +504,7 @@ function AssignDialog({
               ))}
             </NativeSelect>
           </Field>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="phone-pair gap-3 sm:grid-cols-2">
             <Field id="as-trade" label={t("trade")}>
               <Input
                 id="as-trade"
@@ -541,6 +547,18 @@ function AssignDialog({
               />
             </Field>
           )}
+          {/* only work paid by the unit has an account here for it to come off */}
+          {f.basis === "PER_UNIT" ? (
+            <Field id="as-retention" label={t("retention")} hint={t("retentionHint")}>
+              <Input
+                id="as-retention"
+                dir="ltr"
+                inputMode="decimal"
+                value={f.retentionPct}
+                onChange={(e) => setF({ ...f, retentionPct: normalizeNumberInput(e.target.value) })}
+              />
+            </Field>
+          ) : null}
           <Field id="as-start" label={t("startedAt")}>
             <DateInput id="as-start" value={f.startedAt} onValueChange={(v) => setF({ ...f, startedAt: v })} />
           </Field>
@@ -634,7 +652,7 @@ function PayDialog({
               ))}
             </NativeSelect>
           </Field>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="phone-pair gap-3 sm:grid-cols-2">
             <Field id="py-amount" label={t("amount")}>
               <Input
                 id="py-amount"

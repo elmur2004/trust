@@ -101,7 +101,7 @@ export function RangeField({ id, label, hint, disabled, value, onChange }: Commo
   const t = useTranslations("settings.range");
   return (
     <Group label={label} hint={hint}>
-      <div className="grid grid-cols-2 gap-2">
+      <div className="phone-pair gap-2 sm:grid-cols-2">
         {(["min", "max"] as const).map((k) => (
           <Field key={k} id={`${id}-${k}`} label={t(k)}>
             <Input
@@ -123,7 +123,7 @@ export function WindowField({ id, label, hint, disabled, value, onChange }: Comm
   const t = useTranslations("settings.window");
   return (
     <Group label={label} hint={hint}>
-      <div className="grid grid-cols-2 gap-2">
+      <div className="phone-pair gap-2 sm:grid-cols-2">
         {(["from", "to"] as const).map((k) => (
           <Field key={k} id={`${id}-${k}`} label={t(k)}>
             <TimeInput

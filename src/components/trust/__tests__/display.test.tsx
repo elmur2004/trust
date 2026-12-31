@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import ar from "@/i18n/messages/ar.json";
 import en from "@/i18n/messages/en.json";
 import { dmy } from "@/lib/time";
+import { FileInput } from "@/components/ui/file-input";
 import { Field, Input } from "@/components/ui/input";
 import { DateText } from "../date-text";
 import { MoneyText } from "../money-text";
@@ -35,6 +36,31 @@ const html = (node: React.ReactNode, locale: "ar" | "en" = "ar") =>
 const text = (node: React.ReactNode, locale: "ar" | "en" = "ar") => html(node, locale).replace(/<[^>]+>/g, "");
 
 describe("form fields", () => {
+  it("asks for a file in the app's words, and reads the picked one's name with the field", () => {
+    const field = (file: File | null, locale?: "ar" | "en") =>
+      html(
+        <Field id="book" label="الملف" hint="إكسيل">
+          <FileInput id="book" accept=".xlsx" file={file} onFile={() => {}} />
+        </Field>,
+        locale,
+      );
+    const said = (page: string) => {
+      const ids = /<input[^>]*aria-describedby="([^"]*)"/.exec(page)![1]!.split(" ");
+      return ids.map((id) =>
+        page
+          .split(`id="${id}"`)[1]!
+          .replace(/^[^>]*>/, "")
+          .split(/<input|<\/p>/)[0]!
+          .replace(/<[^>]+>/g, ""),
+      );
+    };
+    expect(field(null)).toMatch(/<input[^>]*type="file"/);
+    expect(said(field(null))).toEqual(["إكسيل", "اختار ملف أو اسحبه هنا"]);
+    expect(said(field(null, "en"))[1]).toBe("Choose a file or drop it here");
+    const picked = field(new File(["x"], "حصر شقة.xlsx"));
+    expect(said(picked)).toEqual(["إكسيل", "حصر شقة.xlsx"]);
+    expect(picked).toContain('aria-label="شيل حصر شقة.xlsx"');
+  });
   it("reads the hint, or the error instead of it, with the control", () => {
     const field = (error?: string) => (
       <Field id="due" label="الاستحقاق" hint="بعد أسبوع" error={error}>

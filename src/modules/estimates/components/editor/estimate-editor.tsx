@@ -7,6 +7,7 @@ import {
   Copy,
   CopyPlus,
   FileDown,
+  FileSpreadsheet,
   FolderPlus,
   History,
   MoreHorizontal,
@@ -23,16 +24,19 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { toast } from "sonner";
+import { useConfirm } from "@/components/trust/confirm";
 import { FileUpload, type Attachment } from "@/components/trust/file-upload";
 import { InlineError } from "@/components/trust/inline-error";
 import { MoneyText } from "@/components/trust/money-text";
 import { SumList, SumRow } from "@/components/trust/sum-list";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
@@ -52,6 +56,7 @@ import {
   overrideLineAction,
   recordDecisionAction,
   refreshPricesAction,
+  removeZeroLinesAction,
   returnToDraftAction,
   saveTemplateAction,
   sendVersionAction,
@@ -62,10 +67,12 @@ import {
 import type { DriftRow } from "../../service";
 import type { EditorDto, EditorLine } from "../../repo";
 import { EstimateStatusChip } from "../status";
+import { VersionTabs } from "../version-tabs";
 import { Ctx, useEditor, type EditorCtx } from "./context";
 import { saveThenFreeze, type Unsaved } from "./unsaved";
 import { ClientDialog, DecisionCard, DetailsDialog } from "./dialogs-details";
 import { LineGrid } from "./line-grid";
+import { CoverPicture, PicturesDialog } from "./photos";
 
 type Dlg =
   | { kind: "override"; line: EditorLine }
@@ -79,6 +86,7 @@ type Dlg =
   | { kind: "sections" }
   | { kind: "details" }
   | { kind: "client" }
+  | { kind: "pictures"; sectionId: string | null }
   | null;
 
 interface Perms {
@@ -171,6 +179,12 @@ export function EstimateEditor({
   return (
     <Ctx.Provider value={ctx}>
       <HeaderBar perms={perms} project={project} defaultPdf={defaultPdf} onDialog={setDlg} />
+      <VersionTabs
+        estimateId={dto.estimate.id}
+        versionNo={dto.version.versionNo}
+        versions={dto.versions.length}
+        isTemplate={dto.estimate.kind === "TEMPLATE"}
+      />
       {dto.version.expired ? (
         <p role="status" className="mb-4 rounded-panel bg-warning-50 px-4 py-3 text-sm text-warning-700">
           {t("editor.expired")}
@@ -178,12 +192,13 @@ export function EstimateEditor({
       ) : null}
       <DecisionCard />
       {dto.version.status === "DRAFT" && drift.length > 0 ? <DriftBanner drift={drift} /> : null}
+      {editable && dto.estimate.kind === "ESTIMATE" ? <ZeroBanner /> : null}
       {/* an editable costing grid is ten columns wide: it keeps the full width until the screen can hold both */}
       <div
         className={cn(
           "grid gap-6",
           editable && dto.internal
-            ? "min-[100rem]:grid-cols-[minmax(0,1fr)_18rem]"
+            ? "min-[85rem]:grid-cols-[minmax(0,1fr)_18rem]"
             : "xl:grid-cols-[minmax(0,1fr)_18rem]",
         )}
       >
@@ -191,6 +206,7 @@ export function EstimateEditor({
           <LineGrid
             onOverride={(line) => setDlg({ kind: "override", line })}
             onCustomLine={(sectionId) => setDlg({ kind: "custom", sectionId })}
+            onPictures={(sectionId) => setDlg({ kind: "pictures", sectionId })}
           />
           {editable ? <AddSectionBar onFromCategories={() => setDlg({ kind: "sections" })} /> : null}
         </div>
@@ -212,6 +228,7 @@ export function EstimateEditor({
           <DetailsDialog regions={regions} canCreateClient={perms.createClient} onDone={close} />
         ) : null}
         {dlg?.kind === "client" ? <ClientDialog canCreateClient={perms.createClient} onDone={close} /> : null}
+        {dlg?.kind === "pictures" ? <PicturesDialog sectionId={dlg.sectionId} onDone={close} /> : null}
       </Dialog>
     </Ctx.Provider>
   );
@@ -238,45 +255,48 @@ export function HeaderBar({
   const isTemplate = dto.estimate.kind === "TEMPLATE";
   return (
     <header className="mb-6 flex flex-wrap items-start justify-between gap-4" data-version-id={v.id}>
-      <div className="min-w-0">
-        <p className="text-sm text-ink-500">
-          <Link href={isTemplate ? "/estimates/templates" : "/estimates"} className="tap-area hover:underline">
-            {isTemplate ? t("templates.title") : t("list.title")}
-          </Link>
-          {dto.estimate.number ? (
-            <>
-              {" / "}
-              <bdi dir="ltr">{dto.estimate.number}</bdi>
-            </>
-          ) : null}
-        </p>
-        <h1 className="mt-1 font-display text-2xl text-ink-900">{dto.estimate.title}</h1>
-        <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-ink-500">
-          <EstimateStatusChip status={v.status} />
-          {dto.estimate.client ? <span>{dto.estimate.client.name}</span> : null}
-          <span>· {v.region.nameAr}</span>
-          <span className="tabular">· {t("editor.pricesAsOf", { date: dmy(v.priceListAsOf) })}</span>
-          {v.validUntil ? (
-            <span className="tabular">· {t("editor.validUntil", { date: dmy(v.validUntil) })}</span>
+      <div className="flex min-w-0 flex-wrap items-start gap-4">
+        <CoverPicture onOpen={() => onDialog({ kind: "pictures", sectionId: null })} />
+        <div className="min-w-0 flex-1 basis-48">
+          <p className="text-sm text-ink-500">
+            <Link href={isTemplate ? "/estimates/templates" : "/estimates"} className="tap-area hover:underline">
+              {isTemplate ? t("templates.title") : t("list.title")}
+            </Link>
+            {dto.estimate.number ? (
+              <>
+                {" / "}
+                <bdi dir="ltr">{dto.estimate.number}</bdi>
+              </>
+            ) : null}
+          </p>
+          <h1 className="mt-1 font-display text-2xl text-ink-900">{dto.estimate.title}</h1>
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-ink-500">
+            <EstimateStatusChip status={v.status} />
+            {dto.estimate.client ? <span>{dto.estimate.client.name}</span> : null}
+            <span>· {v.region.nameAr}</span>
+            <span className="tabular">· {t("editor.pricesAsOf", { date: dmy(v.priceListAsOf) })}</span>
+            {v.validUntil ? (
+              <span className="tabular">· {t("editor.validUntil", { date: dmy(v.validUntil) })}</span>
+            ) : null}
+          </div>
+          {dto.versions.length > 1 ? (
+            <nav aria-label={t("editor.versions")} className="mt-2 flex flex-wrap gap-1">
+              {dto.versions.map((x) => (
+                <Link
+                  key={x.id}
+                  href={`/estimates/${dto.estimate.id}/v/${x.versionNo}`}
+                  aria-current={x.id === v.id ? "page" : undefined}
+                  className={cn(
+                    "rounded-full px-3 py-1 text-xs tabular",
+                    x.id === v.id ? "bg-ink-950 text-cream" : "bg-ink-100 text-ink-700 hover:bg-ink-200",
+                  )}
+                >
+                  v{x.versionNo}
+                </Link>
+              ))}
+            </nav>
           ) : null}
         </div>
-        {dto.versions.length > 1 ? (
-          <nav aria-label={t("editor.versions")} className="mt-2 flex flex-wrap gap-1">
-            {dto.versions.map((x) => (
-              <Link
-                key={x.id}
-                href={`/estimates/${dto.estimate.id}/v/${x.versionNo}`}
-                aria-current={x.id === v.id ? "page" : undefined}
-                className={cn(
-                  "rounded-full px-3 py-1 text-xs tabular",
-                  x.id === v.id ? "bg-ink-950 text-cream" : "bg-ink-100 text-ink-700 hover:bg-ink-200",
-                )}
-              >
-                v{x.versionNo}
-              </Link>
-            ))}
-          </nav>
-        ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {!isTemplate ? <PdfMenu defaultVariant={defaultPdf} /> : null}
@@ -379,6 +399,7 @@ export function HeaderBar({
 /** The company's default layout in one tap; the other layouts behind the arrow. */
 function PdfMenu({ defaultVariant }: { defaultVariant: string }) {
   const t = useTranslations("estimates.pdf");
+  const tx = useTranslations("estimates.excel");
   const { dto } = useEditor();
   const [busy, setBusy] = useState(false);
   const variants = dto.internal
@@ -431,6 +452,15 @@ function PdfMenu({ defaultVariant }: { defaultVariant: string }) {
               {v === first ? <span className="ms-auto text-xs text-ink-500">{t("default")}</span> : null}
             </DropdownMenuItem>
           ))}
+          <DropdownMenuSeparator />
+          {(dto.internal ? (["client", "internal"] as const) : (["client"] as const)).map((layout) => (
+            <DropdownMenuItem key={layout} asChild>
+              <a href={`/api/estimates/${dto.version.id}/xlsx?layout=${layout}`} download>
+                <FileSpreadsheet aria-hidden />
+                {tx(layout)}
+              </a>
+            </DropdownMenuItem>
+          ))}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
@@ -455,7 +485,7 @@ function DriftBanner({ drift }: { drift: DriftRow[] }) {
           onClick={() =>
             mutate(
               () => refreshPricesAction({ versionId: dto.version.id }),
-              () => toast.success(t("refreshed")),
+              ({ newPrices: n }) => toast.success([t("refreshed"), n ? t("newPrices", { n }) : ""].join(" ").trim()),
             )
           }
         >
@@ -463,6 +493,50 @@ function DriftBanner({ drift }: { drift: DriftRow[] }) {
           {t("refresh")}
         </Button>
       ) : null}
+    </div>
+  );
+}
+
+/** Lines of the template this apartment has none of: an estimate can't be submitted with them. */
+function ZeroBanner() {
+  const t = useTranslations("estimates.grid");
+  const { dto, mutate, pending } = useEditor();
+  const [ask, confirmDialog] = useConfirm();
+  const n = dto.sections.flatMap((s) => s.lines).filter((l) => D(l.qty).isZero()).length;
+  if (!n) return null;
+  return (
+    <div
+      role="status"
+      data-testid="zero-lines"
+      className="mb-4 flex flex-wrap items-center gap-3 rounded-panel bg-warning-50 px-4 py-3 text-sm text-warning-700"
+    >
+      <AlertTriangle className="size-4 shrink-0" aria-hidden />
+      <p className="min-w-0 flex-1 basis-60">
+        <span className="font-medium">{t("zeroTitle", { n })}.</span> {t("zeroBody")}
+      </p>
+      <Button
+        size="sm"
+        variant="secondary"
+        loading={pending}
+        onClick={async () => {
+          if (
+            !(await ask({
+              title: t("zeroConfirm", { n }),
+              body: t("zeroConfirmBody"),
+              action: t("zeroConfirmAction"),
+              danger: true,
+            }))
+          )
+            return;
+          mutate(
+            () => removeZeroLinesAction({ versionId: dto.version.id }),
+            (r) => toast.success(t("zeroRemoved", { n: r.removed })),
+          );
+        }}
+      >
+        {t("zeroRemove")}
+      </Button>
+      {confirmDialog}
     </div>
   );
 }
@@ -489,7 +563,7 @@ function AddSectionBar({ onFromCategories }: { onFromCategories: () => void }) {
           name="title"
           aria-label={t("newSection")}
           placeholder={`+ ${t("newSection")}`}
-          className="h-10 min-w-48 flex-1"
+          className="h-10 min-w-[min(100%,12rem)] flex-1"
         />
         <Button type="submit" variant="secondary">
           <FolderPlus aria-hidden />
@@ -512,8 +586,8 @@ function RunningTotal({ wide }: { wide: boolean }) {
   return (
     <div
       className={cn(
-        "sticky bottom-3 z-20 mt-4 flex items-center justify-between gap-3 rounded-panel bg-ink-950 px-4 py-2.5 text-cream shadow-raised",
-        wide ? "min-[100rem]:hidden" : "xl:hidden",
+        "sticky bottom-3 z-20 mt-4 flex flex-wrap items-center justify-between gap-x-3 rounded-panel bg-ink-950 px-4 py-2.5 text-cream shadow-raised",
+        wide ? "min-[85rem]:hidden" : "xl:hidden",
       )}
     >
       <p className="min-w-0">
@@ -536,7 +610,7 @@ function RunningTotal({ wide }: { wide: boolean }) {
 
 function TotalsPanel({ onDialog }: { onDialog: (d: Dlg) => void }) {
   const t = useTranslations("estimates.totals");
-  const { dto, mutate, editable, internal, unsaved } = useEditor();
+  const { dto, mutate, editable, internal, unsaved, pending } = useEditor();
   const v = dto.version;
   const [pct, setPct] = useState(v.supervisionPct);
   const [seen, setSeen] = useState(v.supervisionPct);
@@ -635,6 +709,43 @@ function TotalsPanel({ onDialog }: { onDialog: (d: Dlg) => void }) {
             <MoneyText value={v.grandTotal} tone="inherit" />
           </p>
         </div>
+        {D(v.clientMaterialsTotal).gt(0) ? (
+          <div className="space-y-3 p-5" data-testid="client-materials">
+            <SumList>
+              <SumRow label={t("clientMaterials")}>
+                <MoneyText value={v.clientMaterialsTotal} />
+              </SumRow>
+              <SumRow
+                strong
+                label={
+                  <>
+                    {t("finishingCost")}
+                    <span className="block text-xs font-normal text-ink-500">{t("finishingHint")}</span>
+                  </>
+                }
+              >
+                <MoneyText value={v.finishingCost} />
+              </SumRow>
+            </SumList>
+            <label className="flex min-h-9 items-center gap-2 text-sm text-ink-700 pointer-coarse:min-h-11">
+              <Checkbox
+                checked={v.superviseClientMaterials}
+                disabled={!editable || pending}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  mutate(() =>
+                    updateHeaderAction({
+                      versionId: v.id,
+                      expectedRevision: v.editRevision,
+                      superviseClientMaterials: on,
+                    }),
+                  );
+                }}
+              />
+              {t("supervise")}
+            </label>
+          </div>
+        ) : null}
       </Card>
       {internal && dto.margin ? (
         <Card className="bg-surface-2">
@@ -1137,11 +1248,13 @@ function TemplateDialog({ onDone }: { onDone: () => void }) {
         className="mt-6 space-y-4"
         onSubmit={(e) => {
           e.preventDefault();
+          const f = new FormData(e.currentTarget);
           mutate(
             () =>
               saveTemplateAction({
                 versionId: dto.version.id,
-                title: String(new FormData(e.currentTarget).get("title") ?? ""),
+                title: String(f.get("title") ?? ""),
+                keepRooms: f.has("keepRooms"),
               }),
             () => {
               toast.success(t("saved"));
@@ -1154,6 +1267,17 @@ function TemplateDialog({ onDone }: { onDone: () => void }) {
         <Field id="t-title" label={t("name")}>
           <Input id="t-title" name="title" required minLength={2} defaultValue={dto.estimate.title} autoFocus />
         </Field>
+        {dto.version.hasRooms || dto.version.hasSheets ? (
+          <div>
+            <label className="flex items-center gap-2 text-sm text-ink-900 pointer-coarse:min-h-11">
+              <Checkbox name="keepRooms" aria-describedby="t-rooms" />
+              {t("keepRooms")}
+            </label>
+            <p id="t-rooms" className="mt-1 text-xs leading-5 text-ink-500">
+              {t("keepRoomsHint")}
+            </p>
+          </div>
+        ) : null}
         <InlineError error={error} />
         <div className="flex justify-end">
           <Button type="submit" loading={pending}>

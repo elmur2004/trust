@@ -664,7 +664,7 @@ function History({
                       href={`/finance/bills/${m.bill.id}`}
                       className="block text-xs text-ink-700 underline underline-offset-4"
                     >
-                      {t("onBill", { number: m.bill.number ?? "—" })} — {t("finalCost")}:{" "}
+                      {t(m.bill.credit ? "onCredit" : "onBill", { number: m.bill.number ?? "—" })} — {t("finalCost")}:{" "}
                       <MoneyText value={m.bill.cost} />
                     </Link>
                   ) : null}
@@ -719,13 +719,15 @@ function ReverseDialog({ projectId, row, onClose }: { projectId: string; row: Mo
       <Dialog open onOpenChange={(v) => !v && onClose()}>
         <DialogContent closeLabel={tc("close")}>
           <DialogTitle>{`${t("reverseTitle")}: ${row.material}`}</DialogTitle>
-          <DialogDescription>{t("billedNoReverse", { number: row.bill.number ?? "—" })}</DialogDescription>
+          <DialogDescription>
+            {t(row.bill.credit ? "creditedNoReverse" : "billedNoReverse", { number: row.bill.number ?? "—" })}
+          </DialogDescription>
           <div className="mt-4 flex justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>
               {tc("cancel")}
             </Button>
             <Button asChild>
-              <Link href={`/finance/bills/${row.bill.id}`}>{t("openBill")}</Link>
+              <Link href={`/finance/bills/${row.bill.id}`}>{t(row.bill.credit ? "openCredit" : "openBill")}</Link>
             </Button>
           </div>
         </DialogContent>

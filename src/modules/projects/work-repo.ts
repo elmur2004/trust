@@ -4,7 +4,7 @@ import { assertCan, can, type Ctx } from "@/lib/auth/permissions";
 import { db } from "@/lib/db";
 import { NotFound } from "@/lib/errors";
 import { normalizeArabic } from "@/lib/arabic";
-import { lineTotal, moneyDiff, sum } from "@/lib/money";
+import { heldBack, lineTotal, moneyDiff, sum, ZERO } from "@/lib/money";
 import { dateOnly } from "@/lib/time";
 import { changeOrderPlanDelta } from "./change-orders";
 import { assertProjectAccess } from "./repo";
@@ -156,6 +156,7 @@ export async function projectContractors(ctx: Ctx, projectId: string) {
         basis: true,
         agreedRate: true,
         agreedTotal: true,
+        retentionPct: true,
         startedAt: true,
         endedAt: true,
         note: true,
@@ -194,6 +195,7 @@ export async function projectContractors(ctx: Ctx, projectId: string) {
       basis: a.basis,
       agreedRate: money ? (a.agreedRate?.toFixed(4) ?? null) : null,
       agreedTotal: money ? (a.agreedTotal?.toFixed(2) ?? null) : null,
+      retentionPct: money ? a.retentionPct.toString() : null,
       startedAt: a.startedAt ? dateOnly(a.startedAt) : null,
       endedAt: a.endedAt ? dateOnly(a.endedAt) : null,
       note: a.note,
@@ -248,11 +250,19 @@ async function workLogs(projectId: string) {
 /**
  * What each contractor did on the site, next to what was paid. A value (quantity × rate) is shown only when it cannot
  * be wrong: every assignment of that contractor here is per unit at one same rate, and every logged line has the same
- * unit. Otherwise quantities only. Nothing is ever paid from this.
+ * unit. Otherwise quantities only. What is held back until hand-over comes off what is due the same way: known only when
+ * all their assignments here agreed on one percent, and released when the last of them ends (a log names no assignment).
+ * Nothing is ever paid from this.
  */
 function contractorWork(
   logs: Awaited<ReturnType<typeof workLogs>>,
-  assignments: { basis: string; agreedRate: { toFixed(n: number): string } | null; contractor: { id: string } }[],
+  assignments: {
+    basis: string;
+    agreedRate: { toFixed(n: number): string } | null;
+    retentionPct: { toString(): string };
+    endedAt: Date | null;
+    contractor: { id: string };
+  }[],
   paidBy: Map<string, string[]>,
   money: boolean,
 ) {
@@ -281,6 +291,9 @@ function contractorWork(
       });
       const value = rate ? sum(totals.map((x) => x.value!)) : null;
       const paid = money ? sum(paidBy.get(contractor.id) ?? []) : null;
+      const pcts = new Set(mine.map((a) => a.retentionPct.toString()));
+      const heldPct = value && pcts.size === 1 && !pcts.has("0") ? [...pcts][0]! : null;
+      const held = value && heldPct ? heldBack(value, mine.some((a) => !a.endedAt) ? heldPct : "0") : null;
       return {
         contractor,
         rate,
@@ -296,8 +309,10 @@ function contractorWork(
         })),
         lines: totals,
         value: value?.toFixed(2) ?? null,
+        heldPct,
+        held: held?.toFixed(2) ?? null,
         paid: paid?.toFixed(2) ?? null,
-        difference: value && paid ? moneyDiff(value, paid).toFixed(2) : null,
+        difference: value && paid ? moneyDiff(moneyDiff(value, held ?? ZERO), paid).toFixed(2) : null,
       };
     })
     .sort((a, b) => a.contractor.name.localeCompare(b.contractor.name, "ar"));

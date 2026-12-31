@@ -4,7 +4,7 @@ import { login } from "./helpers";
 /** Shared dialog behaviour (docs: design/DESIGN_SYSTEM.md "Overlays"): keyboard in, keyboard out, no lost place. */
 test.describe("dialogs with the keyboard", () => {
   test("Escape gives the focus back to the button, menu or field that opened the dialog", async ({ page }) => {
-    await login(page, "mahmoud", undefined, /\/dashboard$/);
+    await login(page, "mahmoud", undefined, /\/home$/);
 
     // a panel opened by a button
     await page.goto("/clients");
@@ -35,7 +35,7 @@ test.describe("dialogs with the keyboard", () => {
 
   test("less motion: panels open in place", async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
-    await login(page, "mahmoud", undefined, /\/dashboard$/);
+    await login(page, "mahmoud", undefined, /\/home$/);
     await page.goto("/clients");
     await page.getByRole("button", { name: "عميل جديد" }).click();
     await expect(page.getByRole("dialog")).toHaveCSS("animation-name", "none");
@@ -45,7 +45,7 @@ test.describe("dialogs with the keyboard", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 600 });
-    await login(page, "amr", undefined, /\/dashboard$/);
+    await login(page, "amr", undefined, /\/home$/);
     await page.goto("/hr/employees");
     await page.getByRole("button", { name: "موظف جديد" }).click();
     const dialog = page.getByRole("dialog");

@@ -4,7 +4,7 @@ import { login } from "./helpers";
 /** Phase 1 demo (docs/demos/phase-1.md): catalog costs, missing-price filter, BOM drawer, price + bulk update, roles. */
 test.describe("catalog", () => {
   test("manager sees computed costs, the missing-price filter and the BOM", async ({ page }) => {
-    await login(page, "mahmoud", undefined, /\/dashboard$/);
+    await login(page, "mahmoud", undefined, /\/home$/);
     await page.goto("/catalog/items");
     await page.getByRole("searchbox", { name: "ابحث باسم البند أو الكود" }).fill("طوب احمر ٢٥");
     const row = page.getByTestId("item-row-BW-25");
@@ -27,7 +27,7 @@ test.describe("catalog", () => {
 
   test("manager adds a material, prices it, then raises it 10% in bulk", async ({ page }) => {
     const name = `خامة اختبار ${Date.now()}`;
-    await login(page, "mahmoud", undefined, /\/dashboard$/);
+    await login(page, "mahmoud", undefined, /\/home$/);
     await page.goto("/catalog/materials");
     await page.getByRole("button", { name: "خامة جديدة" }).click();
     await page.getByLabel("الاسم بالعربي").fill(name);
@@ -52,7 +52,7 @@ test.describe("catalog", () => {
   });
 
   test("the cost preview keeps the region after a save, and prices are edited in the grid", async ({ page }) => {
-    await login(page, "mahmoud", undefined, /\/dashboard$/);
+    await login(page, "mahmoud", undefined, /\/home$/);
     await page.goto("/catalog/items?q=BW-25");
     await page.getByTestId("item-row-BW-25").getByRole("button", { name: "مباني طوب أحمر ٢٥ سم" }).click();
     await page.getByRole("tab", { name: "تفصيل التكلفة" }).click();
@@ -80,11 +80,11 @@ test.describe("catalog", () => {
 
   test("accountant can view but not edit; site engineer has no access", async ({ browser }) => {
     const acc = await browser.newPage();
-    await login(acc, "ahmed.acc", undefined, /\/dashboard$/);
+    await login(acc, "ahmed.acc", undefined, /\/home$/);
     await acc.goto("/catalog/items");
     await expect(acc.getByTestId("item-row-BW-25")).toBeVisible();
     await expect(acc.getByRole("button", { name: "بند جديد" })).toHaveCount(0);
-    await expect(acc.getByRole("link", { name: "استيراد إكسل" })).toHaveCount(0);
+    await expect(acc.getByRole("link", { name: "استيراد إكسيل" })).toHaveCount(0);
 
     const eng = await browser.newPage();
     await login(eng, "shaimaa", undefined, /\/field$/);

@@ -406,24 +406,31 @@ export async function postPendingIncoming(
 }
 
 /**
- * A receipt on a live supplier bill already moved the project's cost by the bill's figure: the bill is voided first.
+ * A receipt on a live supplier bill (or a return on a credit note) already moved the project's cost by that figure:
+ * the document is voided first.
  * The database refuses too; this says which bill. Call with the movement locked.
  */
 export async function assertReceiptNotBilled(tx: Tx, movementId: string) {
   const line = await tx.purchaseInvoiceLine.findFirst({
     where: { movementId, voidedAt: null },
-    select: { invoice: { select: { id: true, number: true, date: true, supplier: { select: { name: true } } } } },
+    select: {
+      invoice: {
+        select: { id: true, credit: true, number: true, date: true, supplier: { select: { name: true } } },
+      },
+    },
   });
   if (!line) return;
   const b = line.invoice;
   const which = `${b.number ? `رقم ${b.number} ` : ""}من ${b.supplier.name} بتاريخ ${dmy(b.date)}`;
+  if (b.credit)
+    throw Conflict("RETURN_CREDITED", `المرتجع ده على إشعار خصم ${which}؛ الغي الإشعار الأول`, { billId: b.id });
   throw Conflict("RECEIPT_BILLED", `الاستلام ده على فاتورة مورد ${which}؛ الغي الفاتورة الأول`, { billId: b.id });
 }
 
-/** The same for a supplier return that a live bill was recorded net of: the bill would then charge for too little. */
-async function assertReturnNotBilled(tx: Tx, rows: LedgerRow[], back: { id: string; supplierId: string | null }) {
+/** The receipt whose live bill was recorded net of this return (only bills from before credit notes, 2026-12-27). */
+export function billedNetOf(rows: LedgerRow[], back: { id: string; supplierId: string | null }) {
   const x = rows.find((r) => r.id === back.id);
-  const billed = rows.find(
+  return rows.find(
     (r) =>
       x &&
       r.supplierId === back.supplierId &&
@@ -431,6 +438,11 @@ async function assertReturnNotBilled(tx: Tx, rows: LedgerRow[], back: { id: stri
       r.postedAt <= x.postedAt &&
       onTheBill(x, r.bill),
   );
+}
+
+/** A return such a bill counted cannot be undone while the bill lives: it would then charge for too little. */
+async function assertReturnNotBilled(tx: Tx, rows: LedgerRow[], back: { id: string; supplierId: string | null }) {
+  const billed = billedNetOf(rows, back);
   if (billed) await assertReceiptNotBilled(tx, billed.id);
 }
 

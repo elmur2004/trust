@@ -9,7 +9,7 @@ The accountant stops building payroll in Excel. The system computes, everyone re
 - `Employee`: base salary (history table `SalaryHistory`), work schedule, hire date, allowances, payment method.
 - `AttendanceDay` rows for the period + **confirmed** `AttendanceException`s.
 - Daily report statuses (M7).
-- Approved `OvertimeRequest`s (or auto overtime if policy says so).
+- Approved `OvertimeRequest`s (or auto overtime if policy says so). A request keeps the schedule it was recorded under: its limit and its hourly rate come from that schedule, also when the employee moved to another one since. Automatic overtime has no request, so it uses the schedule in force when the run is computed.
 - Custody balances to deduct (optional, accountant chooses per case).
 - Manual lines (bonus, advance repayment, penalty) with a note.
 

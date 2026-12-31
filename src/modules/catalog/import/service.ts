@@ -2,7 +2,9 @@
  * XLSX import, plan + commit. Dry run = the plan only. Commit re-plans INSIDE one transaction under an advisory
  * lock (two commits of the same file never both create rows), all or nothing; refused while any row has an error
  * unless `validOnly` (error rows are skipped; a BOM item with any error row is skipped whole). Matching: code, then
- * the normalised Arabic name. Units and regions must exist; missing suppliers and categories are created.
+ * the normalised Arabic name, and the category where items share a name (one work priced differently in two sections
+ * of an estimate); still more than one is an error. Units and regions must exist; missing suppliers and categories
+ * are created.
  * Existing rows: only non-empty mapped cells change a field (unmapped or empty cells never wipe data).
  * A material or item may repeat, one row per price series (region, supplier) or labour region; its other cells must
  * agree. A price of an existing material in another unit is converted to the base unit, or the row is an error.
@@ -43,7 +45,9 @@ interface Lookups {
   suppliers: Map<string, string>;
   categories: Map<string, string>;
   materials: Map<string, string>;
+  /** By their codes. */
   items: Map<string, string>;
+  itemsByName: Map<string, string[]>;
   archivedUnits: Set<string>;
   materialUnits: Map<string, { base: string; factors: Map<string, string> }>;
   itemInfo: Map<
@@ -110,6 +114,7 @@ async function loadLookups(tx: Tx | typeof db): Promise<Lookups> {
     categories: new Map(),
     materials: new Map(),
     items: new Map(),
+    itemsByName: new Map(),
     archivedUnits: new Set(units.filter((u) => !u.isActive).map((u) => u.id)),
     materialUnits: new Map(
       materials.map((m) => [
@@ -138,8 +143,21 @@ async function loadLookups(tx: Tx | typeof db): Promise<Lookups> {
   for (const s of suppliers) put(L.suppliers, s.name, s.id);
   for (const c of categories) put(L.categories, c.nameAr, c.id);
   for (const x of materials) [x.code, x.nameAr].forEach((k) => put(L.materials, k, x.id));
-  for (const x of items) [x.code, x.nameAr].forEach((k) => put(L.items, k, x.id));
+  for (const x of items) {
+    put(L.items, x.code, x.id);
+    const name = key(x.nameAr);
+    L.itemsByName.set(name, [...(L.itemsByName.get(name) ?? []), x.id]);
+  }
   return L;
+}
+
+/** The item a row is about; none when it is new, and all that it may be when it doesn't say which. */
+function itemsOf(L: Lookups, code?: string | null, name?: string | null, category?: string | null): string[] {
+  const coded = L.items.get(key(code));
+  if (coded) return [coded];
+  const same = L.itemsByName.get(key(name)) ?? [];
+  const there = same.filter((id) => category && key(L.itemInfo.get(id)!.categoryName) === key(category));
+  return there.length === 1 ? there : same;
 }
 
 type Planned = ParsedRow & {
@@ -170,9 +188,10 @@ function plan(kind: ImportKind, rows: ParsedRow[], L: Lookups, errors: RowError[
     const err = (column: string, code: string) => errors.push({ row: r.row, column, code });
     const before = errors.length;
     if (kind === "bom") {
-      const item = findBy(L.items, r.v.item, r.v.item);
+      const [item = null, another] = itemsOf(L, r.v.item, r.v.item);
       const mat = findBy(L.materials, r.v.material, r.v.material);
       if (!item) err("item", "IMPORT_UNKNOWN_ITEM");
+      if (another) err("item", "IMPORT_SAME_NAME");
       if (!mat) err("material", "IMPORT_UNKNOWN_MATERIAL");
       if (item && mat) {
         const k = `${item}|${mat}`;
@@ -187,7 +206,9 @@ function plan(kind: ImportKind, rows: ParsedRow[], L: Lookups, errors: RowError[
     if (!unit) err("unit", "IMPORT_UNKNOWN_UNIT");
     const region = r.v.region ? (L.regions.get(key(r.v.region)) ?? null) : null;
     if (r.v.region && !region) err("region", "IMPORT_UNKNOWN_REGION");
-    const id = kind === "materials" ? findBy(L.materials, r.v.code, r.v.nameAr) : findBy(L.items, r.v.code, r.v.nameAr);
+    const same = kind === "items" ? itemsOf(L, r.v.code, r.v.nameAr, r.v.category) : [];
+    if (same.length > 1) err("nameAr", "IMPORT_SAME_NAME");
+    const id = kind === "materials" ? findBy(L.materials, r.v.code, r.v.nameAr) : (same[0] ?? null);
     const identity = id ?? (key(r.v.code) || key(r.v.nameAr));
     const series = `${identity}|${region ?? ""}|${kind === "materials" ? key(r.v.supplier) : ""}`;
     if (seen.has(series)) err("nameAr", "IMPORT_DUPLICATE_ROW");

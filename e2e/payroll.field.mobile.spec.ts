@@ -46,7 +46,7 @@ test.describe("payslip dispute @390px (phase 8)", () => {
     await expect(row.getByText("مستني رد")).toBeVisible({ timeout: 20_000 });
 
     const acc = await (await browser.newContext()).newPage();
-    await login(acc, "ahmed.acc", undefined, /\/dashboard$/);
+    await login(acc, "ahmed.acc", undefined, /\/home$/);
     await acc.goto(`/payroll/${run!.id}`);
     const item = acc.getByRole("listitem").filter({ hasText: reason });
     await item.getByRole("button", { name: "رد" }).click();

@@ -2,6 +2,7 @@
 import { registerApproval } from "@/modules/approvals/registry";
 import { Conflict } from "@/lib/errors";
 import type { Tx } from "@/lib/db";
+import { lockEstimateOf, reopen } from "./service";
 
 async function lockedStatus(tx: Tx, versionId: string) {
   const rows = await tx.$queryRaw<{ status: string; estimateId: string; versionNo: number }[]>`
@@ -22,8 +23,9 @@ registerApproval("ESTIMATE_VERSION", {
     await tx.estimateVersion.update({ where: { id: req.subjectId }, data: { status: "APPROVED_INTERNAL" } });
   },
   onRejected: async (tx, _ctx, req) => {
+    await lockEstimateOf(tx, req.subjectId);
     const v = await lockedStatus(tx, req.subjectId);
     if (v?.status !== "IN_REVIEW") throw Conflict("NOT_IN_REVIEW", "المقايسة مش في المراجعة");
-    await tx.estimateVersion.update({ where: { id: req.subjectId }, data: { status: "DRAFT", submittedAt: null } });
+    await reopen(tx, req.subjectId);
   },
 });

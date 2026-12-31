@@ -28,8 +28,8 @@ What you can see: sign-in (username or mobile), the three shells in Arabic RTL w
 ## Script
 
 5. Open http://localhost:3000/dashboard while signed out → you land on `/login?next=/dashboard`, in Arabic, right-to-left.
-6. Sign in as `amr`. The staff shell opens: sidebar on the right with every group; later modules show "قريبًا". Open the user menu → **English**: the page flips to LTR and the sidebar moves left. Switch back to **العربية**.
-7. Sign out, sign in as `ahmed.acc`: the sidebar shows finance, custody, payroll and users (client accounts only); open http://localhost:3000/audit → "مفيش صلاحية".
+6. Sign in as `amr`. The launcher opens: one icon per app; **الموارد البشرية** opens the icons under it, and the grid button at the top goes back. Open the user menu → **English**: the page flips to LTR. Switch back to **العربية**.
+7. Sign out, sign in as `ahmed.acc`: the icons show finance, custody, payroll and users (client accounts only); open http://localhost:3000/audit → "مفيش صلاحية".
 8. On a phone (or the browser at 390 px), sign in with the **mobile number** `01012345678`. The field app opens on "اليوم" with only **فيلا الشروق**; the bottom nav has اليوم، التاسكات، المخزن، العهدة، المزيد. Type `/dashboard` in the address bar → back to `/field`.
 9. Still as the engineer, the API refuses another site's store: `GET /api/v1/field/projects/<zagazig project id>/store` → `403 {"code":"FORBIDDEN"}`; her own project returns 200.
 10. Sign in as `karim.villa`: the portal shows only his project; `/field` and `/dashboard` send him back to `/portal`.

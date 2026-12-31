@@ -121,7 +121,7 @@ export async function requirePermission(action: Action, resource?: Resource): Pr
 /** For shell layouts: redirects to login / change-password / the role's home. */
 export async function requireShell(shell: Shell): Promise<SessionCtx> {
   const h = await headers();
-  const path = h.get(PATH_HEADER) ?? `/${shell === "staff" ? "dashboard" : shell}`;
+  const path = h.get(PATH_HEADER) ?? `/${shell === "staff" ? "home" : shell}`;
   const ctx = await getCtx();
   if (!ctx) redirect(loginUrl(path));
   const pathname = path.split("?")[0] ?? path;

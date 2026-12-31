@@ -25,7 +25,7 @@ The logo is gold on near-black with cream lettering. In light mode, **ink (black
 
 ```css
 /* src/styles/tokens.css — single source of truth, consumed by Tailwind v4 @theme */
---ink-950: #0a0908; /* logo background; primary buttons, sidebar active pill */
+--ink-950: #0a0908; /* logo background; primary buttons, app icons */
 --ink-900: #161412; /* headings */
 --ink-700: #3a3631; /* body text */
 --ink-500: #6e675e; /* secondary text */
@@ -67,7 +67,7 @@ Usage rules:
 - **Secondary button**: white, 1px `ink-200` border, `ink-900` text.
 - **Accent / hero card** (one per dashboard at most, like Finexy's orange card): `--gold-gradient` background, `ink-950` text.
 - **Charts**: series 1 `ink-950`, series 2 `gold-500`, series 3 `gold-300`, plan vs actual uses striped gold (`repeating-linear-gradient`) for "planned" and solid ink for "actual".
-- **Status chips**: dot + label on the `-50` fill with `-600` text. Never colour alone; always a label or icon.
+- **Status chips**: dot + label on the `-50` fill with `-600` text. Never colour alone; always a label or icon. One that holds a sentence wraps (`wrap`): input corners instead of a pill, the dot on its first line.
 - **Heatmaps** (attendance, stock variance): `gold-100 → gold-400 → gold-700`; danger red only for true exceptions.
 
 ## 3. Typography
@@ -90,7 +90,7 @@ Load with `next/font/google`, `display: swap`, subsets `arabic` + `latin`.
 
 ## 5. Layout shells
 
-1. **Staff shell (desktop)**: right-side sidebar in RTL (240px, collapsible to 72px icons), grouped sections like SmartHR (الرئيسية، المبيعات، المشاريع، الموارد البشرية، المالية، الإعدادات), with a count of waiting work beside an item. On a phone the same groups open in a drawer. Top bar: global search (Ctrl+K command palette), quick-create, notifications bell, user menu. Page header: title + breadcrumb + page actions + period switcher.
+1. **Staff shell**: a launcher, no side menu (owner, 2026-12-27). `/home` shows one large icon per app the role can open; an app opens the icons of its pages (`/home/[app]`), or its page when it has only one. The two levels differ on sight: apps are ink tiles with a gold icon, pages are white tiles with an ink icon. A gold count sits on an icon with work waiting. Top bar on every page: the grid button back to the icons (with a dot when work waits), the current app's name, which opens its other pages, global search (Ctrl+K command palette), quick-create (in search on a phone), notifications bell, user menu. Apps, pages, icons and roles live in one list, `src/app/(staff)/_nav.ts`; a new page is added there. Page header: title + breadcrumb + page actions + period switcher.
 2. **Field shell (mobile PWA for engineers)**: bottom navigation with 4–5 tabs (اليوم، التاسكات، المخزن، العهدة، المزيد). A big primary action at the top of "Today" that changes by state: تشيك إن ← (working) ← تشيك أوت. Thumb-friendly 48px targets, offline-tolerant queue indicator.
 3. **Client portal**: Finexy-style pill top nav (المتابعة، المقايسة، الصور، الشات، الفواتير), hero card with project progress %, gallery grid. Locked state = full-screen blurred background + centred invoice card.
 
@@ -160,5 +160,5 @@ Utilities in `src/styles/globals.css`: `phone-pair` (two equal columns that fall
 ## 8. Brand assets
 
 - `public/brand/trust-logo-source.png` (black background original). Derive: `trust-mark.svg` (gold mark only), `trust-logo-dark.svg` (mark + ink wordmark for light backgrounds), `trust-logo-light.svg` (on ink), favicon and PWA icons 192/512 + maskable. Until vector files are provided, trace the mark and keep the PNG as reference; ask the owner for the original vector.
-- PDF header uses the light-on-ink version on a thin ink band with a gold hairline.
+- PDFs: documents share `src/pdf/layout.tsx`, the light-on-ink logo on a thin ink band with a gold hairline on the first page and the name of the document on the next ones. The client's estimate is a drawing set of its own on landscape A4 (`src/pdf/templates/estimate-client.tsx`): an ink cover with a grid and a plan in cream and gold lines, one sand sheet for the figures, white sheets for the works, and dimension lines with their ticks as the only ornament. Figures are ink; gold only draws lines and numbers sections.
 - Watermark on client photos: mark + date, bottom-start, 40% opacity.

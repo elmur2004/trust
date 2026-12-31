@@ -166,6 +166,8 @@ export const assignmentInput = z
       .optional()
       .nullable()
       .or(z.literal("").transform(() => null)),
+    /** Held back from the value of the contractor's work until the assignment ends (خصم لحين التسليم). */
+    retentionPct: zPct.optional().or(z.literal("").transform(() => undefined)),
     startedAt: optYmd,
     note: optText(500),
   })

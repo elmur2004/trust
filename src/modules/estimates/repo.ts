@@ -7,7 +7,7 @@ import { idsMatching } from "@/lib/arabic-search";
 import { assertCan, can, type Ctx } from "@/lib/auth/permissions";
 import { db } from "@/lib/db";
 import type { Prisma } from "@/generated/prisma/client";
-import { D, estimateMargin, splitByPercents } from "@/lib/money";
+import { D, estimateMargin, finishingCost, splitByPercents } from "@/lib/money";
 import { toLatinDigits } from "@/lib/digits";
 import { dateOnly, todayCairo } from "@/lib/time";
 import type { ListFilter } from "./schema";
@@ -184,6 +184,15 @@ export interface EditorLine {
   missingLabor: boolean;
   pricingMode: "BOM_PLUS_LABOR" | "FIXED";
   isCustom: boolean;
+  /** The quantity follows the take-off, unless it was typed over (`qtyManual`). */
+  measured: boolean;
+  qtyManual: boolean;
+  /** internal only: where the quantity or price came from. */
+  basis: string | null;
+  /** What the client pays for this line's materials himself (not part of the estimate's total). */
+  clientMaterialsCost: string;
+  /** That figure comes from the client's papers, so it is not typed here. */
+  materialsFromPapers: boolean;
 }
 
 export type EditorDto = NonNullable<Awaited<ReturnType<typeof getEditor>>>;
@@ -213,6 +222,9 @@ export async function getEditor(ctx: Ctx, versionId: string) {
       },
       decisionEvidence: { select: { id: true, fileName: true, mime: true } },
       paymentTerms: { orderBy: { sortOrder: "asc" } },
+      photos: { orderBy: [{ sortOrder: "asc" }, { id: "asc" }] },
+      measureSheets: { where: { rows: { some: {} } }, select: { id: true } },
+      _count: { select: { rooms: true } },
     },
   });
   if (!v) return null;
@@ -224,6 +236,24 @@ export async function getEditor(ctx: Ctx, versionId: string) {
   const units = new Map(
     (await db.unit.findMany({ select: { code: true, nameAr: true } })).map((u) => [u.code, u.nameAr]),
   );
+  const papers = new Set(
+    (
+      await db.clientPurchaseLine.findMany({
+        where: { lineKey: { not: null }, purchase: { estimateId: v.estimateId, state: "COUNTED" } },
+        distinct: ["lineKey"],
+        select: { lineKey: true },
+      })
+    ).map((x) => x.lineKey),
+  );
+  // a rule with nothing to measure from yet says nothing about the quantity
+  const sheets = new Set(v.measureSheets.map((s) => s.id));
+  const measured = (l: (typeof v.lines)[number]) =>
+    l.takeoffMeasure !== null &&
+    (l.takeoffMeasure === "SHEET"
+      ? sheets.has(l.measureSheetId!)
+      : l.takeoffMeasure === "UNIT_AREA"
+        ? v.estimate.areaM2 !== null
+        : v._count.rooms > 0);
   const line = (l: (typeof v.lines)[number]): EditorLine => {
     const unitPrice = l.overrideUnitPrice ?? l.computedUnitPrice;
     return {
@@ -251,6 +281,11 @@ export async function getEditor(ctx: Ctx, versionId: string) {
       missingLabor: !!l.catalogItemId && l.pricingModeSnapshot !== "FIXED" && !l.laborRateId,
       pricingMode: l.pricingModeSnapshot,
       isCustom: !l.catalogItemId,
+      measured: measured(l),
+      qtyManual: measured(l) && l.qtyManual,
+      basis: internal ? l.basis : null,
+      clientMaterialsCost: l.clientMaterialsCost.toFixed(2),
+      materialsFromPapers: papers.has(l.lineKey ?? l.id),
     };
   };
   const amounts = v.paymentTerms.length
@@ -288,6 +323,11 @@ export async function getEditor(ctx: Ctx, versionId: string) {
       supervisionAmount: v.supervisionAmount.toFixed(2),
       taxAmount: v.taxAmount.toFixed(2),
       grandTotal: v.grandTotal.toFixed(2),
+      clientMaterialsTotal: v.clientMaterialsTotal.toFixed(2),
+      superviseClientMaterials: v.superviseClientMaterials,
+      finishingCost: finishingCost(v.grandTotal, v.clientMaterialsTotal).toFixed(2),
+      hasRooms: v._count.rooms > 0,
+      hasSheets: v.measureSheets.length > 0,
       validUntil: v.validUntil ? dateOnly(v.validUntil) : null,
       /** Past its validity date: it can no longer be accepted; a new version is the way out. */
       expired:
@@ -316,6 +356,12 @@ export async function getEditor(ctx: Ctx, versionId: string) {
       subtotal: s.subtotal.toFixed(2),
       lines: v.lines.filter((l) => l.sectionId === s.id).map(line),
     })),
+    /** Printed in the client's document: the cover (no section) first, then each section's. */
+    photos: [null, ...v.sections.map((s) => s.id)].flatMap((sectionId) =>
+      v.photos
+        .filter((p) => p.sectionId === sectionId)
+        .map((p) => ({ id: p.id, sectionId, assetId: p.assetId, caption: p.captionAr })),
+    ),
     paymentTerms: v.paymentTerms.map((t, i) => ({
       id: t.id,
       label: t.label,
@@ -363,6 +409,7 @@ export interface CopyOption {
   label: string;
   hint: string;
   title: string;
+  clientId: string | null;
   regionId: string;
   areaM2: string | null;
 }
@@ -376,6 +423,7 @@ async function copyOptionsWhere(where: Prisma.EstimateWhereInput): Promise<CopyO
       title: true,
       number: true,
       areaM2: true,
+      clientId: true,
       client: { select: { name: true } },
       versions: { orderBy: { versionNo: "desc" }, take: 1, select: { id: true, regionId: true } },
     },
@@ -388,6 +436,7 @@ async function copyOptionsWhere(where: Prisma.EstimateWhereInput): Promise<CopyO
             label: e.title,
             hint: [e.number, e.client?.name].filter(Boolean).join(" · "),
             title: e.title,
+            clientId: e.clientId,
             regionId: e.versions[0].regionId,
             areaM2: e.areaM2?.toString() ?? null,
           },

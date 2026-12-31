@@ -29,8 +29,9 @@ export function useUrlParams() {
 }
 
 /**
- * Search + filters above a list. On a phone the search takes the full width and the filters become one strip that
- * scrolls sideways, so the list starts near the top of the screen instead of under three rows of controls.
+ * Search + filters above a list. On a phone the search stands beside the action, or above it when both don't fit, and
+ * the filters become one strip that scrolls sideways, so the list starts near the top of the screen instead of under
+ * three rows of controls.
  */
 export function FilterBar({
   search,
@@ -47,7 +48,9 @@ export function FilterBar({
 }) {
   return (
     <div className="mb-4 flex flex-wrap items-center gap-2">
-      {search ? <div className="flex min-w-0 flex-1 md:max-w-md md:min-w-64 [&>*]:min-w-0">{search}</div> : null}
+      {search ? (
+        <div className="flex min-w-0 flex-1 basis-36 md:max-w-md md:min-w-64 [&>*]:min-w-0">{search}</div>
+      ) : null}
       {children ? (
         <div
           className={cn(

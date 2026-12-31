@@ -50,8 +50,9 @@ Rules:
 
 - The accountant (and the owner) records a bill with its printed total, supplier, date, optional number and scan; its lines name that supplier's posted, company-bought receipts, from any site, and may add up to less than the total (transport, goods without a receipt), never more.
 - The receipt never changes. The difference between the billed figure and the posted cost is a project cost entry dated by the bill, and the store's value moves only by the share of that receipt still in the store (never below zero).
-- If the supplier took goods back by the bill's date, the bill charges for what stayed: the form says how much went back and proposes the rest, and the return is not taken off the cost again. That return cannot be reversed until the bill is voided.
-- A bill is voided with a reason, never edited: opposite cost entries, the store is worth what it would have been without the bill, and the receipts are free again. A receipt on a live bill cannot be reversed.
+- The bill is recorded in full, whatever went back. What the supplier took back is on their **credit note**: the same form over posted returns to that supplier. The return had already taken its cost off the site, so the note adds the difference between that cost and what the supplier credited. The receipts of a bill show how much of them went back.
+- A return can be on one live credit note only, and cannot be reversed while it is. Bills recorded before 2026-12-27 for "what stayed" keep that meaning: a credit note over such a return is refused until the bill is voided and recorded in full.
+- A bill or credit note is voided with a reason, never edited: opposite cost entries, the store is worth what it would have been without the bill, and the receipts are free again. A receipt on a live bill cannot be reversed.
 - A bill can arrive after the site is handed over or closed. Paying suppliers is not tracked.
 
 ## Contractors on site
@@ -59,6 +60,7 @@ Rules:
 `ContractorAssignment(projectId, contractorId, trade, agreed rate/basis)`, `ContractorWorkLog` (quantities done per day, from tasks), `ContractorPayment` (accountant). Labour cost posts to `ProjectCostEntry`.
 
 - The contractors tab shows the accepted quantities per contractor, line and day. A value of work (quantity × agreed rate) is shown only for a single per-unit rate and one unit; payments are never automatic.
+- A per-unit assignment can hold back a share of the work until the hand-over (خصم لحين التسليم). Next to a value of work the tab then shows what is held and what is due = value − held − paid. It shows only when all of the contractor's assignments on the site agree on one percent, and nothing is held once the last of them ends.
 - A contractor payment that is not cash needs a photo or scan of its receipt.
 
 ## Screens

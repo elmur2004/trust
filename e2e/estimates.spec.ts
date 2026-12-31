@@ -8,7 +8,7 @@ test.describe("estimates", () => {
   }) => {
     test.setTimeout(180_000);
     const title = `شقة اختبار ${Date.now()}`;
-    await login(page, "mahmoud", undefined, /\/dashboard$/);
+    await login(page, "mahmoud", undefined, /\/home$/);
     await page.goto("/estimates");
     await page.getByRole("button", { name: "مقايسة جديدة" }).click();
     await page.getByLabel("عنوان المقايسة").fill(title);
@@ -18,8 +18,11 @@ test.describe("estimates", () => {
     await page.getByRole("dialog").getByRole("combobox", { name: "العميل", exact: true }).click();
     await page.getByRole("listbox").getByRole("option").first().click();
     await page.getByRole("button", { name: "إنشاء المقايسة" }).click();
-    await expect(page).toHaveURL(/\/estimates\/[^/]+\/v\/1$/);
+    // its lines are measured: the rooms come first, and nobody has to use them
+    await expect(page).toHaveURL(/\/estimates\/[^/]+\/v\/1\/takeoff$/);
     await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
+    await page.getByRole("navigation", { name: "صفحات المقايسة" }).getByRole("link", { name: "البنود" }).click();
+    await expect(page).toHaveURL(/\/estimates\/[^/]+\/v\/1$/);
     await expect(page.getByTestId("estimate-section")).toHaveCount(8);
 
     // keyboard: search an item in the "أرضيات" section, Enter picks it, type the qty, Enter adds the line
@@ -87,7 +90,7 @@ test.describe("estimates", () => {
   });
 
   test("accountant sees estimates without internal costs or the internal PDF", async ({ page }) => {
-    await login(page, "ahmed.acc", undefined, /\/dashboard$/);
+    await login(page, "ahmed.acc", undefined, /\/home$/);
     await page.goto("/estimates");
     await page.getByRole("link", { name: /EST-/ }).first().click();
     await expect(page.getByText("إجمالي المقايسة").first()).toBeVisible();

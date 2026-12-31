@@ -106,6 +106,31 @@ class Store {
 }
 const s = (x: ReturnType<typeof D>) => x.toFixed(2);
 
+describe("a full bill with a credit note for what went back (owner, 2026-12-27)", () => {
+  const rows = (billed: string | null, credited: string | null): LedgerRow[] => {
+    const x = new Store();
+    const r = x.receive("10", "1000");
+    const back = x.backToSupplier("2");
+    const line = (amount: string) => ({ amount: D(amount), returnedQty: D("0"), day: x.day, at: new Date(99) });
+    return x.rows.map((m) =>
+      m.id === r && billed
+        ? { ...m, bill: line(billed) }
+        : m.id === back && credited
+          ? { ...m, bill: line(credited) }
+          : m,
+    );
+  };
+  it("the shelf is worth the bill less the credit", () => {
+    expect(s(worthOf(rows("1200", null)).value)).toBe("960.00"); // two of ten at the average until the note comes
+    expect(s(worthOf(rows("1200", "240")).value)).toBe("960.00");
+    expect(s(worthOf(rows("1200", "150")).value)).toBe("1050.00");
+    expect(s(worthOf(rows(null, "150")).value)).toBe("850.00");
+  });
+  it("a credit above what is on the shelf never makes it negative", () => {
+    expect(s(worthOf(rows(null, "5000")).value)).toBe("0.00");
+  });
+});
+
 describe("what a store is worth when a supplier's bill changes a price", () => {
   it("goods taken back before the bill are not taken off twice", () => {
     const x = new Store();

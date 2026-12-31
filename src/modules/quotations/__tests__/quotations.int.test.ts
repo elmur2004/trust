@@ -12,6 +12,7 @@ import { recordPayment } from "@/modules/finance/payments";
 import { issueInvoice } from "@/modules/finance/service";
 import { quotationPdfKey } from "@/pdf/keys";
 import { DocumentPdf } from "@/pdf/templates/document";
+import { estimatePrepStatus } from "@/modules/estimates/prep";
 import { buildUser } from "@/test/fixtures/users";
 import { buildQuotationPdfData } from "../pdf-data";
 import { getQuotation, listQuotations } from "../repo";
@@ -113,6 +114,19 @@ describe("quotations (real Postgres)", () => {
     const profile = (await getClientProfile(manager, clientId))!;
     expect(profile.quotations.find((x) => x.id === v2.quotationId)!.status).toBe("PAID");
     expect((await buildQuotationPdfData(db, v2.quotationId)).status?.label).toBe("مدفوع");
+  });
+
+  it("a preparation quotation may be for nothing: accepted, it has no invoice and counts as paid", async () => {
+    const clientId = await newClient();
+    const id = await draft(clientId);
+    const [line] = (await getQuotation(manager, id))!.lines;
+    await q.updateQuotationLine(manager, { lineId: line!.id, unitPrice: "0" });
+    await q.sendQuotation(manager, id);
+    expect((await estimatePrepStatus(manager, clientId)).state).toBe("UNPAID"); // the client hasn't said yes yet
+    const r = await q.recordQuotationDecision(manager, { quotationId: id, decision: "ACCEPTED" });
+    expect(r.invoiceId ?? null).toBeNull();
+    expect(await db.invoice.count({ where: { quotationId: id } })).toBe(0);
+    expect(await estimatePrepStatus(manager, clientId)).toMatchObject({ state: "PAID", warn: false, blocked: false });
   });
 
   it("a draft whose original was decided meanwhile says so and is sent on its own", async () => {

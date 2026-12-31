@@ -21,6 +21,7 @@ The office enters every standard item, material, labour rate and supplier produc
 7. **Bulk price update**: upload CSV/XLSX or edit inline in a grid; select many materials → "+7%" with an effective date. Every change writes history + audit. FIXED prices have no dated history: "+%" on them is previewed, applied at once and audited per item with before/after. Imports convert a price given in a purchase unit to the base unit; the Excel export uses the import's columns. A new price never silently changes one already dated for later: the screen says so and offers to write the new value on that date too (bulk: a box, off by default, applies the same % to scheduled prices).
 8. Archive, never delete, anything referenced by an estimate. A record keeps an archived reference it already has.
 9. Related items ("بند بياخد معاه"): an item lists other items with a quantity ratio (default 1, > 0, 3 decimals); no self-link or duplicates, archived items can't be added.
+10. **Usual take-off** (optional): what an estimate measures this item from (floor, walls and ceiling, wall tiles, skirting, points, doors…), in which kinds of rooms, × a factor. A new line of the item starts with it. Changing it is not a price change: `revision` stays and open drafts are not flagged.
 
 ## Screens
 
@@ -28,7 +29,7 @@ The office enters every standard item, material, labour rate and supplier produc
 - **Materials**: grid with current price per region, sparkline of price history, bulk update.
 - **Labour rates**: matrix view item × region; contractor overrides in a drawer.
 - **Contractors**, **Suppliers**, **Regions**, **Units**: simple CRUD.
-- **Import**: XLSX import wizard with column mapping and dry-run preview (the office will migrate its Excel price lists).
+- **Import**: XLSX import wizard with column mapping and dry-run preview (the office will migrate its Excel price lists). A row is matched by its code, else by its name; items that share a name (one work priced differently in two sections of an estimate) by their category too, and a row that still fits several is an error asking for the code.
 
 ## Acceptance
 

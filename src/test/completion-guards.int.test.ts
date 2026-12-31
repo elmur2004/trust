@@ -397,6 +397,39 @@ describe("completion guards (real Postgres)", () => {
       await refused(bill("500", [{ movementId: gift, amount: "500", costBefore: "0" }]), /the company bought/);
     });
 
+    it("a credit note takes only the supplier's returns, and a bill none of them", async () => {
+      const r = await receive();
+      const back = (
+        await stock.postMovement(manager, {
+          projectId,
+          type: "RETURN_TO_SUPPLIER",
+          materialId: brick,
+          unitId: pcs,
+          qty: "1",
+          supplierId,
+          reason: "مكسور",
+        })
+      ).movementId;
+      const left = (await db.stockMovement.findUniqueOrThrow({ where: { id: back } })).totalCost!.toFixed(2);
+      const note = (movementId: string, costBefore: string, line = {}) =>
+        db.purchaseInvoice.create({
+          data: {
+            supplierId,
+            credit: true,
+            date: day("2026-12-20"),
+            total: "500",
+            createdById: owner.userId,
+            lines: { create: [{ movementId, credit: true, amount: costBefore, costBefore, adjustment: "0", ...line }] },
+          },
+        });
+      await refused(note(r, "500"), /needs a posted return/);
+      await refused(note(back, left, { credit: false }), /do not mix/);
+      await refused(note(back, left, { adjustment: "5" }), /purchase_invoice_line_money/);
+      await refused(bill("500", [{ movementId: back, amount: left, costBefore: left }]), /the company bought/);
+      const { id } = await note(back, left);
+      await voidBill(id);
+    });
+
     it("a billed receipt is not reversed until its bill is void", async () => {
       const id = await receive();
       const b = await bill("500", [{ movementId: id, amount: "500" }]);

@@ -14,7 +14,13 @@ import { normalizeArabic } from "@/lib/arabic";
 import { cn } from "@/lib/utils";
 
 type Hit = { kind: string; id: string; title: string; sub: string | null; href: string };
-export type PalettePage = { key: string; href: string; label: string };
+export type PalettePage = {
+  key: string;
+  href: string;
+  label: string;
+  /** The app the page is under, when its own name does not say it ("Payments" of finance). */
+  app?: string | null;
+};
 type Status = "idle" | "loading" | "ok" | "error";
 
 const noop = () => () => undefined;
@@ -40,13 +46,13 @@ export function CommandPalette({
   const query = q.trim();
   const options = useMemo<Hit[]>(() => {
     const n = normalizeArabic(query);
-    const fits = (p: PalettePage) => !n || normalizeArabic(p.label).includes(n);
+    const fits = (p: PalettePage) => !n || normalizeArabic(`${p.label} ${p.app ?? ""}`).includes(n);
     const match = pages.filter(fits);
     // records first once there are any: people who type a name are looking for that client or project
     return [
       ...(query.length < 2 ? [] : hits),
       ...actions.filter(fits).map((a) => ({ kind: "action", id: a.key, title: a.label, sub: null, href: a.href })),
-      ...match.map((p) => ({ kind: "page", id: p.key, title: p.label, sub: null, href: p.href })),
+      ...match.map((p) => ({ kind: "page", id: p.key, title: p.label, sub: p.app ?? null, href: p.href })),
     ];
   }, [pages, actions, query, hits]);
 
@@ -206,7 +212,7 @@ export function CommandPalette({
                 >
                   <span className="min-w-0 flex-1 truncate text-ink-900">{h.title}</span>
                   {h.sub ? (
-                    <bdi dir="ltr" className="text-xs text-ink-500">
+                    <bdi dir={h.kind === "page" ? undefined : "ltr"} className="text-xs text-ink-500">
                       {h.sub}
                     </bdi>
                   ) : null}

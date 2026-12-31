@@ -3,10 +3,14 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { defineAction } from "@/lib/actions/define-action";
 import type { Ctx } from "@/lib/auth/permissions";
+import { removePhoto, setPhotoCaptions } from "./photo-service";
 import { estimatePrepStatus } from "./prep";
+import { clientMaterialsInput, paymentIdInput, paymentInput, purchaseIdInput, purchaseInput } from "./purchases/schema";
+import * as purchases from "./purchases/service";
 import { clientOptions, estimateOptions, getEditor } from "./repo";
 import {
   addLineInput,
+  basisInput,
   bundleInput,
   createInput,
   customLineInput,
@@ -16,6 +20,8 @@ import {
   lineIdInput,
   overrideInput,
   paymentTermsInput,
+  photoCaptionsInput,
+  photoIdInput,
   refreshInput,
   renameSectionInput,
   reorderSectionsInput,
@@ -25,12 +31,14 @@ import {
   sectionsFromCategoriesInput,
   setClientInput,
   setQuantitiesInput,
+  takeoffInput,
   templateInput,
   updateLineInput,
   versionIdInput,
   zId,
 } from "./schema";
 import * as svc from "./service";
+import { saveTakeoff } from "./takeoff-service";
 
 /** Mutations return the fresh editor DTO (the server is the source of truth for every total). */
 const editorAfter = async (ctx: Ctx, versionId: string) => {
@@ -131,6 +139,60 @@ export const setLineNoteAction = defineAction(
   },
 );
 
+export const setLineBasisAction = defineAction(basisInput, async (ctx, i) => {
+  await svc.setLineBasis(ctx, i);
+  return editorAfter(ctx, await lineVersion(i.lineId));
+});
+
+export const removePhotoAction = defineAction(photoIdInput, async (ctx, i) =>
+  editorAfter(ctx, (await removePhoto(ctx, i)).versionId),
+);
+
+export const setPhotoCaptionsAction = defineAction(photoCaptionsInput, async (ctx, i) => {
+  await setPhotoCaptions(ctx, i);
+  return editorAfter(ctx, i.versionId);
+});
+
+export const setClientMaterialsAction = defineAction(clientMaterialsInput, async (ctx, i) => {
+  await purchases.setClientMaterials(ctx, i);
+  return editorAfter(ctx, await lineVersion(i.lineId));
+});
+
+export const removeZeroLinesAction = defineAction(versionIdInput, async (ctx, i) => {
+  const r = await svc.removeZeroLines(ctx, i.versionId);
+  return { ...r, editor: await editorAfter(ctx, i.versionId) };
+});
+
+export const saveTakeoffAction = defineAction(takeoffInput, async (ctx, i) => {
+  const r = await saveTakeoff(ctx, i);
+  revalidatePath("/estimates");
+  return r;
+});
+
+export const savePurchaseAction = defineAction(purchaseInput, async (ctx, i) => {
+  const r = await purchases.savePurchase(ctx, i);
+  revalidatePath("/estimates");
+  return r;
+});
+
+export const deletePurchaseAction = defineAction(purchaseIdInput, async (ctx, i) => {
+  const r = await purchases.deletePurchase(ctx, i.purchaseId);
+  revalidatePath("/estimates");
+  return r;
+});
+
+export const addPurchasePaymentAction = defineAction(paymentInput, async (ctx, i) => {
+  const r = await purchases.addPurchasePayment(ctx, i);
+  revalidatePath("/estimates");
+  return r;
+});
+
+export const deletePurchasePaymentAction = defineAction(paymentIdInput, async (ctx, i) => {
+  const r = await purchases.deletePurchasePayment(ctx, i.paymentId);
+  revalidatePath("/estimates");
+  return r;
+});
+
 export const clearOverrideAction = defineAction(lineIdInput, async (ctx, i) => {
   await svc.clearOverride(ctx, i.lineId);
   return editorAfter(ctx, await lineVersion(i.lineId));
@@ -146,8 +208,8 @@ export const addBundleAction = defineAction(bundleInput, async (ctx, i) => {
 export const getDriftAction = defineAction(versionIdInput, async (ctx, i) => svc.getDrift(ctx, i.versionId));
 
 export const refreshPricesAction = defineAction(refreshInput, async (ctx, i) => {
-  await svc.refreshPrices(ctx, i);
-  return editorAfter(ctx, i.versionId);
+  const { newPrices } = await svc.refreshPrices(ctx, i);
+  return { editor: await editorAfter(ctx, i.versionId), newPrices };
 });
 
 export const setPaymentTermsAction = defineAction(paymentTermsInput, async (ctx, i) => {

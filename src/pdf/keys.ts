@@ -9,9 +9,13 @@ import { companyTag } from "./company";
 export const PDF_KINDS = ["estimate", "quotation", "invoice", "payslip"] as const;
 export type PdfKind = (typeof PDF_KINDS)[number];
 
+/** The look of the estimate documents: raise it with a change of their templates, so drafts are printed again. */
+const DESIGN = 2;
+
 /**
- * Sent versions use their contentHash. A draft prints live client, company and catalog names, so its key is the hash
- * of everything it would print (any change = a new file).
+ * Sent versions use their contentHash: the file made when it was sent stays what the client received, whatever the
+ * templates look like since. A draft prints live client, company and catalog names, so its key is the hash of
+ * everything it would print (any change = a new file).
  */
 export async function estimatePdfKey(client: typeof Db | Tx, versionId: string, variant: PdfVariant) {
   const v = await client.estimateVersion.findUnique({
@@ -22,7 +26,7 @@ export async function estimatePdfKey(client: typeof Db | Tx, versionId: string, 
   const tag = v.contentHash
     ? v.contentHash.slice(0, 16)
     : `draft-r${v.editRevision}-${createHash("sha256")
-        .update(JSON.stringify(await buildEstimatePdfData(client, versionId, variant)))
+        .update(JSON.stringify([DESIGN, await buildEstimatePdfData(client, versionId, variant)]))
         .digest("hex")
         .slice(0, 12)}`;
   return `pdf/estimates/${versionId}/${variant}-${tag}${await companyTag(client)}.pdf`;

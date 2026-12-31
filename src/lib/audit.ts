@@ -46,6 +46,11 @@ export const AUDIT_ACTIONS = [
   "estimate.version.create",
   "estimate.decision",
   "estimate.expire",
+  "estimate.takeoff",
+  "estimate.import",
+  "estimate.purchase.save",
+  "estimate.purchase.delete",
+  "estimate.purchase.payment",
   "estimate.template.save",
   "estimate.template.delete",
   // approvals

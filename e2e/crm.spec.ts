@@ -8,7 +8,7 @@ test.describe("crm and quotations", () => {
     const started = Date.now();
     const name = `عميل تجربة ${Date.now() % 100000}`;
     const phone = `015${String(Date.now()).slice(-8)}`;
-    await login(page, "mahmoud", undefined, /\/dashboard$/);
+    await login(page, "mahmoud", undefined, /\/home$/);
     await page.goto("/clients");
     await page.getByRole("button", { name: "عميل جديد" }).click();
     const sheet = page.getByRole("dialog");
@@ -54,7 +54,7 @@ test.describe("crm and quotations", () => {
     // its own lead (earlier runs moved the seeded ones out of LEAD)
     const cardName = `عميل خسارة ${Date.now() % 100000}`;
     const phone = `012${String(Date.now()).slice(-8)}`;
-    await login(page, "mahmoud", undefined, /\/dashboard$/);
+    await login(page, "mahmoud", undefined, /\/home$/);
     await page.goto("/clients");
     await page.getByRole("button", { name: "عميل جديد" }).click();
     const sheet = page.getByRole("dialog");
@@ -75,7 +75,7 @@ test.describe("crm and quotations", () => {
   test("accepted quotation → draft invoice → the accountant issues it", async ({ browser }) => {
     test.setTimeout(150_000);
     const page = await browser.newPage();
-    await login(page, "mahmoud", undefined, /\/dashboard$/);
+    await login(page, "mahmoud", undefined, /\/home$/);
     await page.goto("/clients?view=table&q=" + encodeURIComponent("هاني"));
     await page
       .getByRole("link", { name: /هاني رمضان/ })
@@ -93,7 +93,7 @@ test.describe("crm and quotations", () => {
     const invoiceUrl = page.url();
 
     const acc = await browser.newPage();
-    await login(acc, "ahmed.acc", undefined, /\/dashboard$/);
+    await login(acc, "ahmed.acc", undefined, /\/home$/);
     await acc.goto(invoiceUrl);
     await acc.getByRole("button", { name: "إصدار الفاتورة" }).click();
     await expect(acc.getByText(/الفاتورة اتصدرت برقم INV-/)).toBeVisible();

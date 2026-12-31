@@ -7,7 +7,7 @@ import { MoneyText, QtyText } from "@/components/trust/money-text";
 import { SumList, SumRow } from "@/components/trust/sum-list";
 import { Table, TBody, Td, Th, THead, Tr } from "@/components/trust/table";
 import { Card } from "@/components/ui/skeleton";
-import { formatRate } from "@/lib/money";
+import { D, formatRate, signedMoney } from "@/lib/money";
 import type { ContractorWork } from "../work-repo";
 
 export function ContractorWorkTables({ work }: { work: ContractorWork }) {
@@ -53,12 +53,31 @@ export function ContractorWorkTables({ work }: { work: ContractorWork }) {
                 <SumRow label={`${t("workValue")} (${t("atRate", { rate: formatRate(w.rate!) })})`}>
                   <MoneyText value={w.value} />
                 </SumRow>
+                {w.heldPct ? (
+                  <SumRow
+                    label={
+                      <>
+                        {t("retentionOf", { pct: w.heldPct })}
+                        {D(w.held!).isZero() ? <span className="block text-xs">{t("released")}</span> : null}
+                      </>
+                    }
+                  >
+                    <MoneyText value={signedMoney(w.held!, -1).toFixed(2)} />
+                  </SumRow>
+                ) : null}
                 <SumRow label={t("paid")}>
                   <MoneyText value={w.paid!} />
                 </SumRow>
-                <SumRow label={t("difference")} strong>
-                  <MoneyText value={w.difference!} />
-                </SumRow>
+                {D(w.difference!).isNegative() ? (
+                  // with some of the value held back, what is due now is less than the work is worth
+                  <SumRow label={t(D(w.held ?? "0").isZero() ? "overpaid" : "overpaidDue")} strong>
+                    <MoneyText value={signedMoney(w.difference!, -1).toFixed(2)} />
+                  </SumRow>
+                ) : (
+                  <SumRow label={t(w.heldPct ? "due" : "difference")} strong>
+                    <MoneyText value={w.difference!} />
+                  </SumRow>
+                )}
               </SumList>
             </div>
           ) : w.perUnit && w.paid !== null ? (

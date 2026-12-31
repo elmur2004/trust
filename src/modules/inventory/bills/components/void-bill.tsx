@@ -12,8 +12,19 @@ import { useActionRunner } from "@/lib/actions/use-action";
 import { voidBillAction } from "../actions";
 
 /** "إلغاء الفاتورة": asks why, then voids. `name` tells the rows of a list apart for a screen reader. */
-export function VoidBillButton({ billId, name, size = "sm" }: { billId: string; name: string; size?: "sm" | "md" }) {
+export function VoidBillButton({
+  billId,
+  credit,
+  name,
+  size = "sm",
+}: {
+  billId: string;
+  credit: boolean;
+  name: string;
+  size?: "sm" | "md";
+}) {
   const t = useTranslations("supplierBills");
+  const w = useTranslations(credit ? "supplierBills.creditNote" : "supplierBills.bill");
   const tc = useTranslations("common");
   const router = useRouter();
   const { run, pending, error, setError } = useActionRunner();
@@ -25,18 +36,18 @@ export function VoidBillButton({ billId, name, size = "sm" }: { billId: string; 
         type="button"
         size={size}
         variant="quiet-danger"
-        aria-label={`${t("void")}: ${name}`}
+        aria-label={`${w("void")}: ${name}`}
         onClick={() => (setError(null), setReason(""), setOpen(true))}
       >
         <Ban aria-hidden />
-        {t("void")}
+        {w("void")}
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent closeLabel={tc("close")}>
           <DialogTitle>
-            {t("void")}: <bdi>{name}</bdi>
+            {w("void")}: <bdi>{name}</bdi>
           </DialogTitle>
-          <DialogDescription>{t("voidHint")}</DialogDescription>
+          <DialogDescription>{w("voidHint")}</DialogDescription>
           <form
             className="mt-4 space-y-4"
             onSubmit={(e) => {
@@ -44,7 +55,7 @@ export function VoidBillButton({ billId, name, size = "sm" }: { billId: string; 
               run(
                 () => voidBillAction({ billId, reason }),
                 () => {
-                  toast.success(t("voidedToast"));
+                  toast.success(w("voidedToast"));
                   setOpen(false);
                   router.refresh();
                 },
@@ -68,7 +79,7 @@ export function VoidBillButton({ billId, name, size = "sm" }: { billId: string; 
                 {tc("cancel")}
               </Button>
               <Button type="submit" variant="danger" loading={pending}>
-                {t("voidConfirm")}
+                {w("voidConfirm")}
               </Button>
             </div>
           </form>

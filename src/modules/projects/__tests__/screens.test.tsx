@@ -46,12 +46,30 @@ describe("project screens", () => {
       ],
       lines: [{ key: "l1", label: "مباني طوب", unit: "م²", qty: "10.000", value: "850.00" }],
       value: "850.00",
+      heldPct: null,
+      held: null,
       paid: "500.00",
       difference: "350.00",
     };
     const html = render(<ContractorWorkTables work={[work]} />);
     expect(html).toContain("قيمة الشغل ناقص المدفوع");
     expect(html).toContain('href="/reports/rep1"');
+    const held = { ...work, heldPct: "10", held: "85.00", difference: "265.00" };
+    const text = render(<ContractorWorkTables work={[held]} />);
+    expect(text).toContain("خصم 10% لحين التسليم");
+    expect(text).toContain("المستحق دلوقتي");
+    expect(text).not.toContain("المحجوز بقى مستحق");
+    // 850 of work with 85 held: 900 paid is 135 over what is due, and 50 over what the work is worth
+    const over = render(<ContractorWorkTables work={[{ ...held, paid: "900.00", difference: "-135.00" }]} />);
+    expect(over).toContain("مدفوع زيادة عن المستحق دلوقتي");
+    expect(over).toContain("135");
+    expect(over).not.toContain("-135");
+    const released = { ...held, held: "0.00", difference: "350.00" };
+    expect(render(<ContractorWorkTables work={[released]} />)).toContain("المحجوز بقى مستحق");
+    for (const w of [released, work]) {
+      const past = render(<ContractorWorkTables work={[{ ...w, paid: "900.00", difference: "-50.00" }]} />);
+      expect(past).toContain("مدفوع زيادة عن قيمة الشغل");
+    }
     const plain = render(
       <ContractorWorkTables
         work={[{ ...work, rate: null, perUnit: false, value: null, paid: null, difference: null }]}

@@ -90,6 +90,65 @@ enum EstimateKind {
   TEMPLATE
 }
 
+/// What a room is: a take-off rule names the kinds it adds up, so a template works for any apartment.
+enum RoomKind {
+  RECEPTION
+  BEDROOM
+  BATHROOM
+  KITCHEN
+  CORRIDOR
+  BALCONY
+  OFFICE
+  OTHER
+}
+
+/// What a line's quantity is measured from (docs/modules/03-estimates-boq.md "Take-off").
+enum TakeoffMeasure {
+  FLOOR_AREA
+  CEILING_AREA
+  WALL_AREA
+  WALLS_AND_CEILING
+  WALL_TILES
+  FLOOR_AND_WALL_TILES
+  PERIMETER
+  SKIRTING
+  WATERPROOFING
+  DOOR_COUNT
+  DOOR_WIDTH
+  WINDOW_COUNT
+  WINDOW_AREA
+  ROOM_COUNT
+  LIGHT_POINTS
+  SOCKET_POINTS
+  WATER_POINTS
+  AC_UNITS
+  UNIT_AREA
+  SHEET // of a line only: the total of its measure sheet
+}
+
+/// An opening in the walls of a room.
+enum OpeningKind {
+  DOOR
+  WINDOW
+  /// A gap with neither: taken from walls and skirting, counted as nothing.
+  OPENING
+}
+
+/// A paper of something the client bought for the site.
+enum ClientPurchaseKind {
+  INVOICE
+  RETURN
+  DEPOSIT
+}
+
+/// Only COUNTED papers add up; the others stay in the register with the reason.
+enum ClientPurchaseState {
+  COUNTED
+  DUPLICATE
+  NO_VALUE
+  OUT_OF_SCOPE
+}
+
 enum EstimateStatus {
   DRAFT
   IN_REVIEW
@@ -813,26 +872,30 @@ model ItemCategory {
 }
 
 model CatalogItem {
-  id             String       @id @default(cuid())
-  code           String?      @unique
+  id             String          @id @default(cuid())
+  code           String?         @unique
   nameAr         String
   nameEn         String?
   descriptionAr  String?
   descriptionEn  String?
   clientLabelAr  String? // client-friendly wording for progress feed
   categoryId     String
-  category       ItemCategory @relation(fields: [categoryId], references: [id])
+  category       ItemCategory    @relation(fields: [categoryId], references: [id])
   unitId         String
-  unit           Unit         @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  unit           Unit            @relation(fields: [unitId], references: [id], onDelete: Restrict)
   supplierId     String?
-  supplier       Supplier?    @relation(fields: [supplierId], references: [id])
-  pricingMode    PricingMode  @default(BOM_PLUS_LABOR)
-  fixedUnitPrice Decimal?     @db.Decimal(14, 4) // when pricingMode = FIXED
-  revision       Int          @default(1) // bump on BOM/price-mode change
-  searchKey      String       @default("") // normalizeArabic(code + names + supplier), trigram-indexed (raw SQL)
-  isActive       Boolean      @default(true)
-  createdAt      DateTime     @default(now()) @db.Timestamptz(6)
-  updatedAt      DateTime     @updatedAt @db.Timestamptz(6)
+  supplier       Supplier?       @relation(fields: [supplierId], references: [id])
+  pricingMode    PricingMode     @default(BOM_PLUS_LABOR)
+  fixedUnitPrice Decimal?        @db.Decimal(14, 4) // when pricingMode = FIXED
+  revision       Int             @default(1) // bump on BOM/price-mode change
+  searchKey      String          @default("") // normalizeArabic(code + names + supplier), trigram-indexed (raw SQL)
+  isActive       Boolean         @default(true)
+  // the item's usual take-off: a line added to an estimate that has rooms gets its quantity from it
+  takeoffMeasure TakeoffMeasure?
+  takeoffRooms   RoomKind[]      @default([]) // empty = every room
+  takeoffFactor  Decimal         @default(1) @db.Decimal(14, 4)
+  createdAt      DateTime        @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime        @updatedAt @db.Timestamptz(6)
 
   components    ItemComponent[]
   laborRates    LaborRate[]
@@ -1129,63 +1192,71 @@ model Estimate {
   createdAt        DateTime     @default(now()) @db.Timestamptz(6)
   updatedAt        DateTime     @updatedAt @db.Timestamptz(6)
 
-  versions EstimateVersion[]
-  projects Project[]
+  versions        EstimateVersion[]
+  projects        Project[]
+  clientPurchases ClientPurchase[]
 
   @@index([clientId])
 }
 
 model EstimateVersion {
-  id                      String                   @id @default(cuid())
-  estimateId              String
-  estimate                Estimate                 @relation(fields: [estimateId], references: [id], onDelete: Restrict)
-  versionNo               Int
-  status                  EstimateStatus           @default(DRAFT)
-  regionId                String
-  region                  Region                   @relation(fields: [regionId], references: [id])
-  priceListAsOf           DateTime                 @db.Date // prices resolved as of this date
-  subtotalMaterials       Decimal                  @default(0) @db.Decimal(14, 2)
-  subtotalLabor           Decimal                  @default(0) @db.Decimal(14, 2)
-  directCost              Decimal                  @default(0) @db.Decimal(14, 2)
-  supervisionPct          Decimal                  @db.Decimal(6, 3)
-  supervisionAmount       Decimal                  @default(0) @db.Decimal(14, 2)
-  discountAmount          Decimal                  @default(0) @db.Decimal(14, 2)
-  discountReason          String? // internal; printed for the client only when discountReasonOnPdf
-  discountReasonOnPdf     Boolean                  @default(false)
-  taxPct                  Decimal                  @default(0) @db.Decimal(6, 3) // 0–100 (CHECK)
-  taxAmount               Decimal                  @default(0) @db.Decimal(14, 2)
-  grandTotal              Decimal                  @default(0) @db.Decimal(14, 2)
-  validUntil              DateTime?                @db.Date
-  notes                   String?
-  terms                   String?
-  submittedAt             DateTime?                @db.Timestamptz(6)
-  sentAt                  DateTime?                @db.Timestamptz(6) // freezes the version (children immutable via trigger)
-  acceptedAt              DateTime?                @db.Timestamptz(6)
-  acceptedById            String?
-  rejectedReason          String?
-  rejectedAt              DateTime?                @db.Timestamptz(6)
-  decisionChannel         EstimateDecisionChannel? // set once, with ACCEPTED/REJECTED
-  decidedById             String? // who recorded (staff) or made (portal client) the decision
-  decisionEvidenceAssetId String? // signed paper / screenshot (MediaAsset)
-  decisionEvidence        MediaAsset?              @relation("EstimateDecisionEvidence", fields: [decisionEvidenceAssetId], references: [id], onDelete: Restrict)
-  decisionNote            String? // what the client said when accepting (a rejection keeps it in rejectedReason)
-  editRevision            Int                      @default(0) // optimistic concurrency for the editor (409 on mismatch)
+  id                       String                   @id @default(cuid())
+  estimateId               String
+  estimate                 Estimate                 @relation(fields: [estimateId], references: [id], onDelete: Restrict)
+  versionNo                Int
+  status                   EstimateStatus           @default(DRAFT)
+  regionId                 String
+  region                   Region                   @relation(fields: [regionId], references: [id])
+  priceListAsOf            DateTime                 @db.Date // prices resolved as of this date
+  subtotalMaterials        Decimal                  @default(0) @db.Decimal(14, 2)
+  subtotalLabor            Decimal                  @default(0) @db.Decimal(14, 2)
+  directCost               Decimal                  @default(0) @db.Decimal(14, 2)
+  supervisionPct           Decimal                  @db.Decimal(6, 3)
+  supervisionAmount        Decimal                  @default(0) @db.Decimal(14, 2)
+  discountAmount           Decimal                  @default(0) @db.Decimal(14, 2)
+  discountReason           String? // internal; printed for the client only when discountReasonOnPdf
+  discountReasonOnPdf      Boolean                  @default(false)
+  taxPct                   Decimal                  @default(0) @db.Decimal(6, 3) // 0–100 (CHECK)
+  taxAmount                Decimal                  @default(0) @db.Decimal(14, 2)
+  grandTotal               Decimal                  @default(0) @db.Decimal(14, 2)
+  // what the client buys himself (Σ lines.clientMaterialsCost): never part of what he owes the company
+  clientMaterialsTotal     Decimal                  @default(0) @db.Decimal(14, 2)
+  superviseClientMaterials Boolean                  @default(false) // supervision % also on clientMaterialsTotal
+  waterproofUpstand        Decimal                  @default(0.3) @db.Decimal(14, 3) // m the insulation climbs the walls
+  validUntil               DateTime?                @db.Date
+  notes                    String?
+  terms                    String?
+  submittedAt              DateTime?                @db.Timestamptz(6)
+  sentAt                   DateTime?                @db.Timestamptz(6) // freezes the version (children immutable via trigger)
+  acceptedAt               DateTime?                @db.Timestamptz(6)
+  acceptedById             String?
+  rejectedReason           String?
+  rejectedAt               DateTime?                @db.Timestamptz(6)
+  decisionChannel          EstimateDecisionChannel? // set once, with ACCEPTED/REJECTED
+  decidedById              String? // who recorded (staff) or made (portal client) the decision
+  decisionEvidenceAssetId  String? // signed paper / screenshot (MediaAsset)
+  decisionEvidence         MediaAsset?              @relation("EstimateDecisionEvidence", fields: [decisionEvidenceAssetId], references: [id], onDelete: Restrict)
+  decisionNote             String? // what the client said when accepting (a rejection keeps it in rejectedReason)
+  editRevision             Int                      @default(0) // optimistic concurrency for the editor (409 on mismatch)
   // document snapshot written in the send UPDATE (the estimate/client rows may change later; a sent PDF never does)
-  titleSnapshot           String?
-  areaM2Snapshot          Decimal?                 @db.Decimal(14, 3)
-  regionNameSnapshot      String?
-  billToNameSnapshot      String?
-  billToPhoneSnapshot     String?
-  billToAddressSnapshot   String?
-  contentHash             String? // hash of the frozen snapshot
-  pdfAssetIds             Json? // { "client-summary": "<mediaId>", ... }
-  createdById             String?
-  createdAt               DateTime                 @default(now()) @db.Timestamptz(6)
+  titleSnapshot            String?
+  areaM2Snapshot           Decimal?                 @db.Decimal(14, 3)
+  regionNameSnapshot       String?
+  billToNameSnapshot       String?
+  billToPhoneSnapshot      String?
+  billToAddressSnapshot    String?
+  contentHash              String? // hash of the frozen snapshot
+  pdfAssetIds              Json? // { "client-summary": "<mediaId>", ... }
+  createdById              String?
+  createdAt                DateTime                 @default(now()) @db.Timestamptz(6)
 
-  sections     EstimateSection[]
-  lines        EstimateLine[]
-  paymentTerms EstimatePaymentTerm[]
-  projects     Project[]
+  sections      EstimateSection[]
+  lines         EstimateLine[]
+  rooms         EstimateRoom[]
+  measureSheets EstimateMeasureSheet[]
+  photos        EstimatePhoto[]
+  paymentTerms  EstimatePaymentTerm[]
+  projects      Project[]
 
   // partial unique index (raw SQL): at most one ACCEPTED version per estimate
   // trigger (raw SQL): inserted as DRAFT only; once sentAt is set only status (forward; ACCEPTED is final —
@@ -1211,40 +1282,157 @@ model EstimateSection {
   sortOrder  Int             @default(0)
   subtotal   Decimal         @default(0) @db.Decimal(14, 2)
   lines      EstimateLine[]
-  media      MediaAsset[]
+  media      MediaAsset[] // photos of the works, sorted by section once the project runs
+  photos     EstimatePhoto[] // printed in the estimate itself
+
+  @@unique([id, versionId])
+  @@index([versionId])
+}
+
+/// One space of the apartment as measured (الحصر). Sizes in metres, areas in m²; `count` identical spaces share a row.
+/// Frozen with its version, like the sections (triggers).
+model EstimateRoom {
+  id               String          @id @default(cuid())
+  versionId        String
+  version          EstimateVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  nameAr           String
+  kind             RoomKind        @default(OTHER)
+  count            Int             @default(1)
+  length           Decimal?        @db.Decimal(14, 3)
+  width            Decimal?        @db.Decimal(14, 3)
+  height           Decimal?        @db.Decimal(14, 3)
+  tileHeight       Decimal?        @db.Decimal(14, 3) // how high its walls are tiled; empty = up to the ceiling
+  floorArea        Decimal?        @db.Decimal(14, 3) // read from the drawing: replaces length × width
+  perimeter        Decimal?        @db.Decimal(14, 3) // read from the drawing: replaces 2 × (length + width)
+  ceilingDrop      Decimal         @default(0) @db.Decimal(14, 3) // m² of vertical gypsum drops, added to the ceiling
+  doorCount        Int             @default(0) // every door opening in its walls
+  doorWidth        Decimal         @default(0.9) @db.Decimal(14, 3)
+  doorHeight       Decimal         @default(2.2) @db.Decimal(14, 3)
+  windowCount      Int             @default(0)
+  windowWidth      Decimal         @default(0) @db.Decimal(14, 3)
+  windowHeight     Decimal         @default(0) @db.Decimal(14, 3)
+  lightPoints      Int             @default(0)
+  socketPoints     Int             @default(0)
+  waterPoints      Int             @default(0)
+  acUnits          Int             @default(0)
+  sortOrder        Int             @default(0)
+  level            String? // الدور ("الدور الأول"); empty in an apartment of one floor
+  floors           Int             @default(1) // how many floors are like its own (الدور المتكرر): the same for all its rooms
+  waterproofHeight Decimal?        @db.Decimal(14, 3) // how high its insulation climbs; empty = the version's height
+  wallExtra        Decimal         @default(0) @db.Decimal(14, 3) // m² of plastered walls added (a parapet, reveals) or taken away
+
+  openings EstimateRoomOpening[]
 
   @@index([versionId])
 }
 
+/// A door or window of another size than the room's own (doorCount × doorWidth × doorHeight, and the same for windows).
+model EstimateRoomOpening {
+  id        String       @id @default(cuid())
+  roomId    String
+  room      EstimateRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  kind      OpeningKind
+  count     Int          @default(1)
+  width     Decimal      @db.Decimal(14, 3)
+  height    Decimal      @db.Decimal(14, 3)
+  sortOrder Int          @default(0)
+
+  @@index([roomId])
+}
+
+/// كشف حصر: a measured list (masonry, demolition, façades, marble …) whose total is the quantity of the lines tied to it.
+/// The unit says which sizes count: m² length × width, m³ all three, a running metre the length, others the number.
+model EstimateMeasureSheet {
+  id        String          @id @default(cuid())
+  versionId String
+  version   EstimateVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  nameAr    String
+  unitCode  String
+  sortOrder Int             @default(0)
+
+  rows  EstimateMeasureRow[]
+  lines EstimateLine[]
+
+  @@unique([id, versionId])
+  @@index([versionId])
+}
+
+/// count × sizes, as much of it as is filled; `deduct` takes it away (an opening in a wall).
+model EstimateMeasureRow {
+  id        String               @id @default(cuid())
+  sheetId   String
+  sheet     EstimateMeasureSheet @relation(fields: [sheetId], references: [id], onDelete: Cascade)
+  place     String?
+  label     String?
+  deduct    Boolean              @default(false)
+  count     Decimal?             @db.Decimal(14, 3)
+  length    Decimal?             @db.Decimal(14, 3)
+  width     Decimal?             @db.Decimal(14, 3)
+  height    Decimal?             @db.Decimal(14, 3)
+  sortOrder Int                  @default(0)
+
+  @@index([sheetId])
+}
+
+/// A picture printed in the client's estimate: its cover (no section), or above the lines of a section.
+model EstimatePhoto {
+  id        String           @id @default(cuid())
+  versionId String
+  version   EstimateVersion  @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  sectionId String?
+  section   EstimateSection? @relation(fields: [sectionId, versionId], references: [id, versionId], onDelete: Cascade)
+  assetId   String
+  asset     MediaAsset       @relation("EstimatePhoto", fields: [assetId], references: [id], onDelete: Restrict)
+  captionAr String?
+  sortOrder Int              @default(0)
+
+  // partial unique index (raw SQL): one cover per version
+  @@index([versionId])
+  @@index([sectionId])
+  @@index([assetId])
+}
+
 model EstimateLine {
-  id                       String          @id @default(cuid())
-  versionId                String
-  version                  EstimateVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
-  sectionId                String
-  section                  EstimateSection @relation(fields: [sectionId], references: [id], onDelete: Cascade)
-  catalogItemId            String?
-  catalogItem              CatalogItem?    @relation(fields: [catalogItemId], references: [id])
-  catalogItemRevision      Int?
-  descriptionSnapshotAr    String
-  descriptionSnapshotEn    String?
-  unitSnapshot             String // unit code at snapshot time
-  pricingModeSnapshot      PricingMode     @default(BOM_PLUS_LABOR)
-  qty                      Decimal         @db.Decimal(14, 3)
-  contractorId             String?
-  contractor               Contractor?     @relation(fields: [contractorId], references: [id])
-  laborRateId              String?
-  laborRate                LaborRate?      @relation(fields: [laborRateId], references: [id], onDelete: Restrict)
-  laborUnitCostSnapshot    Decimal         @default(0) @db.Decimal(14, 4)
-  materialUnitCostSnapshot Decimal         @default(0) @db.Decimal(14, 4)
-  computedUnitPrice        Decimal         @default(0) @db.Decimal(14, 4)
-  overrideUnitPrice        Decimal?        @db.Decimal(14, 4) // CHECK: set ⇒ overrideReason + overrideById
-  overrideReason           String?
-  overrideById             String?
-  lineTotal                Decimal         @default(0) @db.Decimal(14, 2)
-  clientSuppliedMaterials  Boolean         @default(false) // client buys materials → only labour priced
-  clientNote               String? // "ملاحظات" column of the client PDF (e.g. the price depends on the chosen materials)
-  missingPrice             Boolean         @default(false)
-  sortOrder                Int             @default(0)
+  id                        String                @id @default(cuid())
+  versionId                 String
+  version                   EstimateVersion       @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  sectionId                 String
+  section                   EstimateSection       @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  catalogItemId             String?
+  catalogItem               CatalogItem?          @relation(fields: [catalogItemId], references: [id])
+  catalogItemRevision       Int?
+  descriptionSnapshotAr     String
+  descriptionSnapshotEn     String?
+  unitSnapshot              String // unit code at snapshot time
+  pricingModeSnapshot       PricingMode           @default(BOM_PLUS_LABOR)
+  qty                       Decimal               @db.Decimal(14, 3)
+  contractorId              String?
+  contractor                Contractor?           @relation(fields: [contractorId], references: [id])
+  laborRateId               String?
+  laborRate                 LaborRate?            @relation(fields: [laborRateId], references: [id], onDelete: Restrict)
+  laborUnitCostSnapshot     Decimal               @default(0) @db.Decimal(14, 4)
+  materialUnitCostSnapshot  Decimal               @default(0) @db.Decimal(14, 4)
+  computedUnitPrice         Decimal               @default(0) @db.Decimal(14, 4)
+  overrideUnitPrice         Decimal?              @db.Decimal(14, 4) // CHECK: set ⇒ overrideReason + overrideById
+  overrideReason            String?
+  overrideById              String?
+  lineTotal                 Decimal               @default(0) @db.Decimal(14, 2)
+  clientSuppliedMaterials   Boolean               @default(false) // client buys materials → only labour priced
+  clientNote                String? // "ملاحظات" column of the client PDF (e.g. the price depends on the chosen materials)
+  missingPrice              Boolean               @default(false)
+  sortOrder                 Int                   @default(0)
+  lineKey                   String? // the same line in every version of its estimate (null = this line's own id)
+  basis                     String? // internal: where the quantity or the price came from (shown in the comparison of versions)
+  takeoffMeasure            TakeoffMeasure? // the quantity is measured: Σ measure × takeoffFactor + takeoffExtra
+  measureSheetId            String? // with takeoffMeasure = SHEET (CHECK): a sheet of the same version
+  measureSheet              EstimateMeasureSheet? @relation(fields: [measureSheetId, versionId], references: [id, versionId], onDelete: NoAction, onUpdate: NoAction)
+  takeoffRooms              RoomKind[]            @default([]) // rooms of these kinds and the ones named below; neither = every room
+  takeoffRoomNames          String[]              @default([]) // "حمام الماستر": compared by roomKey, so a template's line finds the room of the next flat
+  takeoffFactor             Decimal               @default(1) @db.Decimal(14, 4)
+  takeoffExtra              Decimal               @default(0) @db.Decimal(14, 3)
+  qtyManual                 Boolean               @default(false) // typed by hand: the take-off no longer writes it
+  clientMaterialsCost       Decimal               @default(0) @db.Decimal(14, 2) // what the client pays for this line's materials himself
+  clientMaterialsFromPapers Boolean               @default(false) // the value comes from the register of papers, not typed
 
   components       EstimateLineComponent[]
   changeOrderLines ChangeOrderLine[]
@@ -1256,6 +1444,69 @@ model EstimateLine {
   @@index([catalogItemId])
   @@index([contractorId])
   @@index([laborRateId])
+  @@index([measureSheetId, versionId])
+}
+
+/// The register of what the client bought for his own site: the papers, what each line of the estimate got from them,
+/// and what is paid. It belongs to the client, not to the company's books (supplier bills are PurchaseInvoice).
+model ClientPurchase {
+  id               String              @id @default(cuid())
+  estimateId       String
+  estimate         Estimate            @relation(fields: [estimateId], references: [id], onDelete: Restrict)
+  kind             ClientPurchaseKind  @default(INVOICE)
+  state            ClientPurchaseState @default(COUNTED)
+  supplierName     String
+  number           String? // as printed
+  date             DateTime?           @db.Date
+  linesTotal       Decimal             @default(0) @db.Decimal(14, 2) // Σ lines as printed
+  netTotal         Decimal             @db.Decimal(14, 2) // what the paper comes to after its discount
+  note             String?
+  assetId          String? // scan or photo of the paper
+  asset            MediaAsset?         @relation("ClientPurchaseScan", fields: [assetId], references: [id], onDelete: Restrict)
+  clientMutationId String?             @unique // the form sends it once: a retry after a lost answer finds the paper
+  createdById      String?
+  createdAt        DateTime            @default(now()) @db.Timestamptz(6)
+  updatedAt        DateTime            @updatedAt @db.Timestamptz(6)
+
+  lines    ClientPurchaseLine[]
+  payments ClientPurchasePayment[]
+
+  @@index([estimateId, date])
+  @@index([assetId])
+}
+
+model ClientPurchaseLine {
+  id            String         @id @default(cuid())
+  purchaseId    String
+  purchase      ClientPurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  code          String?
+  descriptionAr String
+  unitCode      String?
+  qty           Decimal        @db.Decimal(14, 3)
+  unitPrice     Decimal        @db.Decimal(14, 4)
+  amount        Decimal        @db.Decimal(14, 2) // qty × unitPrice, as printed
+  netAmount     Decimal        @db.Decimal(14, 2) // its share of the paper's net total; Σ = netTotal
+  lineKey       String? // the estimate line it is for (EstimateLine.lineKey, or its id)
+  sortOrder     Int            @default(0)
+
+  @@index([purchaseId])
+  @@index([lineKey])
+}
+
+model ClientPurchasePayment {
+  id               String         @id @default(cuid())
+  purchaseId       String
+  purchase         ClientPurchase @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  date             DateTime       @db.Date
+  amount           Decimal        @db.Decimal(14, 2)
+  method           PaymentMethod?
+  reference        String?
+  note             String?
+  clientMutationId String?        @unique
+  createdById      String?
+  createdAt        DateTime       @default(now()) @db.Timestamptz(6)
+
+  @@index([purchaseId])
 }
 
 model EstimateLineComponent {
@@ -1608,6 +1859,7 @@ model PurchaseRequestLine {
 /// A supplier's bill (فاتورة مورد). Its lines say what receipts really cost; it is voided, never edited or deleted.
 model PurchaseInvoice {
   id               String              @id @default(cuid())
+  credit           Boolean             @default(false) // the supplier's credit note for goods taken back: lowers what they are owed
   supplierId       String
   supplier         Supplier            @relation(fields: [supplierId], references: [id])
   number           String? // the supplier's own number, as printed
@@ -1633,20 +1885,22 @@ model PurchaseInvoice {
   @@index([assetId])
 }
 
+/// On a credit note a line names a posted return to the supplier and what they credited for it.
 /// What one receipt cost according to the supplier's bill. The receipt itself is posted and never changes: the
 /// difference goes to the project as a cost entry (source PURCHASE_INVOICE, sourceId = this line) and the part of it
 /// that is still in the store moves the store's value.
 model PurchaseInvoiceLine {
   id              String          @id @default(cuid())
+  credit          Boolean         @default(false) // as its document (trigger)
   invoiceId       String
   invoice         PurchaseInvoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   movementId      String
   movement        StockMovement   @relation(fields: [movementId], references: [id], onDelete: Restrict)
   amount          Decimal         @db.Decimal(14, 2) // billed for this receipt (CHECK >= 0)
   costBefore      Decimal         @db.Decimal(14, 2) // what the receipt was posted at (0 when it had no cost)
-  returnedQty     Decimal         @default(0) @db.Decimal(14, 3) // base units the supplier had taken back by the bill's day
+  returnedQty     Decimal         @default(0) @db.Decimal(14, 3) // only on bills recorded net of a return, before credit notes (2026-12-27)
   returnedCost    Decimal         @default(0) @db.Decimal(14, 2) // what that already took off the site's cost
-  adjustment      Decimal         @db.Decimal(14, 2) // CHECK = amount − (costBefore − returnedCost)
+  adjustment      Decimal         @db.Decimal(14, 2) // CHECK: bill = amount − (costBefore − returnedCost), credit note = costBefore − amount
   stockValueDelta Decimal         @default(0) @db.Decimal(14, 2) // what the bill did to the store's value
   voidedAt        DateTime?       @db.Timestamptz(6) // with its bill
   voidValueDelta  Decimal?        @db.Decimal(14, 2) // what voiding took back from the store's value
@@ -1670,6 +1924,7 @@ model ContractorAssignment {
   basis        String // PER_UNIT, LUMPSUM, DAILY (CHECK); PER_UNIT/DAILY need agreedRate, LUMPSUM agreedTotal
   agreedRate   Decimal?   @db.Decimal(14, 4)
   agreedTotal  Decimal?   @db.Decimal(14, 2)
+  retentionPct Decimal    @default(0) @db.Decimal(6, 3) // held back from the value of his work until the assignment ends
   startedAt    DateTime?  @db.Date
   endedAt      DateTime?  @db.Date
   note         String?
@@ -1995,6 +2250,9 @@ model OvertimeRequest {
   status           RequestStatus @default(PENDING)
   decidedById      String?
   createdAt        DateTime      @default(now()) @db.Timestamptz(6)
+  // the employee's schedule when it was recorded: a schedule changed later never changes this day (null = none then)
+  scheduleStart    String?
+  scheduleEnd      String?
   // phase 8
   createdById      String?
   decidedAt        DateTime?     @db.Timestamptz(6)
@@ -2744,6 +3002,8 @@ model MediaAsset {
   paymentReceipts    ClientPayment[]      @relation("PaymentReceipt")
   contractorReceipts ContractorPayment[]  @relation("ContractorPaymentReceipt")
   supplierBills      PurchaseInvoice[]    @relation("PurchaseInvoiceScan")
+  clientPurchases    ClientPurchase[]     @relation("ClientPurchaseScan")
+  estimatePhotos     EstimatePhoto[]      @relation("EstimatePhoto")
   movementSignatures StockMovement[]      @relation("MovementSignature")
 
   // CHECK (raw SQL): a SELFIE is always INTERNAL (never reaches the portal)

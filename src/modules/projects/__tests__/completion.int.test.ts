@@ -274,6 +274,8 @@ describe("work done by each contractor", () => {
     expect(w!.paid).toBe("1000.00");
     expect(w!.difference).toBe("239.75");
 
+    expect([w!.heldPct, w!.held]).toEqual([null, null]); // nothing was agreed to be held back
+
     // a second rate on the same site: quantities only, never a guessed value
     await contractors.assignContractor(manager, {
       projectId,
@@ -295,6 +297,77 @@ describe("work done by each contractor", () => {
     );
     expect(seen.work[0]).toMatchObject({ value: null, paid: null, difference: null });
     expect(seen.work[0]!.lines[0]!.value).toBeNull();
+  });
+});
+
+describe("money held back from a contractor until hand-over", () => {
+  it("comes off what is due while he still works here, and is due once every one of his assignments ended", async () => {
+    const f = await buildAcceptedVersion(db, manager, { qty: "100" });
+    const { projectId } = await projects.createProject(manager, { fromVersionId: f.versionId });
+    const line = await db.estimateLine.findFirstOrThrow({ where: { versionId: f.versionId } });
+    const contractor = await db.contractor.create({ data: { name: "مقاول محارة", trades: ["محارة"] } });
+    const assign = async (retentionPct?: string) =>
+      (
+        await contractors.assignContractor(manager, {
+          projectId,
+          contractorId: contractor.id,
+          trade: "محارة",
+          basis: "PER_UNIT",
+          agreedRate: "85.5",
+          startedAt: "2026-11-01",
+          retentionPct,
+        })
+      ).assignmentId;
+    const first = await assign("10");
+    await db.contractorWorkLog.create({
+      data: {
+        projectId,
+        contractorId: contractor.id,
+        workDate: new Date("2026-11-02T00:00:00Z"),
+        estimateLineId: line.id,
+        qtyDone: "14.5",
+        createdById: manager.userId,
+      },
+    });
+    await contractors.recordContractorPayment(accountant, {
+      projectId,
+      contractorId: contractor.id,
+      amount: "1000",
+      method: "CASH",
+      paidAt: "2026-11-05",
+    });
+    const account = async (ctx = manager) => {
+      const all = await projectContractors(ctx, projectId);
+      const { value, heldPct, held, paid, difference } = all.work[0]!;
+      return { value, heldPct, held, paid, difference, agreed: all.assignments.map((a) => a.retentionPct) };
+    };
+    // 14.5 × 85.5 = 1239.75; 10 % = 123.975 → 123.98 stays; 1239.75 − 123.98 − 1000
+    const held = { value: "1239.75", heldPct: "10", held: "123.98", paid: "1000.00", difference: "115.77" };
+    expect(await account()).toEqual({ ...held, agreed: ["10"] });
+
+    // a second agreement at the same rate and percent: the work is not split between the two, so the last one releases it
+    const second = await assign("10");
+    await contractors.endAssignment(manager, { assignmentId: first, endedAt: "2026-11-20" });
+    expect(await account()).toMatchObject(held);
+    await contractors.endAssignment(manager, { assignmentId: second, endedAt: "2026-11-25" });
+    const released = { value: "1239.75", heldPct: "10", held: "0.00", difference: "239.75" };
+    expect(await account()).toMatchObject(released);
+
+    // two percents on one site: which work is held back is not known, so nothing is said to be
+    await assign("5");
+    expect(await account()).toMatchObject({ value: "1239.75", heldPct: null, held: null, difference: "239.75" });
+    const eng = await buildUser(db, { role: "SITE_ENGINEER" });
+    await projects.addMember(manager, { projectId, userId: eng.id, role: "SITE_ENGINEER" });
+    const seen = await account({ userId: eng.id, role: "SITE_ENGINEER", projectIds: [projectId] });
+    expect(seen).toEqual({
+      value: null,
+      heldPct: null,
+      held: null,
+      paid: null,
+      difference: null,
+      agreed: [null, null, null],
+    });
+    await expect(assign("101")).rejects.toThrow();
   });
 });
 

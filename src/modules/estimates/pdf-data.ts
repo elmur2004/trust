@@ -3,10 +3,11 @@
  * prices). Client variants are whitelisted: no cost split, labour, contractor or margin fields exist in them.
  */
 import type { db as Db, Tx } from "@/lib/db";
-import { bomRollup, D, estimateMargin, splitByPercents } from "@/lib/money";
+import { bomRollup, D, estimateMargin, finishingCost, splitByPercents } from "@/lib/money";
 import { dateOnly, todayCairo, workDateOf } from "@/lib/time";
 import { getSettings } from "@/modules/settings/service";
 import { companyInfo } from "@/pdf/company";
+import { planLevels, type PlanLevel } from "@/pdf/plan";
 import type { PdfVariant } from "./schema";
 
 export interface PdfLine {
@@ -25,10 +26,16 @@ export interface PdfLine {
   };
 }
 
+export interface PdfPhoto {
+  /** The file's key under the media root; the renderer embeds it (`src/pdf/photos.ts`). */
+  src: string;
+  caption: string | null;
+}
+
 export interface EstimatePdfData {
   variant: PdfVariant;
   draft: boolean;
-  company: { name: string; address: string; phone: string };
+  company: { name: string; address: string; phone: string; taxNo?: string };
   estimate: {
     number: string | null;
     title: string;
@@ -39,7 +46,11 @@ export interface EstimatePdfData {
     areaM2: string | null;
     client: { name: string; phone: string | null; address: string | null } | null;
   };
-  sections: { titleAr: string; subtotal: string; lines: PdfLine[] }[];
+  sections: { titleAr: string; subtotal: string; lines: PdfLine[]; photos: PdfPhoto[] }[];
+  /** The measured rooms, a plan per floor: names, kinds and areas only. Drawn on the client's cover. */
+  plan: PlanLevel[];
+  /** A picture for the cover in place of the drawing (a file's key, like the photos). */
+  cover: string | null;
   totals: {
     directCost: string;
     supervisionPct: string;
@@ -48,6 +59,8 @@ export interface EstimatePdfData {
     discountReason: string | null;
     taxAmount: string;
     grandTotal: string;
+    /** What the client buys himself, beside the estimate (null when there is none). */
+    clientMaterials: { total: string; finishingCost: string; supervised: boolean } | null;
     internal?: { subtotalMaterials: string; subtotalLabor: string; cost: string; margin: string; marginPct: string };
   };
   paymentTerms: { label: string; percent: string; amount: string }[];
@@ -73,8 +86,16 @@ export async function buildEstimatePdfData(
         include: { contractor: { select: { name: true } }, components: true },
       },
       paymentTerms: { orderBy: { sortOrder: "asc" } },
+      rooms: { orderBy: [{ sortOrder: "asc" }, { id: "asc" }], include: { openings: true } },
+      photos: {
+        orderBy: [{ sortOrder: "asc" }, { id: "asc" }],
+        include: { asset: { select: { storageKey: true, purgedAt: true } } },
+      },
     },
   });
+  // only a client's own document has pictures; a file deleted since is left out
+  const forClient = variant === "client-summary" || variant === "client-detailed";
+  const pictures = forClient ? v.photos.filter((p) => !p.asset.purgedAt) : [];
   const units = new Map(
     (await client.unit.findMany({ select: { code: true, nameAr: true } })).map((u) => [u.code, u.nameAr]),
   );
@@ -85,6 +106,9 @@ export async function buildEstimatePdfData(
     return {
       titleAr: sec.titleAr,
       subtotal: sec.subtotal.toFixed(2),
+      photos: pictures
+        .filter((p) => p.sectionId === sec.id)
+        .map((p) => ({ src: p.asset.storageKey, caption: p.captionAr })),
       lines: v.lines
         .filter((l) => l.sectionId === sec.id)
         .map((l): PdfLine => {
@@ -164,6 +188,8 @@ export async function buildEstimatePdfData(
           : null,
     },
     sections,
+    plan: forClient ? planLevels(v.rooms) : [],
+    cover: pictures.find((p) => !p.sectionId)?.asset.storageKey ?? null,
     totals: {
       directCost: v.directCost.toFixed(2),
       supervisionPct: D(v.supervisionPct).toString(),
@@ -172,6 +198,13 @@ export async function buildEstimatePdfData(
       discountReason: internal || v.discountReasonOnPdf ? v.discountReason : null,
       taxAmount: v.taxAmount.toFixed(2),
       grandTotal: v.grandTotal.toFixed(2),
+      clientMaterials: v.clientMaterialsTotal.gt(0)
+        ? {
+            total: v.clientMaterialsTotal.toFixed(2),
+            finishingCost: finishingCost(v.grandTotal, v.clientMaterialsTotal).toFixed(2),
+            supervised: v.superviseClientMaterials,
+          }
+        : null,
       ...(m
         ? {
             internal: {

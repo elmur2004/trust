@@ -3,6 +3,7 @@
  * (EGP, 2026 magnitudes). Idempotent: natural keys (codes, names); prices/rates are added only when a series is empty.
  */
 import type { PrismaClient } from "../src/generated/prisma/client";
+import type { Measure, RoomKind } from "../src/modules/estimates/takeoff";
 import { searchKeyOf } from "../src/lib/arabic";
 
 const FROM = new Date("2026-01-01T00:00:00Z");
@@ -431,6 +432,8 @@ const ITEMS: Item[] = [
   },
 ];
 
+const DRY: RoomKind[] = ["RECEPTION", "BEDROOM", "CORRIDOR", "OFFICE"];
+
 const SUPPLIERS: [name: string, category: string, phone: string][] = [
   ["شركة الأمل لورق الحائط", "ورق حائط", "01011112222"],
   ["مصنع النور للألوميتال", "ألوميتال وشيش", "01122223333"],
@@ -613,6 +616,36 @@ export async function seedCatalog(db: PrismaClient) {
       create: { parentItemId: items.get(p)!, childItemId: items.get(c)!, qtyRatio: ratio },
     });
   }
+
+  // what an estimate's take-off measures each item from: an estimate with rooms needs no typed quantities
+  const usual: [code: string, measure: Measure, rooms?: RoomKind[], factor?: string][] = [
+    ["PL-SP", "WALLS_AND_CEILING"],
+    ["PL-01", "WALLS_AND_CEILING"],
+    ["EL-PT", "LIGHT_POINTS"],
+    ["EL-SW", "LIGHT_POINTS"],
+    ["EL-SK", "SOCKET_POINTS"],
+    ["EL-SO", "SOCKET_POINTS"],
+    ["PB-W", "WATER_POINTS"],
+    ["PB-D", "ROOM_COUNT", ["BATHROOM", "KITCHEN"], "3"],
+    ["PB-MX", "ROOM_COUNT", ["BATHROOM", "KITCHEN"], "2"],
+    ["PB-VL", "ROOM_COUNT", ["BATHROOM", "KITCHEN"], "2"],
+    ["IN-WP", "WATERPROOFING", ["BATHROOM"]],
+    ["FL-PRC", "FLOOR_AREA", DRY],
+    ["FL-CER", "FLOOR_AREA", ["BATHROOM", "KITCHEN", "BALCONY"]],
+    ["FL-SKR", "SKIRTING", DRY],
+    ["WL-CER", "WALL_TILES", ["BATHROOM", "KITCHEN"]],
+    ["PT-PL", "WALLS_AND_CEILING", DRY],
+    ["PT-OIL", "DOOR_COUNT", [], "4"],
+    ["GB-CL", "CEILING_AREA", ["BATHROOM", "KITCHEN", "CORRIDOR"]],
+    ["GB-LT", "PERIMETER", ["RECEPTION"]],
+    ["AL-WN", "WINDOW_AREA"],
+    ["CO-DR", "DOOR_COUNT"],
+  ];
+  for (const [code, takeoffMeasure, takeoffRooms = [], takeoffFactor = "1"] of usual)
+    await db.catalogItem.updateMany({
+      where: { code, takeoffMeasure: null },
+      data: { takeoffMeasure, takeoffRooms, takeoffFactor },
+    });
 
   return { materials: materials.size, items: items.size, suppliers: suppliers.size, contractors: contractors.size };
 }

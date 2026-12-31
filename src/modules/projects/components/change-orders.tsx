@@ -604,7 +604,7 @@ function AddLineDialog({
               </Field>
             </div>
           ) : null}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="phone-pair gap-3 sm:grid-cols-2">
             <Field id="cl-qty" label={t("qtyDelta")}>
               <Input
                 id="cl-qty"
@@ -683,7 +683,7 @@ function EditLineDialog({
             );
           }}
         >
-          <div className="grid grid-cols-2 gap-3">
+          <div className="phone-pair gap-3 sm:grid-cols-2">
             <Field id="el-qty" label={t("qtyDelta")}>
               <Input
                 id="el-qty"

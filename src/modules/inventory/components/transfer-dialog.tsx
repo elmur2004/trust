@@ -141,7 +141,7 @@ export function TransferDialog({
               <p className="text-sm text-warning-700">{t("nothingToTransfer")}</p>
             ) : null}
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="phone-pair gap-3 sm:grid-cols-2">
             <Field id="tr-qty" label={t("qty")}>
               <Input
                 id="tr-qty"

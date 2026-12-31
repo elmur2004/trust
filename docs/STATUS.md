@@ -6,6 +6,126 @@ _Update at the end of every task._
 
 **All phases (0–9) done** (2026-11-29). Phase 9 — Dashboards, notifications, settings and hardening: done. Defaults applied without owner answers are in `docs/00-requirements.md` §5 (Phase 0–9 decisions — owner to confirm). Git on `main`, pushed to `origin` = `https://github.com/elmur2004/trust.git` (first commit 2026-11-29).
 
+## Take-off workbooks, pictures and the new estimate document (2026-12-31)
+
+The owner shared the folder a project is measured and priced in: TRUST had to hold such a project, the estimate had to
+come out of it as automatically as possible, and its design had to be "very modern, very creative". Findings and
+defaults: `docs/00-requirements.md` §5 "Take-off workbooks, pictures and the new estimate document (2026-12-31)".
+
+**Built**
+
+- **The office's take-off workbook makes the estimate**: "new estimate" and the take-off page read it. Walls measured
+  room by room become rooms with their own openings; every other table becomes a measure sheet; each line finds what it
+  is measured from. Totals the file got wrong are listed and not copied.
+- **Measure sheets (كشوف الحصر)**: lists of pieces with their sizes for what is not measured by the room.
+- **Floors**: rooms stand by floor, fold away, and a typical floor is entered once with the number of floors like it.
+- **A new document for the client**: a cover with a plan drawn from the rooms (or a picture), the estimate at a glance,
+  the works, and a sheet to sign. Pictures under the sections. Versions already sent keep the file they were sent with.
+- **Excel** drawn again: ready to print on A4, the measure sheets in the office's copy with live totals.
+- **Contractors**: a percent held back until the hand-over (خصم لحين التسليم) in the account of their work.
+- **Hidden rows of an Excel estimate** are marked, like the lines repeated under one section, and each line can be left out
+  before it is written: a sheet's total holds them, and its paper does not show them.
+- **Each surface in one line**: the first guesses look at all the lines of the estimate together. Floors one line lays are
+  left out of another's "walls and floors", tiles that name no floors go where no other floor is, doors are counted from
+  the list of the doors without the apartment's own. A floor in two lines, or in none, is said beside the line, and one
+  filter shows only what needs a look.
+- **Prices of an imported template** are the ones its estimates get, until an item is given a new price in the catalog;
+  the same words at two prices in one file are two items.
+
+**Checked against the owner's files** (kept out of the repository): the apartment that came with both its take-off and
+its estimate. The estimate became the template (its prices and lump sums), the take-off file alone gave the quantities.
+Of 90 lines, 65 kept their quantity and 25 were measured again. The direct cost came within 0.2 % of the old one, and line
+by line the differences add up to less than 1 %. Two lines come at zero and are marked: the take-off does not hold them.
+
+**Found and fixed on the way**
+
+- A copy for another client, and a template saved from an estimate, carried the first client's rooms, which are drawn on
+  the cover of the document, the quantities they gave, and the notes written to that client. All of it stays behind now,
+  and changing the client of an estimate that holds pictures, rooms, materials or notes asks first.
+- An estimate made from an imported template took the catalog's older price wherever the item was known already, and the
+  first of two prices where a file had the same words twice; nothing said so. A price typed on a template is kept too.
+- The price-list import could give a new price to the wrong one of two items with the same name: it goes by the category,
+  or asks for the code.
+- A line kept the quantity of rooms or a sheet that were no longer there, or whose sheet was emptied; it goes to zero and
+  keeps the version in draft.
+- Two baths on one floor were taken for a floor that repeats twice: the repeat is a number of the floor itself now, taken
+  when its name is written, not at every letter.
+- Reading Excel: a formula that comes to zero was read as text, a subtotal without a word beside it as one more row, and
+  the size limit could be passed by a file that lies about itself; .csv had no limit. A fingerprint file with one cell far
+  to the right filled the memory.
+- Reading .csv: codes lost their leading zeros and 03-04-2026 was guessed to be the 4th of March; cells are read as they
+  are written.
+- Two rooms of one name were mixed up when their file was read again, and replacing a unit by another kept what was
+  typed by hand for the first.
+- Figures larger than a column holds were an error of the server; they are said to be too large.
+- File fields spoke the browser's language, and a workbook corrected and picked again was not read again.
+- PDFs: titles that start a page left their marks at the foot of the page before, the header was on the first page only,
+  the currency was printed on the wrong side of the figure, and the headline font was stored as one drawing per letter
+  (the files are up to four times smaller now, and their text is text).
+- Lists on a phone: labels ran into each other with text at 200 %, and an invoice with two states covered its number.
+- The import page said "in the file" without the total it was about: a figure given to a text that has no place for it is
+  not drawn. `i18n/used-keys.test.ts` checks every such text now.
+- The seed wrote sizes into measure sheets where their unit does not count them; the server refuses that now.
+
+**Database**: `20261231090000_measure_sheets`.
+
+**Checks (2026-12-31)**
+
+- Lint, formatting and typecheck clean; the production build passes; a fresh database migrates and seeds.
+- 1,506 unit tests, 7 PDF tests and the full integration suite in four parts (140 + 185 + 98 + 116) pass, with the
+  ledger reconciliation after every integration file.
+- All 63 browser tests pass in one run, on the production build with a fresh database.
+- The owner's files went through the screens at 1440, 390 and 320 px, and at 390 px with text at 200 %: nothing runs off
+  the page. Every page of the client's PDF was looked at.
+- `schema-guardian`, `ledger-money-reviewer`, `authz-auditor` and `rtl-ui-reviewer` ran on the change; their findings are
+  fixed.
+
+**Left**
+
+- Reading a workbook knows the words of the files seen so far. A tab it does not understand is listed as "nothing read
+  from it"; its numbers can be pasted into a measure sheet.
+- Plumbing and electricity points are not in the office's take-off, so lines measured by points stay at zero until typed.
+- A template saved before this version may hold a note written to one client beside a line; look through them once.
+
+## Fast estimate, icon launcher and three owner decisions (2026-12-27)
+
+The owner sent the revised-estimate workbook of a real apartment and asked for everything in it to be possible in TRUST,
+so that an estimate comes out as fast as possible for any client; and for icons "like Odoo" instead of the side menu.
+Decisions and defaults: `docs/00-requirements.md` §5 "Fast estimate and the icon launcher (2026-12-27)".
+
+**Built**
+
+- **Take-off (الحصر)**: rooms once, and the quantities, materials and total of every linked line follow. Templates and
+  catalog items carry the rule, so a new client needs room sizes only.
+- **From Excel**: `/estimates/import` turns an office's sheet into a template or an estimate, with a preview, the total
+  read, and every row it left out or that does not add up.
+- **What the client buys**: a register of papers, returns, deposits and payments per estimate; their value lands on the
+  lines, apart from what is owed to the company.
+- **Comparing versions** line by line, and **Excel out** with live formulas (a client copy and an office copy).
+- **Launcher**: `/home` and `/home/[app]`; the side menu is gone.
+- **Owner decisions**: supplier credit notes beside full bills; overtime keeps the schedule it was recorded under;
+  zero-price preparation quotations.
+
+**Found and fixed on the way**
+
+- `lib/xlsx-read.ts`: the three importers opened any .xlsx without a limit on what it unpacks to.
+- Copy missing on the CRM tables and the bills page; `i18n/used-keys.test.ts` now checks every key used in code.
+- Long options in a select ran under its arrow; the top bar overlapped on a phone with text at 200%.
+
+**Database**: `20261227090000_credit_notes_overtime_schedule`, `20261227150000_fast_estimate`.
+
+**Checks (2026-12-27)**
+
+- Shipped together with the work of 2026-12-31 above and checked with it. The same four reviewers ran on this part on
+  its own, and their findings are fixed.
+
+**Left**
+
+- Overtime paid without a request (a policy setting) is not recorded anywhere, so it still follows the current schedule.
+- New screens without their own e2e spec: credit notes, leave and manual days, field visits, client files, exports.
+- A real iPhone and Android phone, a real screen reader, address search against the live service, and the Dokploy
+  deployment (not visible from this machine). `scripts/perf/dashboard-queries.ts` was not rerun.
+
 ## Completion of the phase-1 scope (2026-12-26)
 
 Every gap the specs still had before go-live was built, tests first. Defaults applied without an owner answer, and the
@@ -537,14 +657,13 @@ Requirements, architecture, roadmap, module specs, screens, design system, Prism
 
 ## Known gaps
 
-- From the 2026-12-20 audit, not built and not listed before: two of the three owner charts in docs/modules/11 ("estimates sent vs accepted" and "stock variance by project"; only "collected vs spent" exists); confirming or rejecting a transfer takes no `clientMutationId` (a repeat is refused by the movement's status, not replayed); the late-grace setting `attendance.graceLateMin` is not read (question 1 in §5).
+- From the 2026-12-20 audit: confirming or rejecting a transfer takes no `clientMutationId` (a repeat is refused by the movement's status, not replayed).
 - The local demo database (`trust`) holds leftovers of old e2e runs (cement receipts of 888,888 t and 999,999 t), so its dashboards show absurd figures; reseed it before a demo.
 
 - **`.env` must be edited by the owner** (Claude is not allowed to edit it): set `DATABASE_URL` to port **5433**, add `TEST_DATABASE_URL`, and fill `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` (push is skipped without them) — see `.env.example`. Until then commands need `DATABASE_URL=… pnpm …`.
 - The first push to GitHub is done; CI is green there since 2026-12-20. `.gitignore` keeps out `.env*` (except the two examples) and build output.
 - Docker not installed locally: image builds and Testcontainers were not exercised on this machine (integration tests ran against the local cluster via `TEST_DATABASE_URL`).
 - ESLint held at 9.39.x (past end of support) until eslint-config-next supports ESLint 10. `@types/web-push` 3.x does not match web-push 4's named exports (use named imports).
-- Quick-create in the top bar is not built (search and notifications are, phase 9).
 - Page `<title>`s are hard-coded Arabic (not yet from `messages/*.json`).
 - Production runs the app as `trust_app` (`deploy/db/roles.sql`, DML only); the runbook's first-deploy steps must be followed or the guards can be disabled by the app.
 - DB guards still service-enforced only (revisit with the ledger reviewer when each phase lands): `ProjectCostEntry` immutability (AuditLog is append-only by trigger since phase 9); negative `discountAmount` and empty-string reasons (phase 2); reversing a posted TRANSFER_IN; a rejected reversal/TRANSFER_IN uses up the movement's only slot (phase 4). Soft references without FK: `Material.purchaseUnitId`, `MaterialUnitConversion` units, `CustodyTransaction.settlementId` (no settlement model yet).

@@ -10,7 +10,7 @@ test.describe("reports and gallery (phase 6)", () => {
   test.setTimeout(120_000);
 
   test("review: flagged first; reject needs a comment; the decision sticks", async ({ page }) => {
-    await login(page, "mahmoud", undefined, /\/dashboard$/);
+    await login(page, "mahmoud", undefined, /\/home$/);
     await page.goto("/reports");
     await expect(page.getByRole("heading", { name: "الديلي ريبورت" })).toBeVisible();
     // not today's reports: the field e2e keeps writing those (a reviewed day takes no more changes)
@@ -42,7 +42,7 @@ test.describe("reports and gallery (phase 6)", () => {
   test("gallery: publish two photos; the client sees only approved ones; an internal id is refused", async ({
     page,
   }) => {
-    await login(page, "mahmoud", undefined, /\/dashboard$/);
+    await login(page, "mahmoud", undefined, /\/home$/);
     const pid = process.env.E2E_PRJ_2026_0001!;
     await page.goto(`/projects/${pid}/photos?v=INTERNAL`);
     const internal = page.locator("main ul img");

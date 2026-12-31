@@ -14,6 +14,7 @@ import { toLatinDigits } from "@/lib/digits";
 import type { Prisma } from "@/generated/prisma/client";
 import { Conflict, NotFound, Validation } from "@/lib/errors";
 import { addDays, asDbDate, cairoTimeToUtc, dateOnly, dmy, workDateOf } from "@/lib/time";
+import { loadSheets } from "@/lib/xlsx-read";
 import { notifyRoles } from "@/modules/notifications/service";
 import { PAYROLL_FROZEN } from "@/modules/payroll/frozen";
 import { deriveDayInTx, rederiveInTx } from "./core";
@@ -21,6 +22,7 @@ import { isWorkingDay, normalizePunches, punchProblems, type Punch } from "./rul
 import { releasePunchesInput, type FingerprintMapping } from "./schema";
 
 const MAX_ROWS = 20_000;
+const MAX_COLUMNS = 200;
 
 const ALIASES = {
   ref: [
@@ -59,7 +61,8 @@ function cellString(v: ExcelJS.CellValue): string {
     if (iso.startsWith("1899-12-30") || iso.startsWith("1899-12-31")) return iso.slice(11, 19);
     return iso.slice(0, 19).replace("T", " ");
   }
-  if (typeof v === "object" && "result" in v) return cellString(v.result as ExcelJS.CellValue);
+  if (typeof v === "object" && ("formula" in v || "sharedFormula" in v))
+    return cellString(v.result as ExcelJS.CellValue);
   if (typeof v === "object" && "richText" in v) return v.richText.map((r) => r.text).join("");
   if (typeof v === "object" && "text" in v) return String(v.text);
   return String(v);
@@ -123,21 +126,16 @@ export async function parseFingerprintFile(
   filename: string,
   chosen?: FingerprintMapping,
 ): Promise<ParsedFile> {
-  const wb = new ExcelJS.Workbook();
-  if (filename.toLowerCase().endsWith(".csv")) {
-    const { Readable } = await import("node:stream");
-    // keep every cell as text: exceljs would turn dates into local-time Dates and "00123" into 123
-    await wb.csv.read(Readable.from(buf), { map: (v: unknown) => v } as never);
-  } else {
-    await wb.xlsx.load(buf as unknown as ArrayBuffer);
-  }
-  const ws = wb.worksheets[0];
+  const ws = (await loadSheets(buf, filename)).worksheets[0];
   if (!ws) throw Validation("الملف فاضي", [{ message: "EMPTY_FILE" }]);
-  if (ws.rowCount > MAX_ROWS + 1) throw Validation("الملف كبير قوي", [{ message: "TOO_MANY_ROWS" }]);
+  // one cell far to the side makes every row as wide
+  if (ws.rowCount > MAX_ROWS + 1 || ws.columnCount > MAX_COLUMNS)
+    throw Validation("الملف كبير قوي", [{ message: "TOO_MANY_ROWS" }]);
   const rows: string[][] = [];
   ws.eachRow({ includeEmpty: false }, (row) => {
     const cells: string[] = [];
-    row.eachCell({ includeEmpty: true }, (c, col) => (cells[col - 1] = cellString(c.value).trim()));
+    // (asking for the empty ones too would make a cell of each)
+    row.eachCell({ includeEmpty: false }, (c, col) => (cells[col - 1] = cellString(c.value).trim()));
     rows.push(Array.from({ length: cells.length }, (_, i) => cells[i] ?? ""));
   });
   const [headers = [], ...data] = rows;

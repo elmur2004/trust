@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { normalizeNumberInput } from "@/lib/digits";
 import { zBomQty, zFactor, zPct, zQtyPositive, zRate, zSignedPct } from "@/lib/money";
+import { MEASURES, ROOM_KINDS } from "@/modules/estimates/takeoff";
 
 export const zId = z.string().min(1).max(64);
 const zName = z.string().trim().min(1).max(200);
@@ -146,6 +147,14 @@ export const itemInput = z
     supplierId: zOptId,
     pricingMode: z.enum(PRICING_MODES).default("BOM_PLUS_LABOR"),
     fixedUnitPrice: zRate.nullish().or(z.literal("").transform(() => null)),
+    /** What an estimate's take-off measures this item from. Left out: what the item has stays. */
+    takeoff: z
+      .object({
+        measure: z.enum(MEASURES).nullable(),
+        rooms: z.array(z.enum(ROOM_KINDS)).max(ROOM_KINDS.length).default([]),
+        factor: zRate.refine((v) => Number(v) > 0, { message: "FACTOR_POSITIVE" }).default("1"),
+      })
+      .optional(),
   })
   .refine((v) => v.pricingMode === "FIXED" || !v.fixedUnitPrice, {
     message: "FIXED_PRICE_ONLY_FIXED",

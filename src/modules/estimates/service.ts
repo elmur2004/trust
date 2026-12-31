@@ -12,13 +12,13 @@ import { db, type Tx } from "@/lib/db";
 import { Conflict, isDomainError, Locked, NotFound, Validation } from "@/lib/errors";
 import {
   bundleQty,
-  componentLine,
   D,
   estimateTotals,
   lineUnitPrice,
   percentsSumTo100,
   round4,
   sectionSubtotals,
+  sum,
   ZERO,
   type Decimal,
   type DecimalLike,
@@ -28,12 +28,34 @@ import { nextNumber } from "@/lib/sequence";
 import { addDays, asDbDate, dateOnly, todayCairo, workDateOf } from "@/lib/time";
 import { cancelOpen, requestApproval } from "@/modules/approvals/service";
 import { advanceStageInTx, clientEvent } from "@/modules/crm/service";
+import { itemText } from "@/modules/catalog/item-text";
 import { resolveItemCost } from "@/modules/catalog/resolve";
 import { getSettings } from "@/modules/settings/service";
 import { estimatePdfKey } from "@/pdf/keys";
 import { assertPrepPaid } from "./prep";
 import { contentHashOf, type SnapshotInput } from "./hash";
-import type { AddLineInput, CreateInput, CustomLineInput, DecisionInput, HeaderInput, UpdateLineInput } from "./schema";
+import { syncClientMaterials } from "./purchases/sync";
+import {
+  applyTakeoff,
+  forgetApartment,
+  itemRule,
+  materialFor,
+  MAX_MONEY,
+  measuredLines,
+  ruleOf,
+  typedOver,
+  zeroMeasured,
+  type LineRule,
+} from "./takeoff-core";
+import type {
+  AddLineInput,
+  CreateInput,
+  CustomLineInput,
+  DecisionInput,
+  HeaderInput,
+  TemplateInput,
+  UpdateLineInput,
+} from "./schema";
 
 type VersionRow = { id: string; estimateId: string; status: string; editRevision: number; versionNo: number };
 
@@ -46,7 +68,7 @@ async function lockVersion(tx: Tx, versionId: string): Promise<VersionRow> {
 }
 
 /** A DRAFT version, locked; `expectedRevision` (editor) → 409 when someone else saved in between. */
-async function draftVersion(tx: Tx, versionId: string, expectedRevision?: number) {
+export async function draftVersion(tx: Tx, versionId: string, expectedRevision?: number) {
   const v = await lockVersion(tx, versionId);
   if (v.status !== "DRAFT")
     throw Locked("المقايسة دي مش مسودة: رجّعها للتعديل أو اعمل نسخة جديدة", { status: v.status });
@@ -67,7 +89,7 @@ async function versionOfSection(tx: Tx, sectionId: string) {
   return s.versionId;
 }
 
-const log = (
+export const log = (
   tx: Tx,
   ctx: Ctx,
   action: AuditAction,
@@ -83,7 +105,7 @@ const log = (
 export async function recomputeTotals(tx: Tx, versionId: string) {
   const v = await tx.estimateVersion.findUniqueOrThrow({
     where: { id: versionId },
-    select: { supervisionPct: true, discountAmount: true, taxPct: true },
+    select: { supervisionPct: true, discountAmount: true, taxPct: true, superviseClientMaterials: true },
   });
   const lines = await tx.estimateLine.findMany({
     where: { versionId },
@@ -96,6 +118,7 @@ export async function recomputeTotals(tx: Tx, versionId: string) {
       laborUnitCostSnapshot: true,
       overrideUnitPrice: true,
       clientSuppliedMaterials: true,
+      clientMaterialsCost: true,
       lineTotal: true,
     },
   });
@@ -107,8 +130,17 @@ export async function recomputeTotals(tx: Tx, versionId: string) {
       overrideUnitPrice: l.overrideUnitPrice,
       clientSuppliedMaterials: l.clientSuppliedMaterials,
     })),
-    { supervisionPct: v.supervisionPct, discount: v.discountAmount, taxPct: v.taxPct },
+    {
+      supervisionPct: v.supervisionPct,
+      discount: v.discountAmount,
+      taxPct: v.taxPct,
+      clientMaterials: sum(lines.map((l) => l.clientMaterialsCost)),
+      superviseClientMaterials: v.superviseClientMaterials,
+    },
   );
+  const { lineTotals, ...header } = t;
+  if ([...lineTotals, ...Object.values(header)].some((x) => x.abs().gte(MAX_MONEY)))
+    throw Validation("الإجمالي أكبر من المسموح", [{ message: "TOTAL_TOO_LARGE" }]);
   for (const [i, l] of lines.entries())
     if (!l.lineTotal.eq(t.lineTotals[i]!))
       await tx.estimateLine.update({ where: { id: l.id }, data: { lineTotal: t.lineTotals[i]! } });
@@ -127,6 +159,7 @@ export async function recomputeTotals(tx: Tx, versionId: string) {
       supervisionAmount: t.supervisionAmount,
       taxAmount: t.taxAmount,
       grandTotal: t.grandTotal,
+      clientMaterialsTotal: t.clientMaterialsTotal,
       editRevision: { increment: 1 },
     },
   });
@@ -139,14 +172,28 @@ type LineData = Omit<Prisma.EstimateLineUncheckedCreateInput, "versionId" | "sec
 type ComponentData = Omit<Prisma.EstimateLineComponentUncheckedCreateInput, "lineId">;
 
 /** Prices a catalog line now (region + date + contractor) and builds its BOM snapshot rows. */
-async function priceCatalogLine(
+export async function priceCatalogLine(
   tx: Tx,
-  input: { catalogItemId: string; qty: DecimalLike; contractorId?: string | null; clientSuppliedMaterials?: boolean },
+  input: {
+    catalogItemId: string;
+    qty: DecimalLike;
+    contractorId?: string | null;
+    clientSuppliedMaterials?: boolean;
+    /** What the line says now, when it is priced again. */
+    text?: string;
+  },
   at: { regionId: string; at: string },
 ): Promise<{ line: LineData; components: ComponentData[] }> {
   const item = await tx.catalogItem.findUnique({
     where: { id: input.catalogItemId },
-    select: { nameAr: true, nameEn: true, pricingMode: true, isActive: true, unit: { select: { code: true } } },
+    select: {
+      nameAr: true,
+      nameEn: true,
+      descriptionAr: true,
+      pricingMode: true,
+      isActive: true,
+      unit: { select: { code: true } },
+    },
   });
   if (!item) throw NotFound("البند");
   if (!item.isActive) throw Validation("البند ده مؤرشف", [{ message: "INACTIVE_REFERENCE" }]);
@@ -172,7 +219,7 @@ async function priceCatalogLine(
     line: {
       catalogItemId: input.catalogItemId,
       catalogItemRevision: cost.revision,
-      descriptionSnapshotAr: item.nameAr,
+      descriptionSnapshotAr: itemText(item, input.text),
       descriptionSnapshotEn: item.nameEn,
       unitSnapshot: item.unit.code,
       pricingModeSnapshot: item.pricingMode,
@@ -197,13 +244,22 @@ async function priceCatalogLine(
           wastePct: c.wastePct,
           unitPriceSnapshot: unitPrice,
           materialPriceId: c.materialPriceId,
-          ...componentLine(input.qty, { qtyPerUnit: c.qtyPerUnit, wastePct: c.wastePct, unitPrice }),
+          ...materialFor(input.qty, { qtyPerUnit: c.qtyPerUnit, wastePct: c.wastePct, unitPrice }),
         };
       }),
   };
 }
 
-async function nextLineOrder(tx: Tx, sectionId: string) {
+const NOT_EDITED = { overrideUnitPrice: null, overrideReason: null, overrideById: null };
+/** A price edited on a template stands until its item is given another price of its own in the catalog. */
+const officePriceStands = (
+  l: { pricingModeSnapshot: LineData["pricingModeSnapshot"]; computedUnitPrice: Decimal },
+  now: LineData,
+) =>
+  l.pricingModeSnapshot === now.pricingModeSnapshot &&
+  (now.pricingModeSnapshot !== "FIXED" || l.computedUnitPrice.eq(String(now.computedUnitPrice)));
+
+export async function nextLineOrder(tx: Tx, sectionId: string) {
   const last = await tx.estimateLine.findFirst({
     where: { sectionId },
     orderBy: { sortOrder: "desc" },
@@ -212,17 +268,17 @@ async function nextLineOrder(tx: Tx, sectionId: string) {
   return (last?.sortOrder ?? -1) + 1;
 }
 
-async function insertLine(
+export async function insertLine(
   tx: Tx,
   versionId: string,
   sectionId: string,
   priced: { line: LineData; components: ComponentData[] },
-  extra: { clientNote?: string | null } = {},
+  extra: Partial<LineRule> & { clientNote?: string | null; basis?: string | null } = {},
 ) {
   return tx.estimateLine.create({
     data: {
       ...priced.line,
-      ...(extra.clientNote ? { clientNote: extra.clientNote } : {}),
+      ...extra,
       versionId,
       sectionId,
       sortOrder: await nextLineOrder(tx, sectionId),
@@ -232,32 +288,85 @@ async function insertLine(
   });
 }
 
-async function versionPricing(tx: Tx, versionId: string) {
+export async function versionPricing(tx: Tx, versionId: string) {
   const v = await tx.estimateVersion.findUniqueOrThrow({ where: { id: versionId }, select: { regionId: true } });
   return { regionId: v.regionId, at: todayCairo() };
 }
 
 // ───────────── create / copy / templates ─────────────
 
-/** What a re-priced copy could not take to today's prices, for the screen to say. */
+/** What of a re-priced copy is not what its source shows at today's prices, for the screen to say. */
 export interface CopyNotes {
-  /** Lines of an archived item (or one that can't be priced now): old costs kept, hand price dropped. */
+  /** Lines of an archived item (or one that can't be priced now): old costs kept. */
   keptOldPrices: number;
+  /** Lines of a template whose edited price gave way to the new one of their item. */
+  newPrices: number;
   /** Lines whose contractor is archived: priced at the general labour rate. */
   lostContractor: number;
 }
 
+/** What the office writes beside a line of any client, at a tap. */
+const usualClientNote = async (tx: Tx) => (await getSettings(tx, ["estimate.materialsNote"]))["estimate.materialsNote"];
+
+/** Copies the measured rooms and sheets; answers the id each sheet has in the copy. */
+async function copyMeasures(tx: Tx, fromVersionId: string, toVersionId: string) {
+  const rooms = await tx.estimateRoom.findMany({ where: { versionId: fromVersionId }, include: { openings: true } });
+  const plain = rooms.filter((r) => !r.openings.length);
+  if (plain.length)
+    await tx.estimateRoom.createMany({
+      data: plain.map(({ id: _id, openings: _o, ...x }) => ({ ...x, versionId: toVersionId })),
+    });
+  for (const { id: _id, openings, ...x } of rooms.filter((r) => r.openings.length))
+    await tx.estimateRoom.create({
+      data: {
+        ...x,
+        versionId: toVersionId,
+        openings: { create: openings.map(({ id: _o, roomId: _r, ...o }) => o) },
+      },
+    });
+  const ids = new Map<string, string>();
+  for (const { id, rows, ...x } of await tx.estimateMeasureSheet.findMany({
+    where: { versionId: fromVersionId },
+    include: { rows: true },
+  })) {
+    const copy = await tx.estimateMeasureSheet.create({
+      data: { ...x, versionId: toVersionId },
+      select: { id: true },
+    });
+    if (rows.length)
+      await tx.estimateMeasureRow.createMany({
+        data: rows.map(({ id: _id, sheetId: _s, ...r }) => ({ ...r, sheetId: copy.id })),
+      });
+    ids.set(id, copy.id);
+  }
+  return ids;
+}
+
 /**
- * Copies sections, lines, components and terms. `reprice` re-resolves catalog lines: no hand-edited price of a
- * catalog line survives, also on the lines that can't be re-priced.
+ * Copies sections, lines, components, rooms, measure sheets and terms. `reprice` re-resolves catalog lines: no
+ * hand-edited price of a catalog line survives, also on the lines that can't be re-priced, unless they are
+ * `officePrices`: a template's, agreed with no client (`officePriceStands`). `sameEstimate` (the next version) also
+ * keeps what belongs to this client's own estimate: which line is which, where its figures came from, what they
+ * bought for it. What is printed goes along only when asked for (never from one client's estimate to another's):
+ * `photos`, and `clientNotes`, what is written to the client beside a line; the office's usual sentence there is
+ * nobody's own, and always does.
  */
 async function copyContent(
   tx: Tx,
   fromVersionId: string,
   toVersionId: string,
   reprice: { regionId: string; at: string } | null,
+  {
+    sameEstimate = false,
+    photos = false,
+    clientNotes = sameEstimate,
+    officePrices = false,
+  }: { sameEstimate?: boolean; photos?: boolean; clientNotes?: boolean; officePrices?: boolean } = {},
 ): Promise<CopyNotes> {
-  const notes: CopyNotes = { keptOldPrices: 0, lostContractor: 0 };
+  const notes: CopyNotes = { keptOldPrices: 0, newPrices: 0, lostContractor: 0 };
+  const usualNote = await usualClientNote(tx);
+  const sheetIds = await copyMeasures(tx, fromVersionId, toVersionId);
+  const sectionIds = new Map<string, string>();
   const sections = await tx.estimateSection.findMany({
     where: { versionId: fromVersionId },
     orderBy: [{ sortOrder: "asc" }, { id: "asc" }],
@@ -273,8 +382,27 @@ async function copyContent(
         sortOrder: s.sortOrder,
       },
     });
+    sectionIds.set(s.id, ns.id);
     for (const l of s.lines) {
-      const fresh = !!reprice && !!l.catalogItemId;
+      const kept = {
+        clientNote: clientNotes || l.clientNote === usualNote ? l.clientNote : null,
+        ...ruleOf(l),
+        measureSheetId: l.measureSheetId && sheetIds.get(l.measureSheetId)!,
+        ...(sameEstimate
+          ? {
+              lineKey: l.lineKey ?? l.id,
+              basis: l.basis,
+              clientMaterialsCost: l.clientMaterialsCost,
+              clientMaterialsFromPapers: l.clientMaterialsFromPapers,
+            }
+          : {}),
+      };
+      const edited = {
+        overrideUnitPrice: l.overrideUnitPrice,
+        overrideReason: l.overrideReason,
+        overrideById: l.overrideById,
+      };
+      const fresh = !!reprice && !!l.catalogItemId && !officePrices;
       if (reprice && l.catalogItemId) {
         const contractor = l.contractorId
           ? await tx.contractor.findUnique({ where: { id: l.contractorId }, select: { isActive: true } })
@@ -288,10 +416,14 @@ async function copyContent(
               qty: l.qty,
               contractorId: lost ? null : l.contractorId,
               clientSuppliedMaterials: l.clientSuppliedMaterials,
+              text: l.descriptionSnapshotAr,
             },
             reprice,
           );
-          await insertLine(tx, toVersionId, ns.id, priced, { clientNote: l.clientNote });
+          const stands = officePrices && officePriceStands(l, priced.line);
+          const line = stands ? { ...priced.line, ...edited } : priced.line;
+          await insertLine(tx, toVersionId, ns.id, { ...priced, line }, kept);
+          if (officePrices && !stands && l.overrideUnitPrice) notes.newPrices++;
           if (lost) notes.lostContractor++;
           continue;
         } catch (e) {
@@ -316,14 +448,12 @@ async function copyContent(
           laborUnitCostSnapshot: l.laborUnitCostSnapshot,
           materialUnitCostSnapshot: l.materialUnitCostSnapshot,
           computedUnitPrice: l.computedUnitPrice,
-          overrideUnitPrice: fresh ? null : l.overrideUnitPrice,
-          overrideReason: fresh ? null : l.overrideReason,
-          overrideById: fresh ? null : l.overrideById,
+          ...(fresh ? {} : edited),
           lineTotal: l.lineTotal,
           clientSuppliedMaterials: l.clientSuppliedMaterials,
-          clientNote: l.clientNote,
           missingPrice: l.missingPrice,
           sortOrder: l.sortOrder,
+          ...kept,
           components: l.components.length
             ? {
                 create: l.components.map((c) => ({
@@ -343,6 +473,17 @@ async function copyContent(
       });
     }
   }
+  if (photos) {
+    const rows = await tx.estimatePhoto.findMany({ where: { versionId: fromVersionId } });
+    if (rows.length)
+      await tx.estimatePhoto.createMany({
+        data: rows.map(({ id: _id, ...x }) => ({
+          ...x,
+          versionId: toVersionId,
+          sectionId: x.sectionId && sectionIds.get(x.sectionId)!,
+        })),
+      });
+  }
   const terms = await tx.estimatePaymentTerm.findMany({
     where: { versionId: fromVersionId },
     orderBy: { sortOrder: "asc" },
@@ -354,98 +495,148 @@ async function copyContent(
   return notes;
 }
 
+const MEASURED_FROM = { sentAt: true, areaM2Snapshot: true } as const;
+/** The area a version's lines were measured from: of its estimate, until it is sent with the one of that day. */
+const areaOf = (v: { sentAt: Date | null; areaM2Snapshot: Decimal | null; estimate: { areaM2: Decimal | null } }) =>
+  v.sentAt ? v.areaM2Snapshot : v.estimate.areaM2;
+
 export async function createEstimate(ctx: Ctx, input: CreateInput) {
   assertCan(ctx, "estimate.edit");
-  return db.$transaction(
-    async (tx) => {
-      const s = await getSettings(tx, [
-        "estimate.defaultSupervisionPct",
-        "estimate.defaultPaymentTerms",
-        "estimate.defaultTerms",
-      ]);
-      const region = await tx.region.findUnique({ where: { id: input.regionId }, select: { isActive: true } });
-      if (!region?.isActive) throw Validation("المنطقة مؤرشفة أو مش موجودة", [{ message: "INACTIVE_REFERENCE" }]);
-      let source: { versionId: string; supervisionPct: Decimal; terms: string | null; notes: string | null } | null =
-        null;
-      if (input.from.kind !== "blank") {
-        const v =
-          input.from.kind === "template"
-            ? await tx.estimateVersion.findFirst({
-                where: { estimate: { id: input.from.templateId, kind: "TEMPLATE" } },
-                orderBy: { versionNo: "desc" },
-                select: { id: true, supervisionPct: true, terms: true, notes: true },
-              })
-            : await tx.estimateVersion.findUnique({
-                where: { id: input.from.versionId },
-                select: { id: true, supervisionPct: true, terms: true, notes: true },
-              });
-        if (!v) throw NotFound(input.from.kind === "template" ? "القالب" : "المقايسة");
-        source = { versionId: v.id, supervisionPct: v.supervisionPct, terms: v.terms, notes: v.notes };
-      }
-      if (input.clientId) {
-        if (!(await tx.client.findUnique({ where: { id: input.clientId }, select: { id: true } })))
-          throw NotFound("العميل");
-        await assertPrepPaid(tx, ctx, input.clientId);
-      }
-      const today = todayCairo();
-      const est = await tx.estimate.create({
-        data: {
-          kind: "ESTIMATE",
-          title: input.title,
-          clientId: input.clientId ?? null,
-          areaM2: input.areaM2 ? D(input.areaM2) : null,
-          createdById: ctx.userId,
-        },
-      });
-      const version = await tx.estimateVersion.create({
-        data: {
-          estimateId: est.id,
-          versionNo: 1,
-          regionId: input.regionId,
-          priceListAsOf: asDbDate(today),
-          supervisionPct: D(input.supervisionPct ?? source?.supervisionPct ?? s["estimate.defaultSupervisionPct"]),
-          terms: source?.terms ?? s["estimate.defaultTerms"],
-          notes: source?.notes ?? null,
-          createdById: ctx.userId,
-        },
-      });
-      let notes: CopyNotes = { keptOldPrices: 0, lostContractor: 0 };
-      if (source) notes = await copyContent(tx, source.versionId, version.id, { regionId: input.regionId, at: today });
-      else if (s["estimate.defaultPaymentTerms"].length)
-        await tx.estimatePaymentTerm.createMany({
-          data: s["estimate.defaultPaymentTerms"].map((t, i) => ({
-            versionId: version.id,
-            label: t.label,
-            percent: D(t.percent),
-            sortOrder: i,
-          })),
-        });
-      await recomputeTotals(tx, version.id);
-      await log(tx, ctx, "estimate.create", "Estimate", est.id, null, { from: input.from, title: input.title });
-      if (input.clientId)
-        await clientEvent(tx, {
-          clientId: input.clientId,
-          type: "estimate",
-          body: input.title,
-          data: { estimateId: est.id },
-          actorId: ctx.userId,
-        });
-      const year = workDateOf(new Date()).slice(0, 4);
-      const number = await nextNumber(tx, `ESTIMATE-${year}`, `EST-${year}-`);
-      await tx.estimate.update({ where: { id: est.id }, data: { number } });
-      return { estimateId: est.id, versionId: version.id, versionNo: 1, number, ...notes };
-    },
-    { timeout: 30_000 },
-  );
+  return db.$transaction((tx) => createEstimateIn(tx, ctx, input), { timeout: 30_000 });
 }
 
-export async function saveAsTemplate(ctx: Ctx, input: { versionId: string; title: string }) {
+/**
+ * `createEstimate` inside the caller's transaction. `fill` puts in it what a file holds (an Excel estimate's lines, a
+ * take-off's rooms and sheets) before it is measured, added up and numbered.
+ */
+export async function createEstimateIn(
+  tx: Tx,
+  ctx: Ctx,
+  input: CreateInput,
+  fill?: (versionId: string) => Promise<void>,
+) {
+  const s = await getSettings(tx, [
+    "estimate.defaultSupervisionPct",
+    "estimate.defaultPaymentTerms",
+    "estimate.defaultTerms",
+  ]);
+  const region = await tx.region.findUnique({ where: { id: input.regionId }, select: { isActive: true } });
+  if (!region?.isActive) throw Validation("المنطقة مؤرشفة أو مش موجودة", [{ message: "INACTIVE_REFERENCE" }]);
+  const sourceSelect = {
+    id: true,
+    supervisionPct: true,
+    terms: true,
+    notes: true,
+    waterproofUpstand: true,
+    ...MEASURED_FROM,
+    estimate: { select: { kind: true, clientId: true, areaM2: true } },
+  } as const;
+  let source: Prisma.EstimateVersionGetPayload<{ select: typeof sourceSelect }> | null = null;
+  if (input.from.kind !== "blank") {
+    const v =
+      input.from.kind === "template"
+        ? await tx.estimateVersion.findFirst({
+            where: { estimate: { id: input.from.templateId, kind: "TEMPLATE" } },
+            orderBy: { versionNo: "desc" },
+            select: sourceSelect,
+          })
+        : await tx.estimateVersion.findUnique({
+            where: { id: input.from.versionId },
+            select: sourceSelect,
+          });
+    if (!v) throw NotFound(input.from.kind === "template" ? "القالب" : "المقايسة");
+    source = v;
+  }
+  if (input.clientId) {
+    if (!(await tx.client.findUnique({ where: { id: input.clientId }, select: { id: true } })))
+      throw NotFound("العميل");
+    await assertPrepPaid(tx, ctx, input.clientId);
+  }
+  const from = source?.estimate;
+  const sameClient = from?.kind === "ESTIMATE" && !!from.clientId && from.clientId === input.clientId;
+  const today = todayCairo();
+  const est = await tx.estimate.create({
+    data: {
+      kind: "ESTIMATE",
+      title: input.title,
+      clientId: input.clientId ?? null,
+      areaM2: input.areaM2 ? D(input.areaM2) : null,
+      createdById: ctx.userId,
+    },
+  });
+  const version = await tx.estimateVersion.create({
+    data: {
+      estimateId: est.id,
+      versionNo: 1,
+      regionId: input.regionId,
+      priceListAsOf: asDbDate(today),
+      supervisionPct: D(input.supervisionPct ?? source?.supervisionPct ?? s["estimate.defaultSupervisionPct"]),
+      terms: source?.terms ?? s["estimate.defaultTerms"],
+      notes: sameClient ? source!.notes : null,
+      ...(source ? { waterproofUpstand: source.waterproofUpstand } : {}),
+      createdById: ctx.userId,
+    },
+  });
+  let notes: CopyNotes = { keptOldPrices: 0, newPrices: 0, lostContractor: 0 };
+  let measuredBefore: Set<string> | undefined;
+  if (source && from) {
+    // what stands on a template is the office's own; what stands in an estimate is its client's, or of somebody who
+    // had no name yet
+    const template = from.kind === "TEMPLATE";
+    const prices = { regionId: input.regionId, at: today };
+    const unitArea = areaOf(source);
+    notes = await copyContent(tx, source.id, version.id, prices, {
+      photos: template,
+      clientNotes: template || sameClient,
+      officePrices: template,
+    });
+    if (input.unmeasured || !(template || sameClient))
+      await forgetApartment(tx, version.id, { extras: !template, unitArea });
+    else measuredBefore = await measuredLines(tx, version.id, { unitArea });
+    if (input.unmeasured) await zeroMeasured(tx, version.id);
+  } else if (s["estimate.defaultPaymentTerms"].length)
+    await tx.estimatePaymentTerm.createMany({
+      data: s["estimate.defaultPaymentTerms"].map((t, i) => ({
+        versionId: version.id,
+        label: t.label,
+        percent: D(t.percent),
+        sortOrder: i,
+      })),
+    });
+  await fill?.(version.id);
+  if (source) await applyTakeoff(tx, version.id, measuredBefore); // the area and what was filled in are this one's own
+  await recomputeTotals(tx, version.id);
+  await log(tx, ctx, "estimate.create", "Estimate", est.id, null, { from: input.from, title: input.title });
+  if (input.clientId)
+    await clientEvent(tx, {
+      clientId: input.clientId,
+      type: "estimate",
+      body: input.title,
+      data: { estimateId: est.id },
+      actorId: ctx.userId,
+    });
+  const year = workDateOf(new Date()).slice(0, 4);
+  const number = await nextNumber(tx, `ESTIMATE-${year}`, `EST-${year}-`);
+  await tx.estimate.update({ where: { id: est.id }, data: { number } });
+  const linked = await tx.estimateLine.count({ where: { versionId: version.id, takeoffMeasure: { not: null } } });
+  return { estimateId: est.id, versionId: version.id, versionNo: 1, number, linked, ...notes };
+}
+
+export async function saveAsTemplate(ctx: Ctx, input: TemplateInput) {
   assertCan(ctx, "estimate.edit");
   return db.$transaction(
     async (tx) => {
       const v = await tx.estimateVersion.findUnique({
         where: { id: input.versionId },
-        select: { regionId: true, supervisionPct: true, terms: true, notes: true, priceListAsOf: true },
+        select: {
+          regionId: true,
+          supervisionPct: true,
+          terms: true,
+          priceListAsOf: true,
+          waterproofUpstand: true,
+          ...MEASURED_FROM,
+          estimate: { select: { kind: true, areaM2: true } },
+        },
       });
       if (!v) throw NotFound("المقايسة");
       const t = await tx.estimate.create({ data: { kind: "TEMPLATE", title: input.title, createdById: ctx.userId } });
@@ -457,16 +648,21 @@ export async function saveAsTemplate(ctx: Ctx, input: { versionId: string; title
           priceListAsOf: v.priceListAsOf,
           supervisionPct: v.supervisionPct,
           terms: v.terms,
-          notes: v.notes,
+          waterproofUpstand: v.waterproofUpstand,
           createdById: ctx.userId,
         },
       });
-      await copyContent(tx, input.versionId, tv.id, null);
-      // templates carry no price overrides: they re-price when used
-      await tx.estimateLine.updateMany({
-        where: { versionId: tv.id, catalogItemId: { not: null } },
-        data: { overrideUnitPrice: null, overrideReason: null, overrideById: null },
-      });
+      // a template is for any client: nothing written to one goes in it, and one apartment's sizes only when somebody
+      // says it is a typical one
+      const template = v.estimate.kind === "TEMPLATE";
+      await copyContent(tx, input.versionId, tv.id, null, { clientNotes: template });
+      if (!template && !input.keepRooms) await forgetApartment(tx, tv.id, { extras: true, unitArea: areaOf(v) });
+      // nor a price agreed with one client: its catalog lines are priced when the template is used
+      if (!template)
+        await tx.estimateLine.updateMany({
+          where: { versionId: tv.id, catalogItemId: { not: null } },
+          data: NOT_EDITED,
+        });
       await recomputeTotals(tx, tv.id);
       await log(tx, ctx, "estimate.template.save", "Estimate", t.id, null, {
         fromVersionId: input.versionId,
@@ -501,6 +697,27 @@ async function assertNoProject(tx: Tx, estimateId: string) {
   if (n) throw Conflict("PROJECT_EXISTS", "في مشروع على المقايسة دي");
 }
 
+/** Holds pictures, measured rooms or sheets, materials, notes, a discount or prices for the client it was made for. */
+async function isMadeForClient(tx: Tx, estimateId: string) {
+  const version = { estimateId };
+  const theirs = {
+    OR: [
+      { clientMaterialsCost: { gt: 0 } },
+      // (a line without a note is not one with another note: SQL leaves it out)
+      { clientNote: { not: await usualClientNote(tx) } },
+      { overrideUnitPrice: { not: null } },
+    ],
+  };
+  const found = [
+    await tx.estimateVersion.findFirst({ where: { ...version, discountAmount: { gt: 0 } }, select: { id: true } }),
+    await tx.estimatePhoto.findFirst({ where: { version }, select: { id: true } }),
+    await tx.estimateRoom.findFirst({ where: { version }, select: { id: true } }),
+    await tx.estimateMeasureRow.findFirst({ where: { sheet: { version } }, select: { id: true } }),
+    await tx.estimateLine.findFirst({ where: { version, ...theirs }, select: { id: true } }),
+  ];
+  return found.some(Boolean);
+}
+
 export async function updateHeader(ctx: Ctx, input: HeaderInput) {
   assertCan(ctx, "estimate.edit");
   return db.$transaction(async (tx) => {
@@ -526,15 +743,25 @@ export async function updateHeader(ctx: Ctx, input: HeaderInput) {
         discountAmount: true,
         discountReason: true,
         discountReasonOnPdf: true,
+        superviseClientMaterials: true,
         regionId: true,
         validUntil: true,
       },
     });
+    const { notes } = await tx.estimateVersion.findUniqueOrThrow({ where: { id: v.id }, select: { notes: true } });
+    const sameNotes = !!notes && (input.notes === undefined || input.notes === notes);
     const clientChanged = input.clientId !== undefined && (input.clientId ?? null) !== est.clientId;
     // the client lives on the estimate, not on the version: what was sent to one client can't move to another
     if (clientChanged && est.clientId && (await wasSent(tx, v.estimateId)))
       throw Conflict("CLIENT_ALREADY_SENT", "المقايسة اتبعتت للعميل ده؛ لو لعميل تاني انسخها لمقايسة جديدة");
     if (clientChanged && !est.clientId) await assertNoProject(tx, v.estimateId);
+    // the papers are what this client bought: they do not become somebody else's
+    if (clientChanged && est.clientId && (await tx.clientPurchase.count({ where: { estimateId: v.estimateId } })))
+      throw Conflict("ESTIMATE_HAS_PURCHASES", "على المقايسة دي مشتريات للعميل الحالي: امسحها الأول أو انسخ المقايسة");
+    // it may go to the next client once somebody says it is theirs; left without one, nobody would be asked again
+    const sure = input.keepWork && input.clientId;
+    if (clientChanged && est.clientId && !sure && (sameNotes || (await isMadeForClient(tx, v.estimateId))))
+      throw Conflict("CLIENT_WORK_STAYS", "في المقايسة شغل اتعمل للعميل الحالي");
     if (clientChanged && input.clientId) {
       if (est.kind === "TEMPLATE") throw Validation("القالب مالوش عميل", [{ message: "TEMPLATE_NO_CLIENT" }]);
       if (!(await tx.client.findUnique({ where: { id: input.clientId }, select: { id: true } })))
@@ -561,6 +788,9 @@ export async function updateHeader(ctx: Ctx, input: HeaderInput) {
       data: {
         ...(input.regionId ? { regionId: input.regionId } : {}),
         ...(input.supervisionPct !== undefined ? { supervisionPct: D(input.supervisionPct) } : {}),
+        ...(input.superviseClientMaterials !== undefined
+          ? { superviseClientMaterials: input.superviseClientMaterials }
+          : {}),
         discountAmount: discount,
         discountReason: discount.gt(0) ? reason : null,
         discountReasonOnPdf: onPdf,
@@ -569,6 +799,7 @@ export async function updateHeader(ctx: Ctx, input: HeaderInput) {
         ...(input.validUntil !== undefined ? { validUntil: input.validUntil ? asDbDate(input.validUntil) : null } : {}),
       },
     });
+    const measuredBefore = input.areaM2 !== undefined ? await measuredLines(tx, v.id) : null;
     if (touchesEstimate)
       await tx.estimate.update({
         where: { id: v.estimateId },
@@ -578,6 +809,7 @@ export async function updateHeader(ctx: Ctx, input: HeaderInput) {
           ...(input.areaM2 !== undefined ? { areaM2: input.areaM2 ? D(input.areaM2) : null } : {}),
         },
       });
+    if (measuredBefore) await applyTakeoff(tx, v.id, measuredBefore); // lines measured from the whole area
     await recomputeTotals(tx, v.id);
     if (clientChanged) {
       if (input.clientId)
@@ -595,19 +827,21 @@ export async function updateHeader(ctx: Ctx, input: HeaderInput) {
         "Estimate",
         v.estimateId,
         { clientId: est.clientId },
-        { clientId: input.clientId ?? null },
+        { clientId: input.clientId ?? null, ...(input.keepWork ? { keptWork: true } : {}) },
       );
     }
     const moneyChanged =
       (input.supervisionPct !== undefined && !D(input.supervisionPct).eq(before.supervisionPct)) ||
       !discount.eq(before.discountAmount) ||
-      onPdf !== before.discountReasonOnPdf;
+      onPdf !== before.discountReasonOnPdf ||
+      (input.superviseClientMaterials ?? before.superviseClientMaterials) !== before.superviseClientMaterials;
     if (moneyChanged)
       await log(tx, ctx, "estimate.edit", "EstimateVersion", v.id, before, {
         supervisionPct: input.supervisionPct ?? before.supervisionPct,
         discountAmount: discount,
         discountReason: reason,
         discountReasonOnPdf: onPdf,
+        superviseClientMaterials: input.superviseClientMaterials ?? before.superviseClientMaterials,
       });
     return { versionId: v.id };
   });
@@ -758,8 +992,15 @@ export async function addLine(ctx: Ctx, input: AddLineInput) {
     const v = await draftVersion(tx, input.versionId);
     if ((await versionOfSection(tx, input.sectionId)) !== v.id)
       throw Validation("القسم مش في المقايسة دي", [{ message: "VALIDATION" }]);
-    const priced = await priceCatalogLine(tx, input, await versionPricing(tx, v.id));
-    const line = await insertLine(tx, v.id, input.sectionId, priced);
+    // no quantity typed: the item's usual take-off measures it from the rooms
+    const rule = await itemRule(tx, v.id, input.catalogItemId);
+    const qty = input.qty ?? rule.qty;
+    if (!qty) throw Validation("اكتب الكمية", [{ message: "QTY_POSITIVE" }]);
+    const priced = await priceCatalogLine(tx, { ...input, qty }, await versionPricing(tx, v.id));
+    const line = await insertLine(tx, v.id, input.sectionId, priced, {
+      ...rule.data,
+      ...(input.qty && rule.data ? (await typedOver(tx, v.id))(rule.data) : {}),
+    });
     await recomputeTotals(tx, v.id);
     return { lineId: line.id, bundles: await bundleSuggestions(tx, v.id, line.id) };
   });
@@ -816,6 +1057,7 @@ export async function updateLine(ctx: Ctx, input: UpdateLineInput) {
       input.clientSuppliedMaterials !== undefined && input.clientSuppliedMaterials !== l.clientSuppliedMaterials;
     if (!l.catalogItemId && (contractorChanged || supplyChanged))
       throw Validation("البند الحر مالوش مقاول ولا خامات", [{ message: "CUSTOM_LINE_FIXED" }]);
+    const typed = input.qty !== undefined ? (await typedOver(tx, v.id))(l) : {};
     if (l.catalogItemId && (contractorChanged || supplyChanged)) {
       const priced = await priceCatalogLine(
         tx,
@@ -824,6 +1066,7 @@ export async function updateLine(ctx: Ctx, input: UpdateLineInput) {
           qty,
           contractorId: input.contractorId !== undefined ? input.contractorId : l.contractorId,
           clientSuppliedMaterials: input.clientSuppliedMaterials ?? l.clientSuppliedMaterials,
+          text: l.descriptionSnapshotAr,
         },
         await versionPricing(tx, v.id),
       );
@@ -833,16 +1076,20 @@ export async function updateLine(ctx: Ctx, input: UpdateLineInput) {
         data: {
           ...priced.line,
           ...moved,
+          ...typed,
           components: priced.components.length ? { create: priced.components } : undefined,
         } as Prisma.EstimateLineUncheckedUpdateInput,
       });
     } else {
-      await tx.estimateLine.update({ where: { id: l.id }, data: { qty, ...moved } });
+      await tx.estimateLine.update({
+        where: { id: l.id },
+        data: { qty, ...moved, ...typed },
+      });
       if (input.qty !== undefined)
         for (const c of l.components)
           await tx.estimateLineComponent.update({
             where: { id: c.id },
-            data: componentLine(qty, {
+            data: materialFor(qty, {
               qtyPerUnit: c.qtyPerUnit,
               wastePct: c.wastePct,
               unitPrice: c.unitPriceSnapshot,
@@ -865,15 +1112,19 @@ export async function setQuantities(ctx: Ctx, input: { versionId: string; rows: 
     });
     if (lines.length !== new Set(input.rows.map((r) => r.lineId)).size) throw NotFound("البند");
     const byId = new Map(lines.map((l) => [l.id, l]));
+    const typed = await typedOver(tx, v.id);
     for (const r of input.rows) {
       const l = byId.get(r.lineId)!;
       const qty = D(r.qty);
       if (qty.isZero()) throw Validation("الكمية لازم تكون أكبر من صفر", [{ message: "QTY_POSITIVE" }]);
-      await tx.estimateLine.update({ where: { id: l.id }, data: { qty } });
+      await tx.estimateLine.update({
+        where: { id: l.id },
+        data: { qty, ...typed(l) },
+      });
       for (const c of l.components)
         await tx.estimateLineComponent.update({
           where: { id: c.id },
-          data: componentLine(qty, { qtyPerUnit: c.qtyPerUnit, wastePct: c.wastePct, unitPrice: c.unitPriceSnapshot }),
+          data: materialFor(qty, { qtyPerUnit: c.qtyPerUnit, wastePct: c.wastePct, unitPrice: c.unitPriceSnapshot }),
         });
     }
     await recomputeTotals(tx, v.id);
@@ -891,6 +1142,17 @@ export async function deleteLine(ctx: Ctx, lineId: string) {
   });
 }
 
+/** Lines the rooms gave no quantity: they don't exist in this apartment. */
+export async function removeZeroLines(ctx: Ctx, versionId: string) {
+  assertCan(ctx, "estimate.edit");
+  return db.$transaction(async (tx) => {
+    const v = await draftVersion(tx, versionId);
+    const { count } = await tx.estimateLine.deleteMany({ where: { versionId: v.id, qty: 0 } });
+    await recomputeTotals(tx, v.id);
+    return { removed: count };
+  });
+}
+
 export async function duplicateLine(ctx: Ctx, lineId: string) {
   assertCan(ctx, "estimate.edit");
   return db.$transaction(async (tx) => {
@@ -900,6 +1162,9 @@ export async function duplicateLine(ctx: Ctx, lineId: string) {
     const copy = await tx.estimateLine.create({
       data: {
         ...rest,
+        // another line: neither the same line of the older versions, nor bought twice by the client
+        lineKey: null,
+        clientMaterialsCost: 0,
         versionId: v.id,
         sortOrder: await nextLineOrder(tx, l.sectionId),
         components: components.length
@@ -928,6 +1193,8 @@ export async function overrideLinePrice(ctx: Ctx, input: { lineId: string; unitP
   assertCan(ctx, "estimate.edit");
   return db.$transaction(async (tx) => {
     const v = await draftVersion(tx, await versionOfLine(tx, input.lineId));
+    // typed on a template, a price stands until its item has another one than today's
+    if (await isTemplate(tx, v.estimateId)) await repriceLines(tx, v, { id: input.lineId });
     const before = await tx.estimateLine.findUniqueOrThrow({
       where: { id: input.lineId },
       select: { computedUnitPrice: true, overrideUnitPrice: true, overrideReason: true },
@@ -959,6 +1226,20 @@ export async function setLineClientNote(ctx: Ctx, input: { lineId: string; note:
     // a note is content (printed for the client): other open editors must see a stale revision
     await tx.estimateVersion.update({ where: { id: v.id }, data: { editRevision: { increment: 1 } } });
     await log(tx, ctx, "estimate.edit", "EstimateLine", input.lineId, before, { clientNote: note });
+    return { lineId: input.lineId };
+  });
+}
+
+/** Where the line's quantity or price came from: internal, shown when versions are compared. */
+export async function setLineBasis(ctx: Ctx, input: { lineId: string; basis?: string | null }) {
+  assertCan(ctx, "estimate.edit");
+  const basis = input.basis?.trim() ? input.basis.trim() : null;
+  return db.$transaction(async (tx) => {
+    const v = await draftVersion(tx, await versionOfLine(tx, input.lineId));
+    const before = await tx.estimateLine.findUniqueOrThrow({ where: { id: input.lineId }, select: { basis: true } });
+    await tx.estimateLine.update({ where: { id: input.lineId }, data: { basis } });
+    await tx.estimateVersion.update({ where: { id: v.id }, data: { editRevision: { increment: 1 } } });
+    await log(tx, ctx, "estimate.edit", "EstimateLine", input.lineId, before, { basis });
     return { lineId: input.lineId };
   });
 }
@@ -1033,14 +1314,20 @@ export async function addBundle(ctx: Ctx, input: { lineId: string; childItemIds:
     });
     const wanted = new Set(input.childItemIds);
     const pricing = await versionPricing(tx, v.id);
+    const typed = await typedOver(tx, v.id);
     let added = 0;
     for (const s of await bundleSuggestions(tx, v.id, input.lineId)) {
-      if (!wanted.has(s.itemId) || D(s.qty).isZero()) continue;
+      // measured from the rooms when the related item says how, else by its ratio to this line
+      const rule = await itemRule(tx, v.id, s.itemId);
+      const qty = rule.qty ?? s.qty;
+      if (!wanted.has(s.itemId) || D(qty).isZero()) continue;
       await insertLine(
         tx,
         v.id,
         parent.sectionId,
-        await priceCatalogLine(tx, { catalogItemId: s.itemId, qty: s.qty }, pricing),
+        await priceCatalogLine(tx, { catalogItemId: s.itemId, qty }, pricing),
+        // rooms that give it nothing would take the quantity it was asked for with
+        { ...rule.data, ...(rule.data && !rule.qty ? typed(rule.data) : {}) },
       );
       added++;
     }
@@ -1100,54 +1387,64 @@ export async function getDrift(ctx: Ctx, versionId: string): Promise<DriftRow[]>
   return out;
 }
 
-/** Re-prices catalog lines at today's prices (overrides are kept and stay flagged). */
+const isTemplate = async (tx: Tx, estimateId: string) =>
+  (await tx.estimate.findUniqueOrThrow({ where: { id: estimateId }, select: { kind: true } })).kind === "TEMPLATE";
+
+/** Takes catalog lines to today's prices. Overrides stay; a template's only while they stand, and `gone` has the rest. */
+async function repriceLines(tx: Tx, v: { id: string; estimateId: string }, where: Prisma.EstimateLineWhereInput = {}) {
+  const template = await isTemplate(tx, v.estimateId);
+  const pricing = await versionPricing(tx, v.id);
+  const lines = await tx.estimateLine.findMany({ where: { ...where, versionId: v.id, catalogItemId: { not: null } } });
+  const gone: { lineId: string; unitPrice: Decimal; reason: string | null }[] = [];
+  let refreshed = 0;
+  for (const l of lines) {
+    let priced;
+    try {
+      priced = await priceCatalogLine(
+        tx,
+        {
+          catalogItemId: l.catalogItemId!,
+          qty: l.qty,
+          contractorId: l.contractorId,
+          clientSuppliedMaterials: l.clientSuppliedMaterials,
+          text: l.descriptionSnapshotAr,
+        },
+        pricing,
+      );
+    } catch (e) {
+      if (!isDomainError(e)) throw e;
+      continue; // archived item or contractor: keep the old snapshot
+    }
+    const drops = template && !officePriceStands(l, priced.line);
+    if (drops && l.overrideUnitPrice)
+      gone.push({ lineId: l.id, unitPrice: l.overrideUnitPrice, reason: l.overrideReason });
+    await tx.estimateLineComponent.deleteMany({ where: { lineId: l.id } });
+    await tx.estimateLine.update({
+      where: { id: l.id },
+      data: {
+        ...priced.line,
+        ...(drops ? NOT_EDITED : {}),
+        components: priced.components.length ? { create: priced.components } : undefined,
+      } as Prisma.EstimateLineUncheckedUpdateInput,
+    });
+    refreshed++;
+  }
+  return { refreshed, gone, at: pricing.at };
+}
+
+/** Re-prices catalog lines at today's prices (overrides are kept and stay flagged; a template's as they stand). */
 export async function refreshPrices(ctx: Ctx, input: { versionId: string; lineIds?: string[] }) {
   assertCan(ctx, "estimate.edit");
   return db.$transaction(
     async (tx) => {
       const v = await draftVersion(tx, input.versionId);
-      const pricing = await versionPricing(tx, v.id);
-      const lines = await tx.estimateLine.findMany({
-        where: {
-          versionId: v.id,
-          catalogItemId: { not: null },
-          ...(input.lineIds ? { id: { in: input.lineIds } } : {}),
-        },
-      });
-      let refreshed = 0;
-      for (const l of lines) {
-        let priced;
-        try {
-          priced = await priceCatalogLine(
-            tx,
-            {
-              catalogItemId: l.catalogItemId!,
-              qty: l.qty,
-              contractorId: l.contractorId,
-              clientSuppliedMaterials: l.clientSuppliedMaterials,
-            },
-            pricing,
-          );
-        } catch (e) {
-          if (!isDomainError(e)) throw e;
-          continue; // archived item or contractor: keep the old snapshot
-        }
-        await tx.estimateLineComponent.deleteMany({ where: { lineId: l.id } });
-        await tx.estimateLine.update({
-          where: { id: l.id },
-          data: {
-            ...priced.line,
-            components: priced.components.length ? { create: priced.components } : undefined,
-          } as Prisma.EstimateLineUncheckedUpdateInput,
-        });
-        refreshed++;
-      }
+      const { at, refreshed, gone } = await repriceLines(tx, v, input.lineIds ? { id: { in: input.lineIds } } : {});
       // only a full refresh moves the price date (a partial one leaves other lines at their old prices)
       if (!input.lineIds)
-        await tx.estimateVersion.update({ where: { id: v.id }, data: { priceListAsOf: asDbDate(pricing.at) } });
+        await tx.estimateVersion.update({ where: { id: v.id }, data: { priceListAsOf: asDbDate(at) } });
       await recomputeTotals(tx, v.id);
-      await log(tx, ctx, "estimate.prices.refresh", "EstimateVersion", v.id, null, { refreshed, at: pricing.at });
-      return { refreshed };
+      await log(tx, ctx, "estimate.prices.refresh", "EstimateVersion", v.id, null, { refreshed, at, gone });
+      return { refreshed, newPrices: gone.length };
     },
     { timeout: 30_000 },
   );
@@ -1190,9 +1487,11 @@ export async function submitForReview(ctx: Ctx, versionId: string) {
     if (est.kind === "TEMPLATE") throw Validation("القالب مش بيتبعت", [{ message: "TEMPLATE_NOT_SENDABLE" }]);
     const lines = await tx.estimateLine.findMany({
       where: { versionId },
-      select: { missingPrice: true, overrideUnitPrice: true },
+      select: { missingPrice: true, overrideUnitPrice: true, qty: true },
     });
     if (lines.length === 0) throw Validation("المقايسة فاضية", [{ message: "ESTIMATE_EMPTY" }]);
+    if (lines.some((l) => l.qty.isZero()))
+      throw Validation("في بنود كميتها صفر: اكتب كميتها أو شيلها", [{ message: "ZERO_QUANTITIES" }]);
     if (lines.some((l) => l.missingPrice && l.overrideUnitPrice === null))
       throw Validation("في بنود ناقصها سعر: حط سعر أو كمّل الأسعار في الكتالوج", [{ message: "MISSING_PRICES" }]);
     const terms = await tx.estimatePaymentTerm.findMany({ where: { versionId }, select: { percent: true } });
@@ -1214,18 +1513,30 @@ export async function submitForReview(ctx: Ctx, versionId: string) {
   });
 }
 
+/** The estimate before its version: a paper of the client saved at the same moment waits for us, or we for it. */
+export const lockEstimateOf = (tx: Tx, versionId: string) =>
+  tx.$queryRaw`SELECT e."id" FROM "Estimate" e
+    WHERE e."id" = (SELECT v."estimateId" FROM "EstimateVersion" v WHERE v."id" = ${versionId}) FOR UPDATE`;
+
+/** Back to a draft (both rows locked): it picks up what the client bought while it was frozen for the review. */
+export async function reopen(tx: Tx, versionId: string) {
+  await tx.estimateVersion.update({ where: { id: versionId }, data: { status: "DRAFT", submittedAt: null } });
+  if (await syncClientMaterials(tx, versionId)) await recomputeTotals(tx, versionId);
+}
+
 /** Withdraw from review / un-approve: back to DRAFT (the open approval request is cancelled). */
 export async function returnToDraft(ctx: Ctx, input: { versionId: string; reason: string }) {
   assertCan(ctx, "estimate.edit");
   return db.$transaction(async (tx) => {
-    // lock order as in approvals.decide: request first, then the version
+    // lock order as in approvals.decide: request first, then the estimate and the version
     await tx.$queryRaw`SELECT "id" FROM "ApprovalRequest"
       WHERE "subjectType" = 'ESTIMATE_VERSION' AND "subjectId" = ${input.versionId} AND "status" = 'PENDING' FOR UPDATE`;
+    await lockEstimateOf(tx, input.versionId);
     const v = await lockVersion(tx, input.versionId);
     if (v.status !== "IN_REVIEW" && v.status !== "APPROVED_INTERNAL")
       throw Conflict("NOT_IN_REVIEW", "المقايسة مش في المراجعة");
     await cancelOpen(tx, ctx, "ESTIMATE_VERSION", v.id);
-    await tx.estimateVersion.update({ where: { id: v.id }, data: { status: "DRAFT", submittedAt: null } });
+    await reopen(tx, v.id);
     await log(
       tx,
       ctx,
@@ -1284,6 +1595,9 @@ export async function snapshotOf(client: Tx | typeof db, versionId: string): Pro
     include: {
       sections: true,
       lines: { include: { components: true } },
+      rooms: { include: { openings: true } },
+      measureSheets: { include: { rows: true } },
+      photos: true,
       paymentTerms: true,
     },
   });
@@ -1304,9 +1618,15 @@ export async function snapshotOf(client: Tx | typeof db, versionId: string): Pro
       grandTotal: v.grandTotal,
       notes: v.notes,
       terms: v.terms,
+      clientMaterialsTotal: v.clientMaterialsTotal,
+      superviseClientMaterials: v.superviseClientMaterials,
+      waterproofUpstand: v.waterproofUpstand,
     },
     sections: v.sections,
     lines: v.lines,
+    rooms: v.rooms,
+    sheets: v.measureSheets,
+    photos: v.photos,
     terms: v.paymentTerms,
     ...(v.sentAt
       ? {
@@ -1437,6 +1757,8 @@ export async function createNextVersion(ctx: Ctx, estimateId: string) {
           taxPct: true,
           notes: true,
           terms: true,
+          superviseClientMaterials: true,
+          waterproofUpstand: true,
         },
       });
       if (versions.some((x) => x.status === "ACCEPTED"))
@@ -1457,10 +1779,14 @@ export async function createNextVersion(ctx: Ctx, estimateId: string) {
           taxPct: last.taxPct,
           notes: last.notes,
           terms: last.terms,
+          superviseClientMaterials: last.superviseClientMaterials,
+          waterproofUpstand: last.waterproofUpstand,
           createdById: ctx.userId,
         },
       });
-      await copyContent(tx, last.id, nv.id, null);
+      await copyContent(tx, last.id, nv.id, null, { sameEstimate: true, photos: true });
+      // what the client bought while the last version was with them
+      await syncClientMaterials(tx, nv.id);
       await recomputeTotals(tx, nv.id);
       await log(tx, ctx, "estimate.version.create", "EstimateVersion", nv.id, null, {
         from: last.id,
